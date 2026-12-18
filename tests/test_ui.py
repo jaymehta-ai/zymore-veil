@@ -274,6 +274,23 @@ def test_workspace_plugins_browser_toggle_and_continuous_chat_dictation(tmp_path
         veil_app._worker_voice(b"RIFFfakewav")
         veil_app.qt_app.processEvents()
         assert veil_app._chat_dictating is False
+
+        # Inline Composer Model Switcher, Permission Switcher & Catalog Plugin Install
+        veil_app._on_workspace_model_changed("gemini", "gemini-2.5-pro")
+        assert veil_app.config.provider == "gemini"
+        assert veil_app.config.model == "gemini-2.5-pro"
+
+        veil_app._on_workspace_permission_changed("turbo")
+        assert veil_app.config.permission_mode == "turbo"
+        assert veil_app.config.confirm_risky_actions is False
+
+        veil_app.dashboard._on_install_catalog_plugin("chrome-cdp")
+        assert veil_app.plugin_store.get("chrome-cdp") is not None
+
+        # Maximize / restore toggle works cleanly without error
+        veil_app.dashboard.toggle_maximize()
+        veil_app.qt_app.processEvents()
+        veil_app.dashboard.toggle_maximize()
     finally:
         veil_app.mic._running = False
         veil_app.cleanup()

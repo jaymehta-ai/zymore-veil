@@ -154,3 +154,19 @@ def test_streaming_dictation_stabilizer_and_active_pcm():
         vad.push(loud)
     assert vad.active is True
     assert len(vad.active_pcm()) >= BLOCK_SAMPLES * 2 * 4
+
+
+def test_whisper_custom_vocabulary_and_context_cleanup_dictation():
+    from veil.voice.stt import build_whisper_prompt, cleanup_dictation
+
+    p = build_whisper_prompt(
+        agent_name="Friday",
+        custom_vocabulary="Zymore, BoundaryWard, QWebChannel",
+        active_window="Visual Studio Code",
+    )
+    assert "Friday" in p
+    assert "BoundaryWard" in p and "QWebChannel" in p
+    assert "Visual Studio Code" in p
+
+    assert cleanup_dictation("um hello team please review", "Gmail - Compose") == "Hello team please review."
+    assert cleanup_dictation("uh def compute_score.", "main.py - Visual Studio Code") == "def compute_score"

@@ -124,14 +124,77 @@ def build_system_prompt(compact: bool = False, agent_name: str = "Veil") -> str:
 SYSTEM_PROMPT = build_system_prompt()
 
 
-def format_controls_context(window_title: str, controls: list[Any], max_items: int = 40) -> str:
+def _ctrl_key(c: Any) -> tuple[str, str]:
+    return (str(getattr(c, "role", "")), str(getattr(c, "name", "")))
+
+
+def _format_ctrl_line(c: Any, shot: Any = None) -> str:
+    cx, cy = getattr(c, "center", (0, 0))
+    if shot is not None and getattr(shot, "width", 0) > 1 and getattr(shot, "height", 0) > 1:
+        nx = int(round(((cx - getattr(shot, "left", 0)) / float(shot.width)) * 1000.0))
+        ny = int(round(((cy - getattr(shot, "top", 0)) / float(shot.height)) * 1000.0))
+        return f"- [{c.index}] {c.role}: {c.name!r} at px({cx},{cy}) norm({nx},{ny})"
+    return f"- [{c.index}] {c.role}: {c.name!r} at ({cx}, {cy})"
+
+
+def format_controls_context(
+    window_title: str,
+    controls: list[Any],
+    max_items: int = 40,
+    display_spec: str = "",
+    shot: Any = None,
+    prev_window: str = "",
+    prev_controls: list[Any] | None = None,
+) -> str:
+    lines: list[str] = []
+    if display_spec:
+        lines.append(display_spec)
     if not window_title and not controls:
-        return "Active window: unknown"
-    lines = [f"Active window: {window_title or '(untitled)'}"]
+        lines.append("Active window: unknown")
+        return "\n".join(lines)
+    lines.append(f"Active window: {window_title or '(untitled)'}")
+
+    use_delta = (
+        prev_controls is not None
+        and prev_window
+        and window_title
+        and prev_window == window_title
+        and len(prev_controls) > 0
+    )
+    if use_delta:
+        prev_map = {_ctrl_key(c): c for c in prev_controls[:max_items]}
+        curr_slice = controls[:max_items]
+        curr_map = {_ctrl_key(c): c for c in curr_slice}
+        added: list[str] = []
+        moved: list[str] = []
+        unchanged = 0
+        for c in curr_slice:
+            k = _ctrl_key(c)
+            old = prev_map.get(k)
+            if old is None:
+                added.append("+ " + _format_ctrl_line(c, shot)[2:])
+            elif getattr(old, "center", None) != getattr(c, "center", None) or old.index != c.index:
+                moved.append("~ " + _format_ctrl_line(c, shot)[2:])
+            else:
+                unchanged += 1
+        removed = [
+            f"- removed {k[0]}: {k[1]!r}"
+            for k in prev_map
+            if k not in curr_map
+        ][:12]
+        if added or moved or removed:
+            lines.append(f"Delta UIA controls ({unchanged} unchanged):")
+            lines.extend(added)
+            lines.extend(moved)
+            lines.extend(removed)
+        else:
+            lines.append(f"UIA controls unchanged ({unchanged} elements).")
+        return "\n".join(lines)
+
     if controls:
         lines.append("Visible UIA controls:")
         for c in controls[:max_items]:
-            lines.append(f"- [{c.index}] {c.role}: {c.name!r} at ({c.center[0]}, {c.center[1]})")
+            lines.append(_format_ctrl_line(c, shot))
     return "\n".join(lines)
 
 

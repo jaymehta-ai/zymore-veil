@@ -1,18 +1,20 @@
-"""Stealth-protected Antigravity-style Workspace Panel (Chat, Plugins, Dictate-to-Chat & Built-in Browser)."""
+"""Stealth-protected Antigravity-exact Workspace Panel (Chat, Inline Model Switcher, Full-Page Plugins, Macros & Browser)."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import asdict
+from typing import Any
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QSizeGrip, QSplitter, QVBoxLayout, QWidget
 
 from ..history import ActivityStore
-from ..plugins import PluginStore
+from ..macros import MacroStore
+from ..plugins import MARKETPLACE_CATALOG, PluginStore
 from ..win32.stealth import set_capture_excluded
 from .browser_pane import VeilBrowserPane
 from .dashboard_html import DASHBOARD_HTML
@@ -27,11 +29,20 @@ class _DashboardBridge(QObject):
     send_msg_req = Signal(str)
     new_chat_req = Signal()
     close_req = Signal()
+    minimize_req = Signal()
+    toggle_max_req = Signal()
     toggle_browser_pane_req = Signal()
     toggle_chat_dictation_req = Signal()
+    open_settings_req = Signal()
+    select_model_req = Signal(str, str)
+    select_perm_req = Signal(str)
     add_plugin_req = Signal(str)
+    install_catalog_req = Signal(str)
     toggle_plugin_req = Signal(str)
     delete_plugin_req = Signal(str)
+    run_macro_req = Signal(str)
+    delete_macro_req = Signal(str)
+    save_macro_req = Signal(str)
     dragged = Signal(int, int)
 
     @Slot()
@@ -63,6 +74,14 @@ class _DashboardBridge(QObject):
         self.close_req.emit()
 
     @Slot()
+    def on_minimize(self) -> None:
+        self.minimize_req.emit()
+
+    @Slot()
+    def on_toggle_maximize(self) -> None:
+        self.toggle_max_req.emit()
+
+    @Slot()
     def on_toggle_browser_pane(self) -> None:
         self.toggle_browser_pane_req.emit()
 
@@ -70,9 +89,25 @@ class _DashboardBridge(QObject):
     def on_toggle_chat_dictation(self) -> None:
         self.toggle_chat_dictation_req.emit()
 
+    @Slot()
+    def on_open_settings(self) -> None:
+        self.open_settings_req.emit()
+
+    @Slot(str, str)
+    def on_select_model(self, provider: str, model: str) -> None:
+        self.select_model_req.emit(provider, model)
+
+    @Slot(str)
+    def on_select_permission(self, mode: str) -> None:
+        self.select_perm_req.emit(mode)
+
     @Slot(str)
     def on_add_plugin(self, payload: str) -> None:
         self.add_plugin_req.emit(payload)
+
+    @Slot(str)
+    def on_install_catalog_plugin(self, pack_id: str) -> None:
+        self.install_catalog_req.emit(pack_id)
 
     @Slot(str)
     def on_toggle_plugin(self, plugin_id: str) -> None:
@@ -82,13 +117,25 @@ class _DashboardBridge(QObject):
     def on_delete_plugin(self, plugin_id: str) -> None:
         self.delete_plugin_req.emit(plugin_id)
 
+    @Slot(str)
+    def on_run_macro(self, macro_id: str) -> None:
+        self.run_macro_req.emit(macro_id)
+
+    @Slot(str)
+    def on_delete_macro(self, macro_id: str) -> None:
+        self.delete_macro_req.emit(macro_id)
+
+    @Slot(str)
+    def on_save_macro(self, name: str) -> None:
+        self.save_macro_req.emit(name)
+
     @Slot(int, int)
     def on_drag(self, dx: int, dy: int) -> None:
         self.dragged.emit(dx, dy)
 
 
 class DashboardDialog(QWidget):
-    """Antigravity-style Veil Workspace combining Chat, Universal Plugins, Dictation, and Built-in Browser."""
+    """Antigravity-style Veil Workspace combining Chat, Model Switcher, Full Plugins Hub, Macros & Browser."""
 
     send_message = Signal(str)
     new_chat_requested = Signal()
@@ -96,11 +143,17 @@ class DashboardDialog(QWidget):
     browser_pane_changed = Signal(bool)
     chat_dictation_toggled = Signal()
     plugins_changed = Signal()
+    open_settings_requested = Signal()
+    model_changed = Signal(str, str)
+    permission_changed = Signal(str)
+    run_macro_requested = Signal(str)
+    save_macro_requested = Signal(str)
 
     def __init__(
         self,
         store: ActivityStore,
         plugin_store: PluginStore | None = None,
+        macro_store: MacroStore | None = None,
         stealth_enabled: bool = True,
         agent_name: str = "Veil",
         allow_browser_control: bool = False,
@@ -110,20 +163,19 @@ class DashboardDialog(QWidget):
         super().__init__(parent)
         self._store = store
         self.plugin_store = plugin_store or PluginStore()
+        self.macro_store = macro_store or MacroStore()
         self._stealth = stealth_enabled
         self._agent_name = (agent_name or "").strip() or "Veil"
         self._page_ready = False
         self._busy = False
         self._chat_dictating = False
+        self._model_args: tuple[str, str, str, str, list[dict[str, Any]]] = ("auto", "", "", "auto", [])
 
         self.setWindowTitle("Veil Workspace")
-        self.setWindowFlags(
-            Qt.WindowType.Window
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
-        self.setStyleSheet("background: #0A0D16;")
-        self.resize(1180 if show_browser_pane else 940, 690)
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.setStyleSheet("background: #090C14;")
+        self.setMinimumSize(780, 520)
+        self.resize(1200 if show_browser_pane else 980, 700)
         screen = QGuiApplication.primaryScreen()
         if screen:
             area = screen.availableGeometry()
@@ -134,13 +186,14 @@ class DashboardDialog(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setHandleWidth(1)
         self.splitter.setStyleSheet("QSplitter::handle { background: rgba(255,255,255,0.10); }")
 
         self.view = QWebEngineView(self.splitter)
-        self.view.page().setBackgroundColor(QColor("#0A0D16"))
+        self.view.page().setBackgroundColor(QColor("#090C14"))
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
 
         self.browser_pane = VeilBrowserPane(allow_control=allow_browser_control, parent=self.splitter)
@@ -150,7 +203,7 @@ class DashboardDialog(QWidget):
 
         self.splitter.addWidget(self.view)
         self.splitter.addWidget(self.browser_pane)
-        self.splitter.setSizes([680, 500])
+        self.splitter.setSizes([700, 500])
 
         self._bridge = _DashboardBridge(self)
         self._channel = QWebChannel(self.view.page())
@@ -164,15 +217,44 @@ class DashboardDialog(QWidget):
         self._bridge.send_msg_req.connect(self.send_message.emit)
         self._bridge.new_chat_req.connect(self._on_new_chat)
         self._bridge.close_req.connect(self.hide)
+        self._bridge.minimize_req.connect(self.showMinimized)
+        self._bridge.toggle_max_req.connect(self.toggle_maximize)
         self._bridge.toggle_browser_pane_req.connect(self.toggle_browser_pane)
         self._bridge.toggle_chat_dictation_req.connect(self.chat_dictation_toggled.emit)
+        self._bridge.open_settings_req.connect(self.open_settings_requested.emit)
+        self._bridge.select_model_req.connect(self.model_changed.emit)
+        self._bridge.select_perm_req.connect(self.permission_changed.emit)
         self._bridge.add_plugin_req.connect(self._on_add_plugin)
+        self._bridge.install_catalog_req.connect(self._on_install_catalog_plugin)
         self._bridge.toggle_plugin_req.connect(self._on_toggle_plugin)
         self._bridge.delete_plugin_req.connect(self._on_delete_plugin)
-        self._bridge.dragged.connect(lambda dx, dy: self.move(self.x() + dx, self.y() + dy))
+        self._bridge.run_macro_req.connect(self.run_macro_requested.emit)
+        self._bridge.delete_macro_req.connect(self._on_delete_macro)
+        self._bridge.save_macro_req.connect(self.save_macro_requested.emit)
+        self._bridge.dragged.connect(self._on_dragged)
 
         self.view.setHtml(inject_webchannel(DASHBOARD_HTML))
-        layout.addWidget(self.splitter)
+        layout.addWidget(self.splitter, 1)
+
+        grip_row = QHBoxLayout()
+        grip_row.setContentsMargins(0, 0, 0, 0)
+        grip_row.addStretch(1)
+        self._grip = QSizeGrip(self)
+        self._grip.setFixedSize(14, 14)
+        grip_row.addWidget(self._grip, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+        layout.addLayout(grip_row)
+
+    def _on_dragged(self, dx: int, dy: int) -> None:
+        if not self.isMaximized():
+            self.move(self.x() + dx, self.y() + dy)
+
+    def toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setWindowMaximized({json.dumps(self.isMaximized())})")
 
     def _on_ready(self) -> None:
         self._page_ready = True
@@ -180,7 +262,9 @@ class DashboardDialog(QWidget):
         self.set_busy(self._busy)
         self.set_chat_dictation_state(self._chat_dictating)
         self._sync_browser_ui()
+        self.set_model_state(*self._model_args)
         self.refresh_plugins()
+        self.refresh_macros()
         self.refresh()
 
     def _on_browser_control_toggled(self, allowed: bool) -> None:
@@ -199,11 +283,12 @@ class DashboardDialog(QWidget):
     def set_browser_pane_visible(self, visible: bool) -> None:
         vis = bool(visible)
         self.browser_pane.setVisible(vis)
-        if vis and self.width() < 1100:
-            self.resize(1180, self.height())
-            self.splitter.setSizes([680, 500])
-        elif not vis and self.width() > 1060:
-            self.resize(940, self.height())
+        if not self.isMaximized():
+            if vis and self.width() < 1100:
+                self.resize(1200, self.height())
+                self.splitter.setSizes([700, 500])
+            elif not vis and self.width() > 1080:
+                self.resize(980, self.height())
         self._sync_browser_ui()
         self.browser_pane_changed.emit(vis)
 
@@ -224,40 +309,73 @@ class DashboardDialog(QWidget):
         if self._page_ready:
             self.view.page().runJavaScript(f"appendChatDictation({json.dumps(text)})")
 
+    def set_model_state(
+        self,
+        provider: str,
+        model: str,
+        fast_model: str = "",
+        permission_mode: str = "auto",
+        statuses: list[Any] | None = None,
+    ) -> None:
+        st_dicts = [
+            s if isinstance(s, dict) else {"id": s.id, "name": s.name, "available": s.available}
+            for s in (statuses or [])
+        ]
+        self._model_args = (provider, model, fast_model, permission_mode, st_dicts)
+        if self._page_ready:
+            self.view.page().runJavaScript(
+                f"setModelState({json.dumps(provider)}, {json.dumps(model)}, {json.dumps(fast_model)}, "
+                f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)})"
+            )
+
+    def on_step_event(self, evt: dict[str, Any]) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript(f"onStepEvent({json.dumps(evt)})")
+
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"
         if self._page_ready:
             self.view.page().runJavaScript(f"setAgentName({json.dumps(self._agent_name)})")
 
-    def set_busy(self, busy: bool, status_text: str = "Thinking…") -> None:
-        self._busy = busy
+    def set_busy(self, busy: bool, status_text: str = "") -> None:
+        self._busy = bool(busy)
         if self._page_ready:
-            self.view.page().runJavaScript(f"setBusy({json.dumps(busy)}, {json.dumps(status_text)})")
+            self.view.page().runJavaScript(f"setBusy({json.dumps(self._busy)}, {json.dumps(status_text)})")
 
-    def set_stealth(self, enabled: bool) -> None:
-        self._stealth = enabled
-        if self.isVisible():
-            set_capture_excluded(int(self.winId()), enabled)
+    def _on_new_chat(self) -> None:
+        self.new_chat_requested.emit()
+        self.refresh()
 
-    def refresh_plugins(self) -> None:
-        if not self._page_ready:
-            return
-        payload = [asdict(p) for p in self.plugin_store.list_plugins()]
-        self.view.page().runJavaScript(f"renderPlugins({json.dumps(payload)})")
+    def _delete_entry(self, entry_id: str) -> None:
+        self._store.delete_entry(entry_id)
+        self.refresh()
 
-    def _on_add_plugin(self, raw_json: str) -> None:
+    def _on_add_plugin(self, payload: str) -> None:
         try:
-            data = json.loads(raw_json)
-        except json.JSONDecodeError:
-            return
-        if not isinstance(data, dict) or not str(data.get("name") or "").strip():
+            data = json.loads(payload)
+            self.plugin_store.upsert_plugin(
+                name=str(data.get("name") or ""),
+                description=str(data.get("description") or ""),
+                instructions=str(data.get("instructions") or ""),
+                command=str(data.get("command") or ""),
+                enabled=True,
+            )
+            self.refresh_plugins()
+            self.plugins_changed.emit()
+        except Exception:
+            pass
+
+    def _on_install_catalog_plugin(self, pack_id: str) -> None:
+        pack = next((c for c in MARKETPLACE_CATALOG if c["id"] == pack_id), None)
+        if pack is None:
             return
         self.plugin_store.upsert_plugin(
-            name=str(data.get("name") or ""),
-            description=str(data.get("description") or ""),
-            instructions=str(data.get("instructions") or ""),
-            command=str(data.get("command") or ""),
+            name=pack["name"],
+            description=pack["description"],
+            instructions=pack.get("instructions", ""),
+            command=pack.get("command", ""),
             enabled=True,
+            plugin_id=pack["id"],
         )
         self.refresh_plugins()
         self.plugins_changed.emit()
@@ -272,30 +390,44 @@ class DashboardDialog(QWidget):
         self.refresh_plugins()
         self.plugins_changed.emit()
 
-    def refresh(self) -> None:
+    def refresh_plugins(self) -> None:
         if not self._page_ready:
             return
-        # Chronological oldest -> newest for natural chat window flow
-        entries = [asdict(e) for e in reversed(self._store.list_entries())]
-        self.view.page().runJavaScript(f"render({json.dumps(entries)})")
+        data = [asdict(p) for p in self.plugin_store.list_plugins()]
+        self.view.page().runJavaScript(f"setPlugins({json.dumps(data)}, {json.dumps(MARKETPLACE_CATALOG)})")
 
-    def _delete_entry(self, entry_id: str) -> None:
-        if self._store.delete_entry(entry_id):
-            self.refresh()
+    def _on_delete_macro(self, macro_id: str) -> None:
+        self.macro_store.delete_macro(macro_id)
+        self.refresh_macros()
 
-    def _clear(self) -> None:
-        self._store.clear()
-        self.new_chat_requested.emit()
-        self.refresh()
-
-    def _on_new_chat(self) -> None:
-        self.new_chat_requested.emit()
-        if self._page_ready:
-            self.view.page().runJavaScript("focusComposer()")
+    def refresh_macros(self) -> None:
+        if not self._page_ready:
+            return
+        data = [asdict(m) for m in self.macro_store.list_macros()]
+        self.view.page().runJavaScript(f"setMacros({json.dumps(data)})")
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         set_capture_excluded(int(self.winId()), self._stealth)
-        self._sync_browser_ui()
-        self.refresh_plugins()
         self.refresh()
+        self.refresh_plugins()
+        self.refresh_macros()
+
+    def set_stealth(self, enabled: bool) -> None:
+        self._stealth = enabled
+        if self.isVisible():
+            set_capture_excluded(int(self.winId()), enabled)
+
+    def refresh(self) -> None:
+        if not self._page_ready:
+            return
+        data = [asdict(e) for e in self._store.list_entries()]
+        self.view.page().runJavaScript(f"render({json.dumps(data)})")
+
+    def _clear(self) -> None:
+        self._store.clear()
+        self.refresh()
+
+    def focus_composer(self) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript("focusComposer()")

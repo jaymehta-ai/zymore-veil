@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import collections
+import ctypes
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
 import numpy as np
@@ -13,9 +14,11 @@ from PIL import Image
 
 from ..config import VeilConfig
 from ..history import ActivityStore
+from ..macros import MacroStore
 from ..plugins import PluginStore
+from ..win32.cdp import CDPClient
 from ..win32.input import Win32Input
-from ..win32.screen import ScreenCapture, ScreenShot
+from ..win32.screen import ScreenCapture, ScreenShot, format_display_spec
 from ..win32.uia import UIAControl, WindowsUIA
 from .antigravity import AntigravityConnector
 from .base import AgentAction, ProviderStatus, format_controls_context
@@ -74,6 +77,21 @@ def _visual_changed(sig_a: np.ndarray | None, sig_b: np.ndarray | None, threshol
     return diff >= threshold
 
 
+def _get_cursor_pos() -> tuple[int, int] | None:
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return None
+    try:
+        from ctypes import wintypes
+
+        pt = wintypes.POINT()
+        if windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return int(pt.x), int(pt.y)
+    except Exception:
+        pass
+    return None
+
+
 @dataclass
 class ExecutionResult:
     reply: str
@@ -97,6 +115,9 @@ class AgentRouter:
         activity_store: ActivityStore | None = None,
         plugin_store: PluginStore | None = None,
         internal_browser: Any | None = None,
+        macro_store: MacroStore | None = None,
+        step_callback: Callable[[dict[str, Any]], None] | None = None,
+        cdp_client: CDPClient | None = None,
     ) -> None:
         self.config = config
         self.input = win_input or Win32Input()
@@ -107,10 +128,16 @@ class AgentRouter:
         self.activity_store = activity_store
         self.plugin_store = plugin_store
         self.internal_browser = internal_browser
+        self.macro_store = macro_store
+        self.step_callback = step_callback
+        self.cdp = cdp_client or CDPClient(port=getattr(config, "cdp_port", 9222))
 
         # Session-only memory (always starts empty on app launch, erased on "new task" or quit)
         self.history: list[dict[str, str]] = []
         self._session_tasks: collections.deque[str] = collections.deque(maxlen=8)
+        self._carried_steps: collections.deque[str] = collections.deque(maxlen=12)
+        self._last_recorded_actions: list[dict[str, Any]] = []
+        self._active_task_seq = 0
         self.meeting_notes: collections.deque[str] = collections.deque(maxlen=30)
         self._last_numbered_controls: list[UIAControl] = []
         self._last_numbered_ts: float = 0.0
@@ -122,15 +149,18 @@ class AgentRouter:
 
     def update_config(self, config: VeilConfig) -> None:
         self.config = config
+        self.cdp.port = int(getattr(config, "cdp_port", 9222) or 9222)
         if self._codex is not None:
             self._codex.low_token = config.low_token_mode
             self._codex.agent_name = config.agent_name
             self._codex.model = config.model
 
     def reset_session(self) -> None:
-        """Erase all in-session conversation memory, browser/app links, and Codex thread state."""
+        """Erase all in-session conversation memory, browser/app links, carried plan steps, and Codex thread state."""
         self.history.clear()
         self._session_tasks.clear()
+        self._carried_steps.clear()
+        self._last_recorded_actions.clear()
         self._last_browser = ""
         self._last_target = ""
         self.clear_numbered_controls()
@@ -267,10 +297,35 @@ class AgentRouter:
         summary = self._session_state_summary()
         if summary:
             ctx.append({"role": "system", "content": f"[Session Memory] {summary}"})
+        if self._carried_steps:
+            recent_steps = " -> ".join(list(self._carried_steps)[-6:])
+            ctx.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"[Task Brain State — Carried Steps]: {recent_steps}. "
+                        "Use completed steps cleanly when the user continues or refines a task."
+                    ),
+                }
+            )
         if self.plugin_store is not None:
             plugin_ctx = self.plugin_store.build_prompt_context()
             if plugin_ctx:
                 ctx.append({"role": "system", "content": plugin_ctx})
+        if getattr(self.config, "enable_cdp", True) and not self._is_browser_control_allowed():
+            cdp_dom = self.cdp.dom_summary(max_items=16)
+            if cdp_dom:
+                dom_items = ", ".join((cdp_dom.get("items") or [])[:12])
+                ctx.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            f"[Chrome CDP Live DOM] url={cdp_dom.get('url', '')} | "
+                            f"title={cdp_dom.get('title', '')}"
+                            + (f" | elements: {dom_items}" if dom_items else "")
+                        ),
+                    }
+                )
         if self._is_browser_control_allowed():
             st: dict[str, Any] = {}
             if hasattr(self.internal_browser, "get_state"):
@@ -423,24 +478,41 @@ class AgentRouter:
 
     def _candidate_providers(self) -> list:
         first = self.select_provider()
-        if self.config.provider.lower().strip() != "auto":
-            return [first]
-        cands = [first]
-        for candidate in ("codex", "antigravity", "gemini", "openai", "openrouter", "ollama"):
-            if candidate == getattr(first, "id", ""):
-                continue
-            prov = self._build_provider(candidate)
-            if prov.status().available:
-                cands.append(prov)
+        cands: list = []
+        fast_m = (getattr(self.config, "fast_model", "") or "").strip()
+        pref_id = getattr(first, "id", "")
+        # 3-Tier routing: if fast_model is configured and distinct, try Tier-1 fast model first,
+        # then escalate automatically to Tier-2 primary model on ambiguity/error.
+        if fast_m and fast_m != getattr(first, "model", "") and pref_id in {"gemini", "openai", "openrouter", "codex", "antigravity"}:
+            try:
+                tier1 = self._build_provider(pref_id, model_override=fast_m)
+                cands.append(tier1)
+            except Exception:
+                pass
+        cands.append(first)
+        if self.config.provider.lower().strip() == "auto":
+            for candidate in ("codex", "antigravity", "gemini", "openai", "openrouter", "ollama"):
+                if candidate == pref_id:
+                    continue
+                prov = self._build_provider(candidate)
+                if prov.status().available:
+                    cands.append(prov)
         return cands
 
-    def _build_provider(self, name: str):
+    def _build_provider(self, name: str, model_override: str | None = None):
+        chosen_model = self.config.model if model_override is None else model_override
         if name == "codex":
+            if model_override is not None:
+                return CodexConnector(
+                    model=chosen_model,
+                    low_token=self.config.low_token_mode,
+                    agent_name=self.config.agent_name,
+                )
             return self._get_codex()
         if name == "antigravity":
             return AntigravityConnector(
                 mode=self.config.antigravity_mode,
-                model=self.config.model,
+                model=chosen_model,
                 api_key=self.config.resolve_api_key("gemini"),
                 low_token=self.config.low_token_mode,
                 permission_mode=self._effective_permission_mode(),
@@ -450,14 +522,14 @@ class AgentRouter:
             return OpenAICompatConnector(
                 name,
                 api_key=self.config.resolve_api_key(name),
-                model=self.config.model,
+                model=chosen_model,
                 low_token=self.config.low_token_mode,
                 agent_name=self.config.agent_name,
             )
         if name == "ollama":
             return OpenAICompatConnector(
                 "ollama",
-                model=self.config.ollama_model,
+                model=model_override or self.config.ollama_model,
                 ollama_url=self.config.ollama_url,
                 low_token=self.config.low_token_mode,
                 agent_name=self.config.agent_name,
@@ -487,6 +559,71 @@ class AgentRouter:
             raise last_err
         return ""
 
+    def _emit_step(
+        self,
+        task_id: str,
+        title: str,
+        status: str,
+        step_num: int,
+        total_steps: int,
+        detail: str = "",
+        started_at: float = 0.0,
+    ) -> None:
+        if self.step_callback is None:
+            return
+        try:
+            self.step_callback(
+                {
+                    "task_id": task_id,
+                    "title": title,
+                    "status": status,
+                    "step": step_num,
+                    "total": total_steps,
+                    "detail": detail,
+                    "started_at": started_at or time.time(),
+                    "elapsed_sec": max(0, int(time.time() - started_at)) if started_at else 0,
+                }
+            )
+        except Exception:
+            pass
+
+    def run_macro_by_id(self, macro_id: str, source: str = "Macro") -> ExecutionResult:
+        if self.macro_store is None:
+            return ExecutionResult(reply="No macro store configured.")
+        macro = self.macro_store.get(macro_id)
+        if macro is None:
+            return ExecutionResult(reply=f"Macro '{macro_id}' not found.")
+        labels: list[str] = []
+        active_win = self._active_title()
+        for raw_step in macro.steps:
+            if self._cancel_requested:
+                return ExecutionResult(reply=f"Macro '{macro.name}' stopped.")
+            act = AgentAction(
+                action=str(raw_step.get("action") or ""),
+                x=raw_step.get("x"),
+                y=raw_step.get("y"),
+                w=raw_step.get("w"),
+                h=raw_step.get("h"),
+                text=str(raw_step.get("text") or ""),
+                shortcut=str(raw_step.get("shortcut") or ""),
+                target=str(raw_step.get("target") or ""),
+                delta=int(raw_step.get("delta") or 0),
+                risky=bool(raw_step.get("risky", False)),
+                reason=str(raw_step.get("reason") or ""),
+            )
+            if self._needs_confirmation(act):
+                desc = act.reason or f"{act.action} {act.target or act.text or ''}".strip()
+                if not self.confirm_callback(desc):
+                    return ExecutionResult(reply=f"Macro '{macro.name}' cancelled.")
+            labels.append(f"{act.action}({act.target or act.shortcut or act.text or act.delta})")
+            self._execute_action(act, shot=None, active_window=active_win)
+            time.sleep(0.06)
+        self.macro_store.bump_run_count(macro.id)
+        reply = f"Ran macro '{macro.name}' ({len(macro.steps)} steps)."
+        self._record_history(f"run macro {macro.name}", reply)
+        self._save_activity(source, "Macro (0ms)", f"run macro {macro.name}", reply, labels)
+        return ExecutionResult(reply=reply)
+
     def run_command(self, text: str, source: str = "Text") -> ExecutionResult:
         cmd_text = text.strip()
         if not cmd_text:
@@ -515,6 +652,23 @@ class AgentRouter:
             self._record_history(cmd_text, msg)
             self._save_activity(source, "Permission Gate", cmd_text, msg, [])
             return ExecutionResult(reply=msg)
+
+        # Macro saving / replaying (/macro <name>, "run macro <name>", "save macro as <name>")
+        if self.macro_store is not None:
+            m_save = re.match(r"^(?:save|record)\s+(?:last\s+)?macro\s+(?:as|named)\s+(.+)$", cmd_text, flags=re.IGNORECASE)
+            if m_save:
+                m_name = m_save.group(1).strip().strip("'\"")
+                if not self._last_recorded_actions:
+                    return ExecutionResult(reply="Run a multi-step task first, then say 'save macro as <name>'.")
+                saved = self.macro_store.save_macro(
+                    name=m_name,
+                    steps=self._last_recorded_actions,
+                    description=f"Recorded workflow ({len(self._last_recorded_actions)} steps)",
+                )
+                return ExecutionResult(reply=f"Saved zero-LLM macro '{saved.name}' with {len(saved.steps)} steps.")
+            m_run_macro = re.match(r"^(?:/macro\s+|run\s+macro\s+)(.+)$", cmd_text, flags=re.IGNORECASE)
+            if m_run_macro:
+                return self.run_macro_by_id(m_run_macro.group(1).strip().strip("'\""), source=source)
 
         # Universal slash plugin invocation (/plugin-id [args]) across all CLIs/providers
         if cmd_text.startswith("/") and self.plugin_store is not None:
@@ -587,7 +741,17 @@ class AgentRouter:
         last_err: Exception | None = None
         for idx, provider in enumerate(candidates):
             try:
-                return self._run_with_provider(provider, cmd_text, source, ctx_history, max_ctrl, steps)
+                res = self._run_with_provider(provider, cmd_text, source, ctx_history, max_ctrl, steps)
+                # Tier 1 -> Tier 2 escalation if Tier-1 fast_model produced zero actions on an action request
+                if (
+                    idx + 1 < len(candidates)
+                    and not res.verified
+                    and not self._cancel_requested
+                ):
+                    if self.status_callback:
+                        self.status_callback(f"Escalating to {candidates[idx + 1].name}…")
+                    continue
+                return res
             except Exception as exc:
                 last_err = exc
                 if self._cancel_requested or idx + 1 >= len(candidates):
@@ -610,26 +774,77 @@ class AgentRouter:
         last_reply = ""
         last_shot_b64 = ""
         executed_labels: list[str] = []
+        recorded_dicts: list[dict[str, Any]] = []
         highlight: tuple[int, int, int, int, str] | None = None
         pending_zoom_shot: ScreenShot | None = None
         step_feedback: str = ""
         needs_action = _looks_like_action_request(cmd_text)
         empty_action_retries = 0
-        verify_retries = 0
+        prev_uia_win = ""
+        prev_uia_ctrls: list[UIAControl] | None = None
+        use_delta = bool(getattr(self.config, "delta_uia_trees", True))
+        self._active_task_seq += 1
+        task_id = f"task-{self._active_task_seq}"
+        task_title = cmd_text.strip().splitlines()[0][:52]
+        task_started = time.time()
+        last_veil_cursor = _get_cursor_pos()
+
+        self._emit_step(task_id, task_title, "running", 1, steps, f"Starting with {provider.name}", task_started)
 
         for step_idx in range(steps):
             if self._cancel_requested:
+                self._emit_step(task_id, task_title, "cancelled", step_idx + 1, steps, "Stopped by user", task_started)
                 return ExecutionResult(reply="Stopped.")
+            if (
+                step_idx > 0
+                and getattr(self.config, "hardware_override_pause", True)
+                and last_veil_cursor is not None
+            ):
+                now_cursor = _get_cursor_pos()
+                if now_cursor is not None:
+                    dx = abs(now_cursor[0] - last_veil_cursor[0])
+                    dy = abs(now_cursor[1] - last_veil_cursor[1])
+                    if dx > 75 or dy > 75:
+                        self._emit_step(
+                            task_id,
+                            task_title,
+                            "cancelled",
+                            step_idx + 1,
+                            steps,
+                            "Paused — physical mouse override detected",
+                            task_started,
+                        )
+                        return ExecutionResult(reply="Paused — detected manual mouse movement.")
+
             if self.status_callback:
-                self.status_callback(f"Thinking ({provider.name})…" if step_idx == 0 else f"Step {step_idx + 1}…")
+                self.status_callback(f"Thinking ({provider.name})…" if step_idx == 0 else f"Step {step_idx + 1}/{steps}…")
+            self._emit_step(
+                task_id,
+                task_title,
+                "running",
+                step_idx + 1,
+                steps,
+                f"Step {step_idx + 1}: Inspecting screen & planning ({provider.name})",
+                task_started,
+            )
 
             shot = pending_zoom_shot if pending_zoom_shot is not None else self._capture_shot()
             pending_zoom_shot = None
-            before_sig = _shot_signature(shot)
             win_title, controls = self._inspect_controls(max_ctrl=max_ctrl, shot=shot, timeout_sec=0.28)
             model_shot = self._prepare_model_shot(shot, controls)
             last_shot_b64 = model_shot.jpeg_base64
-            ctx = format_controls_context(win_title, controls, max_items=max_ctrl)
+            disp_spec = format_display_spec(shot, quality=getattr(self.config, "screenshot_quality", "balanced"))
+            ctx = format_controls_context(
+                win_title,
+                controls,
+                max_items=max_ctrl,
+                display_spec=disp_spec,
+                shot=shot,
+                prev_window=prev_uia_win if use_delta else "",
+                prev_controls=prev_uia_ctrls if use_delta else None,
+            )
+            prev_uia_win = win_title
+            prev_uia_ctrls = list(controls)
             if step_feedback:
                 ctx = f"SELF-VERIFICATION: {step_feedback}\n\n{ctx}"
                 step_feedback = ""
@@ -637,10 +852,9 @@ class AgentRouter:
             if isinstance(provider, CodexConnector):
                 codex_did_act = False
                 codex_all_ok = True
-                codex_any_changed = False
 
                 def _codex_exec(actions: list[AgentAction]) -> tuple[bool, str, ScreenShot | None, str]:
-                    nonlocal highlight, last_shot_b64, codex_did_act, codex_all_ok, codex_any_changed
+                    nonlocal highlight, last_shot_b64, codex_did_act, codex_all_ok, last_veil_cursor
                     summaries: list[str] = []
                     cur_shot = shot
                     cur_controls = controls
@@ -651,9 +865,10 @@ class AgentRouter:
                             if self._cancel_requested:
                                 return False, "Cancelled by user.", None, ""
                             codex_did_act = True
-                            executed_labels.append(
-                                f"{act.action}({act.target or act.shortcut or act.text or act.delta})"
-                            )
+                            label = f"{act.action}({act.target or act.shortcut or act.text or act.delta})"
+                            executed_labels.append(label)
+                            recorded_dicts.append(asdict(act))
+                            self._carried_steps.append(label)
                             if self._needs_confirmation(act):
                                 desc = act.reason or f"{act.action} {act.target or act.text or ''}".strip()
                                 if not self.confirm_callback(desc):
@@ -671,6 +886,7 @@ class AgentRouter:
                                 msg = self._execute_action(
                                     act, shot=cur_shot, controls=cur_controls, active_window=cur_title
                                 )
+                                last_veil_cursor = _get_cursor_pos()
                                 summaries.append(msg or f"Executed {act.action}.")
                                 if a_idx + 1 < len(actions) and act.action in {"click", "click_control", "click_number", "open"}:
                                     time.sleep(0.08)
@@ -678,7 +894,18 @@ class AgentRouter:
 
                         if zoom_result_shot is not None:
                             last_shot_b64 = zoom_result_shot.jpeg_base64
-                            return True, " ".join(summaries), zoom_result_shot, format_controls_context(cur_title, cur_controls, max_items=max_ctrl)
+                            return (
+                                True,
+                                " ".join(summaries),
+                                zoom_result_shot,
+                                format_controls_context(
+                                    cur_title,
+                                    cur_controls,
+                                    max_items=max_ctrl,
+                                    display_spec=format_display_spec(zoom_result_shot),
+                                    shot=zoom_result_shot,
+                                ),
+                            )
 
                         return True, " ".join(summaries), None, ""
                     except Exception as exc:
@@ -720,17 +947,20 @@ class AgentRouter:
             cur_shot = shot
             cur_controls = controls
             cur_title = win_title
-            step_acted = False
             for a_idx, act in enumerate(turn.actions):
                 if self._cancel_requested:
+                    self._emit_step(task_id, task_title, "cancelled", step_idx + 1, steps, "Stopped by user", task_started)
                     return ExecutionResult(reply="Stopped.")
-                step_acted = True
-                executed_labels.append(f"{act.action}({act.target or act.shortcut or act.text or act.delta})")
+                label = f"{act.action}({act.target or act.shortcut or act.text or act.delta})"
+                executed_labels.append(label)
+                recorded_dicts.append(asdict(act))
+                self._carried_steps.append(label)
                 if self._needs_confirmation(act):
                     desc = act.reason or f"{act.action} {act.target or act.text or ''}".strip()
                     if not self.confirm_callback(desc):
                         self._record_history(cmd_text, "Cancelled risky action.")
                         self._save_activity(source, provider.name, cmd_text, "Action cancelled.", executed_labels, last_shot_b64)
+                        self._emit_step(task_id, task_title, "cancelled", step_idx + 1, steps, "Action cancelled", task_started)
                         return ExecutionResult(reply="Action cancelled.")
                 if act.action == "zoom" and act.x is not None and act.y is not None and hasattr(cur_shot, "crop_normalized"):
                     pending_zoom_shot = cur_shot.crop_normalized(act.x, act.y, act.w or 260, act.h or 220)
@@ -742,6 +972,7 @@ class AgentRouter:
                 else:
                     try:
                         self._execute_action(act, shot=cur_shot, controls=cur_controls, active_window=cur_title)
+                        last_veil_cursor = _get_cursor_pos()
                         if a_idx + 1 < len(turn.actions) and act.action in {"click", "click_control", "click_number", "open"}:
                             time.sleep(0.08)
                             cur_title, cur_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=cur_shot, timeout_sec=0.18)
@@ -750,6 +981,7 @@ class AgentRouter:
 
             if step_errors:
                 step_feedback = "; ".join(step_errors) + " (try click(x,y) or shortcut fallback)"
+                self._emit_step(task_id, task_title, "running", step_idx + 1, steps, f"Retrying after: {step_errors[0]}", task_started)
                 continue
 
             if (turn.done and pending_zoom_shot is None) or (not turn.actions and pending_zoom_shot is None):
@@ -757,11 +989,24 @@ class AgentRouter:
             time.sleep(0.08)
 
         final_reply = last_reply or "Done."
+        verified_ok = True
         if needs_action and not executed_labels:
+            verified_ok = False
             final_reply = f"No desktop action executed for '{cmd_text}'. Check the active window or try a more specific target."
+        if recorded_dicts:
+            self._last_recorded_actions = recorded_dicts[:16]
+        self._emit_step(
+            task_id,
+            task_title,
+            "done" if verified_ok else "error",
+            max(1, len(executed_labels)),
+            max(1, len(executed_labels)),
+            final_reply,
+            task_started,
+        )
         self._record_history(cmd_text, final_reply)
         self._save_activity(source, provider.name, cmd_text, final_reply, executed_labels, last_shot_b64)
-        return ExecutionResult(reply=final_reply, highlight_box=highlight, verified=True)
+        return ExecutionResult(reply=final_reply, highlight_box=highlight, verified=verified_ok)
 
     def _execute_action(
         self,
@@ -774,6 +1019,12 @@ class AgentRouter:
         browser_allowed = self._is_browser_control_allowed()
         browser_visible = self._browser_pane_visible()
         in_veil_workspace = "veil" in (active_window or "").lower()
+        use_cdp = (
+            getattr(self.config, "enable_cdp", True)
+            and not (browser_allowed and browser_visible)
+            and any(b in (active_window or "").lower() for b in ("chrome", "edge", "brave"))
+            and self.cdp.is_available()
+        )
 
         if kind == "run_plugin" and act.target:
             if self.plugin_store is None:
@@ -812,6 +1063,11 @@ class AgentRouter:
             self._last_target = url
             if browser_allowed and browser_visible:
                 return self.internal_browser.navigate(url)
+            if use_cdp:
+                try:
+                    return self.cdp.navigate(url)
+                except Exception:
+                    pass
             browser_label = self._last_browser or "chrome"
             in_browser = any(b in active_window.lower() for b in BROWSER_NAMES)
             if in_browser:
@@ -882,11 +1138,22 @@ class AgentRouter:
         if kind == "scroll":
             if browser_allowed and browser_visible and in_veil_workspace:
                 return self.internal_browser.scroll(act.delta or 3)
+            if use_cdp:
+                try:
+                    return self.cdp.scroll(act.delta or 3)
+                except Exception:
+                    pass
             self.input.scroll(act.delta or 3)
             return ""
         if kind == "type" and act.text:
             if browser_allowed and browser_visible and in_veil_workspace:
                 return self.internal_browser.type_text(act.text, submit=False)
+            if use_cdp:
+                try:
+                    self.cdp.type_text(act.text, submit=False)
+                    return ""
+                except Exception:
+                    pass
             if self._preferred_hwnd and hasattr(self.input, "focus_window"):
                 self.input.focus_window(self._preferred_hwnd)
                 time.sleep(0.04)
@@ -919,6 +1186,11 @@ class AgentRouter:
         if kind == "click_control" and act.target:
             if browser_allowed and browser_visible and in_veil_workspace:
                 return self.internal_browser.click_target(target=act.target)
+            if use_cdp:
+                try:
+                    return self.cdp.click_label(act.target)
+                except Exception:
+                    pass
             if hasattr(self.uia, "invoke_control"):
                 ok, inv_msg = self.uia.invoke_control(act.target, preferred_hwnd=self._preferred_hwnd)
                 if ok:

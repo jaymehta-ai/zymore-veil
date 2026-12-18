@@ -1,9 +1,9 @@
-# Veil — Technical Specification (v0.2.0)
+# Veil — Technical Specification (v0.2.1)
 
 **Project:** Veil (`veil-desktop`)  
 **Publisher:** Zymore Technologies / Zymore Labs  
 **Repository:** https://github.com/jaymehta-ai/zymore-veil  
-**Download:** https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.0/VeilSetup-0.2.0.exe  
+**Download:** https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.1/VeilSetup-0.2.1.exe  
 **License:** Zymore Source-Available Personal Non-Commercial License (v1.0) — see [`LICENSE`](LICENSE)
 
 ---
@@ -54,7 +54,7 @@ Screen (mss) + UIA COM (IUIAutomation) ──▶ AgentRouter (connectors/router.
 | Floating Dynamic Island pill | `veil/ui/bar.py`, `veil/ui/island_html.py` | Clean borderless pill (no outer rectangular shadow halos) with live status, mic/meet/stealth/dictate controls, inline waveform, and above-bar subtitles |
 | Set-of-Mark (`SoM`) overlay | `veil/ui/overlay.py` | Numbered click badges `[1..N]` projected over discovered interactive controls |
 | Translucent Meet Copilot HUD | `veil/ui/meet_window.py`, `veil/ui/meet_html.py` | Scannable live answer cards driven by WASAPI speaker loopback |
-| Antigravity-Style Workspace & Browser | `veil/ui/dashboard.py`, `veil/ui/dashboard_html.py`, `veil/ui/browser_pane.py` | Conversational chat panel with session sidebar, persistent Dictate-to-Chat, Universal Plugin Manager, and docked Chromium pane with `Veil Control` permission toggle |
+| Antigravity-Style Workspace & Browser | `veil/ui/dashboard.py`, `veil/ui/dashboard_html.py`, `veil/ui/browser_pane.py` | Full workspace shell (`_` / `□` / `×` & resize grip), inline Model Switcher & Permission selector, Running/Idle threads with collapsible step accordions, Automations (Macros), Full-Page Plugins Hub (`Marketplace` + `Installed`), persistent Chat Dictation, and docked Chromium pane with `Veil Control` toggle |
 | Settings & Live Auto-Updater | `veil/ui/settings.py`, `veil/ui/settings_html.py`, `veil/updater.py` | Voice preset selector, GPU/CPU Whisper config, monitor selector, hotkey, and streaming auto-updater with live MB/`%` progress & silent restart |
 | Risky Action Gate | `veil/ui/approval.py` | Interactive confirmation modal before destructive or external side-effecting steps |
 
@@ -113,9 +113,9 @@ Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 6`) via
 
 | Artifact / Check | Observed Specification |
 |---|---|
-| Automated Test Suite (`tests/`) | `40 passed in 35.85s` (`python -m pytest -v`) covering Win32 DPI/stealth, connectors, universal plugins, built-in browser gating, streamed updater downloads, Conversation Mode 5-minute countdown/warning, continuous Chat Dictate, and UI state |
-| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,157,708` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
-| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`213.421 sec`) into `VeilSetup-0.2.0.exe` (`1,552,062,684` bytes, SHA-256 `6F8621D051D411F8CED942ED81F6F15FC2485B9877C166CFB50B239D99C09954`) with silent upgrade relaunch and bundled `LICENSE` |
+| Automated Test Suite (`tests/`) | `43 passed in 33.62s` (`python -m pytest -v`) covering Win32 DPI/display specs, delta UIA trees, CDP fallback, connectors, Tier-1/Tier-2 escalation, macros, universal plugins, built-in browser gating, streamed updater downloads, Conversation Mode 5-minute countdown/warning, continuous Chat Dictate, and UI controls |
+| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,191,825` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
+| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`215.375 sec`) into `VeilSetup-0.2.1.exe` (`1,552,093,532` bytes, SHA-256 `041DD9680873EF9485E715C9C6C8CFB09B8ED4EDEED633922A6C64A1F991C0B2`) with silent upgrade relaunch and bundled `LICENSE` |
 
 ---
 

@@ -62,3 +62,28 @@ def physical_point_to_logical(px: int, py: int, origin_phys_x: int, origin_phys_
     """Convert a physical screen pixel relative to a monitor's physical top-left into local widget DIPs."""
     scale = max(0.5, float(dpr or 1.0))
     return int(round((px - origin_phys_x) / scale)), int(round((py - origin_phys_y) / scale))
+
+
+def get_monitor_dpi_scale(left: int, top: int, width: int, height: int) -> int:
+    """Return effective DPI scaling percentage (e.g. 100, 125, 150) for a monitor rect on Windows."""
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return 100
+    try:
+        from ctypes import wintypes
+
+        cx = int(left + max(1, width) // 2)
+        cy = int(top + max(1, height) // 2)
+        pt = wintypes.POINT(cx, cy)
+        hmon = windll.user32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+        if not hmon:
+            return 100
+        dpi_x = ctypes.c_uint(96)
+        dpi_y = ctypes.c_uint(96)
+        # MDT_EFFECTIVE_DPI = 0
+        hr = windll.shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y))
+        if hr == 0 and dpi_x.value >= 48:
+            return max(100, int(round((dpi_x.value / 96.0) * 100)))
+    except Exception:
+        pass
+    return 100

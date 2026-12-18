@@ -17,6 +17,7 @@ from .. import __version__
 from ..config import VeilConfig
 from ..connectors.router import AgentRouter, ExecutionResult
 from ..history import ActivityStore
+from ..macros import MacroStore
 from ..plugins import PluginStore
 from ..resources import find_brand_icon
 from ..updater import (
@@ -26,7 +27,7 @@ from ..updater import (
     launch_installer_detached,
 )
 from ..voice.audio import LoopbackRecorder, MicRecorder
-from ..voice.stt import SpeechToText, StreamingDictationStabilizer
+from ..voice.stt import SpeechToText, StreamingDictationStabilizer, cleanup_dictation
 from ..voice.tts import TextToSpeech
 from ..voice.wake import match_wake_word
 from ..win32.dpi import ensure_dpi_aware
@@ -84,6 +85,7 @@ class _Bridge(QObject):
     update_checked = Signal(object, str, bool)  # UpdateInfo | None, message, silent_auto
     update_progress = Signal(int, str)  # pct (0-100), status text
     update_downloaded = Signal(object, str)  # Path | None, error
+    step_event = Signal(object)  # Running task step payload dict
 
 
 def _create_tray_icon() -> QIcon:
@@ -121,6 +123,7 @@ class VeilApplication:
         self.bridge = _Bridge()
         self.activity_store = ActivityStore()
         self.plugin_store = PluginStore()
+        self.macro_store = MacroStore()
         self._shutting_down = False
 
         self.overlay = StealthOverlay(
@@ -130,6 +133,7 @@ class VeilApplication:
         self.dashboard = DashboardDialog(
             self.activity_store,
             plugin_store=self.plugin_store,
+            macro_store=self.macro_store,
             stealth_enabled=self.config.stealth_capture,
             agent_name=self.config.agent_name,
             allow_browser_control=self.config.allow_internal_browser,
@@ -162,6 +166,7 @@ class VeilApplication:
             device=self.config.whisper_device,
             api_key=self.config.resolve_api_key(self.config.stt_engine),
             agent_name=self.config.agent_name,
+            custom_vocabulary=self.config.custom_vocabulary,
         )
         self.tts = TextToSpeech(
             enabled=self.config.tts_enabled,
@@ -193,11 +198,16 @@ class VeilApplication:
             activity_store=self.activity_store,
             plugin_store=self.plugin_store,
             internal_browser=self.dashboard.browser_pane,
+            macro_store=self.macro_store,
+            step_callback=lambda evt: self._safe_emit(self.bridge.step_event, evt),
         )
 
         self._busy = False
         self._streaming_stt_busy = False
         self._chat_dictating = False
+        self._last_dictated_len = 0
+        self._esc_was_down = False
+        self._esc_last_tap = 0.0
         self._dictation_seq = 0
         self._dictation_stabilizer = StreamingDictationStabilizer()
         self._meeting_transcribing = False
@@ -216,7 +226,17 @@ class VeilApplication:
         self._wake_timer.timeout.connect(self._check_wake_timeout)
         self._wake_timer.start()
 
+        self._esc_timer = QTimer(self.qt_app)
+        self._esc_timer.setInterval(75)
+        self._esc_timer.timeout.connect(self._poll_double_escape)
+
         self._connect_signals()
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+        )
         self._setup_tray()
         self._register_global_hotkey()
 
@@ -270,6 +290,11 @@ class VeilApplication:
         self.dashboard.browser_pane_changed.connect(self._on_browser_pane_changed)
         self.dashboard.chat_dictation_toggled.connect(lambda: self.toggle_chat_dictation())
         self.dashboard.plugins_changed.connect(lambda: None)
+        self.dashboard.open_settings_requested.connect(self.open_settings)
+        self.dashboard.model_changed.connect(self._on_workspace_model_changed)
+        self.dashboard.permission_changed.connect(self._on_workspace_permission_changed)
+        self.dashboard.run_macro_requested.connect(self._on_run_macro)
+        self.dashboard.save_macro_requested.connect(self._on_save_macro)
         self.meet_win.ask_question.connect(self._run_meet_question)
         self.meet_win.quit_requested.connect(self.quit_completely)
 
@@ -284,7 +309,7 @@ class VeilApplication:
         self.bridge.status_text.connect(self.bar.show_reply)
         self.bridge.task_finished.connect(self._on_task_finished)
         self.bridge.speaking_changed.connect(self._on_speaking_changed)
-        self.bridge.statuses_loaded.connect(self.settings_win.update_statuses)
+        self.bridge.statuses_loaded.connect(self._on_statuses_loaded)
         self.bridge.request_approval.connect(self._show_approval_dialog)
         self.bridge.wake_activated.connect(self._on_wake_activated)
         self.bridge.meet_heard.connect(self.meet_win.set_heard)
@@ -293,6 +318,7 @@ class VeilApplication:
         self.bridge.update_checked.connect(self._on_update_checked)
         self.bridge.update_progress.connect(self._on_update_progress)
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
+        self.bridge.step_event.connect(self.dashboard.on_step_event)
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(self._app_icon, self.qt_app)
@@ -481,6 +507,73 @@ class VeilApplication:
         self.config.save()
         self.router.update_config(self.config)
 
+    def _on_workspace_model_changed(self, provider: str, model: str) -> None:
+        self.config.provider = (provider or "auto").strip().lower()
+        self.config.model = (model or "").strip()
+        self.config.save()
+        self.router.update_config(self.config)
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+        )
+        lbl = f"{self.config.provider} ({self.config.model})" if self.config.model else self.config.provider
+        self.bar.show_reply(f"Switched model to {lbl}.")
+
+    def _on_workspace_permission_changed(self, mode: str) -> None:
+        clean = mode if mode in {"turbo", "auto", "request_review"} else "auto"
+        self.config.permission_mode = clean
+        self.config.confirm_risky_actions = (clean != "turbo")
+        self.config.save()
+        self.router.update_config(self.config)
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+        )
+        self.bar.show_reply(f"Safety mode set to {clean.replace('_', ' ').title()}.")
+
+    def _on_run_macro(self, macro_id: str) -> None:
+        if not self._busy:
+            self._run_text_command(f"/macro {macro_id}")
+
+    def _on_save_macro(self, name: str) -> None:
+        steps = list(getattr(self.router, "_last_recorded_actions", []) or [])
+        if not steps:
+            self.bar.show_reply("Run an automation workflow first, then save it as a macro.")
+            return
+        saved = self.macro_store.save_macro(
+            name=name,
+            steps=steps,
+            description=f"Saved from workspace ({len(steps)} steps)",
+        )
+        self.dashboard.refresh_macros()
+        self.bar.show_reply(f"Saved zero-LLM macro '{saved.name}'.")
+
+    def _poll_double_escape(self) -> None:
+        if not self._busy or not getattr(self.config, "hardware_override_pause", True):
+            self._esc_timer.stop()
+            self._esc_was_down = False
+            return
+        user32 = getattr(ctypes, "windll", None)
+        if user32 is None:
+            return
+        try:
+            down = bool(user32.user32.GetAsyncKeyState(0x1B) & 0x8000)
+        except Exception:
+            return
+        if down and not self._esc_was_down:
+            now = time.monotonic()
+            if (now - self._esc_last_tap) <= 0.48:
+                self._esc_last_tap = 0.0
+                self.cancel_active_task()
+                self.bar.show_reply("Stopped (Double-Esc emergency kill switch).")
+            else:
+                self._esc_last_tap = now
+        self._esc_was_down = down
+
     def toggle_dictation(self, enable: bool | None = None) -> None:
         new_val = (not self.config.dictation_mode) if enable is None else bool(enable)
         self.config.dictation_mode = new_val
@@ -604,10 +697,21 @@ class VeilApplication:
         if speak_cue:
             self.tts.speak("Yes?")
 
+    def _on_statuses_loaded(self, statuses, displays, windows) -> None:
+        self.settings_win.update_statuses(statuses, displays, windows)
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+            statuses,
+        )
+
     def cancel_active_task(self) -> None:
         self.tts.stop()
         self.router.cancel_active()
         self._busy = False
+        self._esc_timer.stop()
         self.bar.set_thinking(False)
         self.dashboard.set_busy(False)
 
@@ -683,6 +787,13 @@ class VeilApplication:
             self.config.whisper_device,
             self.config.resolve_api_key(self.config.stt_engine),
             agent_name=self.config.agent_name,
+            custom_vocabulary=self.config.custom_vocabulary,
+        )
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
         )
         self.tts.configure(
             self.config.tts_enabled,
@@ -814,6 +925,7 @@ class VeilApplication:
         if self._busy:
             return
         self._busy = True
+        self._esc_timer.start()
         self.dashboard.set_busy(True, "Listening…")
         if self._is_awake():
             self.bar.set_thinking(True, "Looking into it…")
@@ -988,6 +1100,9 @@ class VeilApplication:
         self.tts.stop()
         self.router.note_foreground_window()
         self._busy = True
+        self._esc_was_down = False
+        self._esc_last_tap = 0.0
+        self._esc_timer.start()
         self.bar.set_thinking(True, "Looking into it…")
         self.dashboard.set_busy(True, f"Running: {text[:36]}")
         threading.Thread(target=self._worker_text, args=(text,), daemon=True).start()
@@ -1092,10 +1207,12 @@ class VeilApplication:
 
     def _on_task_finished(self, result: ExecutionResult | None, error: str) -> None:
         self._busy = False
+        self._esc_timer.stop()
         self.bar.set_thinking(False)
         self.dashboard.set_busy(False)
         if self.dashboard.isVisible():
             self.dashboard.refresh()
+            self.dashboard.refresh_macros()
         if error:
             self.bar.show_reply(f"Error: {error}")
             self.tts.speak(error)
@@ -1133,10 +1250,29 @@ class VeilApplication:
         elif result.ui_command == "dictation_flush":
             tail = self._dictation_stabilizer.finalize(result.reply)
             if tail:
-                try:
-                    self.router.input.type_text(tail)
-                except Exception:
-                    pass
+                low_tail = tail.strip().lower().rstrip(".!?,")
+                if low_tail in {"scratch that", "undo that", "delete that"}:
+                    n = max(1, self._last_dictated_len)
+                    try:
+                        for _ in range(n):
+                            self.router.input.press_shortcut("backspace")
+                        self._last_dictated_len = 0
+                    except Exception:
+                        pass
+                else:
+                    win_title = self.router._active_title() if hasattr(self.router, "_active_title") else ""
+                    if getattr(self.config, "context_cleanup_dictation", True):
+                        tail = cleanup_dictation(tail, win_title) or tail
+                    if tail:
+                        try:
+                            use_clip = bool(getattr(self.config, "clipboard_paste_dictation", True))
+                            if hasattr(self.router.input, "paste_or_type"):
+                                self.router.input.paste_or_type(tail, use_clipboard=use_clip)
+                            else:
+                                self.router.input.type_text(tail)
+                            self._last_dictated_len = len(tail)
+                        except Exception:
+                            pass
             self.bar.show_live_transcript("")
             return
         elif result.ui_command == "stealth_on" and not self.config.stealth_capture:
@@ -1179,6 +1315,7 @@ class VeilApplication:
         self.tts.shutdown()
         self.router.close()
         self._wake_timer.stop()
+        self._esc_timer.stop()
         self.dashboard.close()
         self.meet_win.close()
         self.settings_win.close()

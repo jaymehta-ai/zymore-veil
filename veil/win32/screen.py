@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import mss
 from PIL import Image, ImageDraw, ImageFont
 
-from .dpi import ensure_dpi_aware
+from .dpi import ensure_dpi_aware, get_monitor_dpi_scale
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class DisplayInfo:
     width: int
     height: int
     is_primary: bool
+    dpi_scale_pct: int = 100
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,8 @@ class ScreenShot:
     jpeg_bytes: bytes
     image_width: int = 0
     image_height: int = 0
+    monitor_index: int = 1
+    dpi_scale_pct: int = 100
     _pil_image: Image.Image | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -129,8 +132,24 @@ class ScreenShot:
             jpeg_bytes=buf.getvalue(),
             image_width=cw,
             image_height=ch,
+            monitor_index=self.monitor_index,
+            dpi_scale_pct=self.dpi_scale_pct,
             _pil_image=crop,
         )
+
+
+def format_display_spec(shot: ScreenShot | None, quality: str = "balanced") -> str:
+    """Emit exact monitor geometry & scaling so vision models never guess coordinates from downscaled JPEGs."""
+    if shot is None:
+        return ""
+    img_w = shot.image_width or shot.width
+    img_h = shot.image_height or shot.height
+    return (
+        f"[Display Spec] monitor={shot.monitor_index} | "
+        f"physical={shot.width}x{shot.height} | origin=({shot.left},{shot.top}) | "
+        f"dpi_scale={shot.dpi_scale_pct}% | sent_image={img_w}x{img_h} ({quality}) | "
+        "coord_system=normalized 0..1000 relative to physical monitor bounds"
+    )
 
 
 class ScreenCapture:
@@ -161,7 +180,12 @@ class ScreenCapture:
                 width = int(mon["width"])
                 height = int(mon["height"])
                 is_primary = left == 0 and top == 0
-                label = f"Display {idx}" + (" (Primary)" if is_primary else "") + f" — {width}×{height} at ({left}, {top})"
+                scale_pct = get_monitor_dpi_scale(left, top, width, height)
+                label = (
+                    f"Display {idx}"
+                    + (" (Primary)" if is_primary else "")
+                    + f" — {width}×{height} @ {scale_pct}% at ({left}, {top})"
+                )
                 displays.append(
                     DisplayInfo(
                         index=idx,
@@ -171,6 +195,7 @@ class ScreenCapture:
                         width=width,
                         height=height,
                         is_primary=is_primary,
+                        dpi_scale_pct=scale_pct,
                     )
                 )
         return displays
@@ -215,14 +240,18 @@ class ScreenCapture:
             png_bytes = png_buf.getvalue()
 
         sw, sh = send_img.size
+        left = int(mon["left"])
+        top = int(mon["top"])
         return ScreenShot(
             width=orig_w,
             height=orig_h,
-            left=int(mon["left"]),
-            top=int(mon["top"]),
+            left=left,
+            top=top,
             png_bytes=png_bytes,
             jpeg_bytes=jpeg_buf.getvalue(),
             image_width=sw,
             image_height=sh,
+            monitor_index=idx,
+            dpi_scale_pct=get_monitor_dpi_scale(left, top, orig_w, orig_h),
             _pil_image=send_img,
         )

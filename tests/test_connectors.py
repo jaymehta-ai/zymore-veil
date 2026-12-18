@@ -574,3 +574,101 @@ def test_universal_plugins_and_internal_browser_permission_gate(tmp_path):
     allowed_res = router.run_command("open youtube")
     assert allowed_res.reply == "Opened https://www.youtube.com inside Veil Browser."
     assert fake_browser.urls == ["https://www.youtube.com"]
+
+
+def test_macros_running_brain_steps_and_tier_escalation(tmp_path):
+    from veil.connectors.base import AgentAction, AgentTurn
+    from veil.macros import MacroStore
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Notepad"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Notepad"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Notepad", []
+
+    class DummyScreen:
+        def capture(self, **kwargs):
+            from veil.win32.screen import ScreenShot
+
+            return ScreenShot(1920, 1080, 0, 0, b"", b"", image_width=1280, image_height=720)
+
+    class DummyInput:
+        def __init__(self):
+            self.typed = []
+
+        def type_text(self, text):
+            self.typed.append(text)
+
+    class Tier1EmptyProvider:
+        id = "tier1"
+        name = "Tier1 Fast"
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history):
+            # Returns empty actions on an action request so router escalates to Tier 2
+            return AgentTurn(reply="Not sure", actions=[], done=True)
+
+    class Tier2SmartProvider:
+        id = "tier2"
+        name = "Tier2 Brain"
+
+        def __init__(self):
+            self.seen_ctrl_texts = []
+            self.seen_histories = []
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history):
+            self.seen_ctrl_texts.append(controls_text)
+            self.seen_histories.append(history)
+            return AgentTurn(
+                reply="Typed hello cleanly.",
+                actions=[AgentAction(action="type", text="Hello macro world")],
+                done=True,
+            )
+
+    events = []
+    mstore = MacroStore(path=tmp_path / "macros.json")
+    inp = DummyInput()
+    router = AgentRouter(
+        VeilConfig(hardware_override_pause=False),
+        win_input=inp,
+        uia=StubUIA(),
+        screen=DummyScreen(),
+        macro_store=mstore,
+        step_callback=lambda evt: events.append(evt),
+    )
+    t1 = Tier1EmptyProvider()
+    t2 = Tier2SmartProvider()
+    router._candidate_providers = lambda: [t1, t2]
+
+    res = router.run_command("please click the greeting box and write hello inside notepad")
+    assert "Typed hello cleanly" in res.reply
+    assert inp.typed == ["Hello macro world"]
+    assert "[Display Spec]" in t2.seen_ctrl_texts[0]
+    assert any(e["status"] == "running" for e in events)
+    assert any(e["status"] == "done" for e in events)
+
+    # Save last workflow as a deterministic zero-LLM macro & replay it
+    saved = router.run_command("save macro as quick greeting")
+    assert "Saved zero-LLM macro" in saved.reply
+    inp.typed.clear()
+    replayed = router.run_command("/macro quick-greeting")
+    assert "Ran macro 'quick greeting'" in replayed.reply
+    assert inp.typed == ["Hello macro world"]
+
+    # Carried task steps remain in Task Brain State for follow-ups until "new task"
+    ctx_hist = router._context_history()
+    assert any("[Task Brain State" in m["content"] for m in ctx_hist)
+    router.reset_session()
+    assert not any("[Task Brain State" in m["content"] for m in router._context_history())

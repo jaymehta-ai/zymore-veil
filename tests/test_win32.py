@@ -95,3 +95,54 @@ def test_chrome_resolution_never_requires_terminal():
     edge_path = inp._resolve_windows_app("msedge.exe")
     # On Windows at least Edge or Chrome is installed via App Paths / OS Registry
     assert chrome_path is not None or edge_path is not None
+
+
+def test_display_spec_delta_uia_trees_and_cdp_fallback():
+    from veil.connectors.base import format_controls_context
+    from veil.win32.cdp import CDPClient
+    from veil.win32.dpi import get_monitor_dpi_scale
+    from veil.win32.screen import ScreenShot, format_display_spec
+    from veil.win32.uia import UIAControl
+
+    scale = get_monitor_dpi_scale(0, 0, 1920, 1080)
+    assert isinstance(scale, int) and scale >= 100
+
+    shot = ScreenShot(
+        width=1920,
+        height=1080,
+        left=0,
+        top=0,
+        png_bytes=b"",
+        jpeg_bytes=b"",
+        image_width=1280,
+        image_height=720,
+        monitor_index=1,
+        dpi_scale_pct=125,
+    )
+    spec = format_display_spec(shot, quality="balanced")
+    assert "physical=1920x1080" in spec
+    assert "sent_image=1280x720" in spec
+    assert "dpi_scale=125%" in spec
+    assert "normalized 0..1000" in spec
+
+    c1 = UIAControl(index=1, name="Search", role="Edit", x=100, y=50, width=200, height=40)
+    c2 = UIAControl(index=2, name="Send", role="Button", x=320, y=50, width=80, height=40)
+    c3 = UIAControl(index=2, name="Attach", role="Button", x=420, y=50, width=60, height=40)
+
+    full = format_controls_context("Chrome", [c1, c2], display_spec=spec, shot=shot)
+    assert "Visible UIA controls:" in full and "norm(" in full and spec in full
+
+    delta = format_controls_context(
+        "Chrome",
+        [c1, c3],
+        display_spec=spec,
+        shot=shot,
+        prev_window="Chrome",
+        prev_controls=[c1, c2],
+    )
+    assert "Delta UIA controls (1 unchanged):" in delta
+    assert "Attach" in delta
+    assert "- removed Button: 'Send'" in delta
+
+    # Unreachable debug port fails closed cleanly without blocking
+    assert CDPClient(port=59991).is_available() is False

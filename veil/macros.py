@@ -1,0 +1,122 @@
+"""Record-and-replay deterministic automation macros (zero-LLM fast execution)."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .config import default_config_dir
+
+
+@dataclass
+class VeilMacro:
+    id: str
+    name: str
+    description: str = ""
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    created_at: float = 0.0
+    run_count: int = 0
+
+    @classmethod
+    def sanitize_id(cls, raw: str) -> str:
+        slug = re.sub(r"[^a-z0-9_-]+", "-", (raw or "").strip().lower()).strip("-")
+        return slug[:48] or "macro"
+
+
+class MacroStore:
+    """Persists deterministic UIA/browser/app action macros in %APPDATA%/Veil/macros.json."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or (default_config_dir() / "macros.json")
+        self._macros: list[VeilMacro] = []
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            self._macros = []
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            self._macros = []
+            return
+        if not isinstance(raw, list):
+            self._macros = []
+            return
+        valid = set(VeilMacro.__dataclass_fields__.keys())
+        loaded: list[VeilMacro] = []
+        for item in raw:
+            if not isinstance(item, dict) or not (item.get("name") or item.get("id")):
+                continue
+            filtered = {k: v for k, v in item.items() if k in valid}
+            mid = VeilMacro.sanitize_id(str(filtered.get("id") or filtered.get("name") or ""))
+            filtered["id"] = mid
+            filtered.setdefault("name", mid)
+            loaded.append(VeilMacro(**filtered))
+        self._macros = loaded
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps([asdict(m) for m in self._macros], indent=2), encoding="utf-8")
+
+    def list_macros(self) -> list[VeilMacro]:
+        return list(self._macros)
+
+    def get(self, macro_id_or_name: str) -> VeilMacro | None:
+        slug = VeilMacro.sanitize_id(macro_id_or_name)
+        low = (macro_id_or_name or "").strip().lower()
+        for m in self._macros:
+            if m.id == slug or m.name.lower() == low:
+                return m
+        return None
+
+    def save_macro(
+        self,
+        name: str,
+        steps: list[dict[str, Any]],
+        description: str = "",
+        macro_id: str = "",
+    ) -> VeilMacro:
+        clean = (name or "").strip()[:80]
+        if not clean:
+            raise ValueError("Macro name is required.")
+        if not steps:
+            raise ValueError("Macro requires at least one recorded step.")
+        mid = VeilMacro.sanitize_id(macro_id or clean)
+        macro = VeilMacro(
+            id=mid,
+            name=clean,
+            description=(description or "").strip()[:240],
+            steps=list(steps),
+            created_at=time.time(),
+            run_count=0,
+        )
+        for idx, existing in enumerate(self._macros):
+            if existing.id == mid:
+                macro.run_count = existing.run_count
+                macro.created_at = existing.created_at or macro.created_at
+                self._macros[idx] = macro
+                self._save()
+                return macro
+        self._macros.append(macro)
+        self._save()
+        return macro
+
+    def bump_run_count(self, macro_id: str) -> None:
+        m = self.get(macro_id)
+        if m is not None:
+            m.run_count += 1
+            self._save()
+
+    def delete_macro(self, macro_id: str) -> bool:
+        before = len(self._macros)
+        slug = VeilMacro.sanitize_id(macro_id)
+        self._macros = [m for m in self._macros if m.id != slug and m.id != macro_id]
+        if len(self._macros) < before:
+            self._save()
+            return True
+        return False

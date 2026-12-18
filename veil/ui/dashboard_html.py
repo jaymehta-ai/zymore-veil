@@ -1,4 +1,4 @@
-"""Antigravity / Claude / ChatGPT-inspired Workspace UI for Veil (Chat, Dictation, Plugins & Browser toggle)."""
+"""Antigravity-exact Workspace UI for Veil: Model Switcher, Running Brain Steps, Full-Page Plugins Hub & Browser Toggle."""
 
 DASHBOARD_HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -6,16 +6,20 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8" />
 <style>
   :root {
-    --bg-app: #0A0D16;
-    --bg-side: #0E121F;
-    --bg-main: #0B0F1A;
-    --bg-card: rgba(255, 255, 255, 0.04);
-    --line: rgba(255, 255, 255, 0.09);
+    --bg-app: #090C14;
+    --bg-side: #0D111C;
+    --bg-main: #090C14;
+    --bg-elev: #121726;
+    --bg-card: rgba(255, 255, 255, 0.035);
+    --line: rgba(255, 255, 255, 0.085);
+    --line-strong: rgba(255, 255, 255, 0.16);
     --text: #F8FAFC;
-    --muted: #94A3B8;
+    --muted: #8B97AD;
     --accent: #38BDF8;
-    --indigo: #818CF8;
+    --indigo: #6366F1;
     --emerald: #34D399;
+    --amber: #FBBF24;
+    --red: #F87171;
   }
 
   * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
@@ -30,190 +34,75 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
   }
 
-  .workspace {
+  .app-frame {
     width: 100%;
     height: 100%;
-    display: grid;
-    grid-template-columns: 236px minmax(0, 1fr);
-    background: var(--bg-app);
-    overflow: hidden;
-  }
-
-  /* ── LEFT ANTIGRAVITY / CLAUDE SIDEBAR ─────────────────────────────────── */
-  .sidebar {
-    background: var(--bg-side);
-    border-right: 1px solid var(--line);
     display: flex;
     flex-direction: column;
-    min-height: 0;
-    padding: 14px 12px;
-    gap: 12px;
+    background: var(--bg-app);
   }
 
-  .brand-row {
+  /* ── TOP ANTIGRAVITY CHROME BAR ────────────────────────────────────────── */
+  .topbar {
+    height: 44px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 2px 4px 6px;
+    padding: 0 10px 0 14px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(13, 17, 28, 0.92);
+    flex-shrink: 0;
+    user-select: none;
     cursor: grab;
   }
-  .brand-left { display: flex; align-items: center; gap: 9px; }
-  .orb {
-    width: 18px; height: 18px; border-radius: 50%;
-    background: conic-gradient(from 0deg, #38BDF8, #A855F7, #F472B6, #FBBF24, #38BDF8);
-    flex-shrink: 0;
-  }
-  .brand-title { font-size: 14px; font-weight: 700; letter-spacing: -0.015em; }
-
-  .new-chat-btn {
-    width: 100%;
-    height: 36px;
-    border-radius: 10px;
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    background: rgba(56, 189, 248, 0.12);
-    color: #E0F2FE;
-    font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
+  .topbar-left {
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 7px;
+    gap: 10px;
+    min-width: 0;
   }
-  .new-chat-btn:hover { background: rgba(56, 189, 248, 0.22); }
-
-  .nav-tabs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 5px;
-    background: rgba(255, 255, 255, 0.04);
-    padding: 4px;
-    border-radius: 10px;
-    border: 1px solid var(--line);
+  .orb {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: conic-gradient(from 0deg, #38BDF8, #818CF8, #F472B6, #FBBF24, #38BDF8);
+    flex-shrink: 0;
   }
-  .nav-tab {
-    height: 29px;
-    border-radius: 7px;
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .nav-tab.active {
-    background: rgba(255, 255, 255, 0.11);
-    color: #FFFFFF;
-  }
-
-  .search {
-    width: 100%;
-    height: 31px;
-    border-radius: 9px;
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--text);
-    font-family: inherit;
-    font-size: 12px;
-    padding: 0 10px;
-    outline: none;
-  }
-  .search:focus { border-color: var(--accent); }
-
-  .side-label {
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #64748B;
-    padding: 2px 4px;
-  }
-
-  .side-history {
-    flex: 1;
-    overflow-y: auto;
+  .crumb {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .side-history::-webkit-scrollbar { width: 4px; }
-  .side-history::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 4px; }
-
-  .hist-item {
-    width: 100%;
-    padding: 8px 9px;
-    border-radius: 9px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: #CBD5E1;
-    text-align: left;
-    font-family: inherit;
-    font-size: 12px;
-    cursor: pointer;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #E2E8F0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .hist-item:hover { background: rgba(255, 255, 255, 0.06); border-color: rgba(255,255,255,0.08); }
-
-  .side-footer {
-    border-top: 1px solid var(--line);
-    padding-top: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-  .cli-pill {
-    font-size: 11.5px;
-    color: #94A3B8;
-    padding: 7px 9px;
-    border-radius: 9px;
-    background: rgba(255,255,255,0.035);
-    border: 1px solid var(--line);
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }
-  .cli-dot {
-    width: 7px; height: 7px; border-radius: 50%;
+  .crumb-sep { color: #475569; }
+  .crumb-sub { color: var(--muted); font-weight: 500; }
+  .busy-dot {
+    width: 8px; height: 8px; border-radius: 50%;
     background: var(--emerald);
-    flex-shrink: 0;
+    display: none;
+    animation: pulse 1.2s ease-in-out infinite;
   }
+  .busy-dot.active { display: inline-block; }
+  @keyframes pulse { 0%, 100% { opacity: 0.45; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.1); } }
 
-  /* ── MAIN WORKSPACE COLUMN ─────────────────────────────────────────────── */
-  .main-col {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    background: var(--bg-main);
-  }
-
-  .topbar {
-    height: 48px;
-    padding: 0 16px;
-    border-bottom: 1px solid var(--line);
+  .topbar-right {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    cursor: grab;
+    gap: 6px;
+    cursor: default;
   }
-  .topbar:active { cursor: grabbing; }
-  .top-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .top-left h1 { margin: 0; font-size: 14px; font-weight: 600; color: #F1F5F9; white-space: nowrap; }
-  .top-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-  .toolbar { display: flex; align-items: center; gap: 7px; }
-  .btn {
-    height: 30px;
+  .tb-pill {
+    height: 28px;
     padding: 0 11px;
-    border-radius: 9px;
-    border: 1px solid rgba(255,255,255,0.13);
-    background: rgba(255,255,255,0.05);
-    color: #E2E8F0;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.05);
+    color: #CBD5E1;
     font-family: inherit;
     font-size: 11.5px;
     font-weight: 600;
@@ -222,643 +111,1241 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     align-items: center;
     gap: 6px;
   }
-  .btn:hover { background: rgba(255,255,255,0.12); }
-  .btn.active-cyan { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.5); color: #BAE6FD; }
-  .btn.active-emerald { background: rgba(16, 185, 129, 0.18); border-color: rgba(52, 211, 153, 0.5); color: #6EE7B7; }
-  .btn-danger { color: #FCA5A5; border-color: rgba(248, 113, 113, 0.34); }
-  .btn-danger:hover { background: rgba(239, 68, 68, 0.22); }
-  .close-x {
-    width: 28px; height: 28px; border-radius: 50%;
-    border: 1px solid rgba(255,255,255,0.12);
-    background: rgba(255,255,255,0.05);
-    color: #CBD5E1; cursor: pointer; font-size: 15px;
+  .tb-pill:hover { background: rgba(255, 255, 255, 0.11); color: #FFFFFF; }
+  .tb-pill.active { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.16); color: #7DD3FC; }
+  .tb-pill.ctrl-on { border-color: rgba(52, 211, 153, 0.55); background: rgba(16, 185, 129, 0.18); color: #6EE7B7; }
+
+  .win-btn {
+    width: 30px;
+    height: 28px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: #94A3B8;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
-  .close-x:hover { background: rgba(255,255,255,0.15); color: #fff; }
+  .win-btn:hover { background: rgba(255, 255, 255, 0.10); color: #FFFFFF; }
+  .win-btn.close:hover { background: rgba(239, 68, 68, 0.85); color: #FFFFFF; }
 
-  /* ── CHAT TIMELINE (CLAUDE / CHATGPT / ANTIGRAVITY STREAM) ─────────────── */
-  .view-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .view-pane.hidden { display: none; }
-
-  .timeline {
+  /* ── WORKSPACE SPLIT BODY ──────────────────────────────────────────────── */
+  .workspace {
     flex: 1;
-    overflow-y: auto;
-    padding: 20px 24px 12px;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 244px minmax(0, 1fr);
+    background: var(--bg-app);
+  }
+  .workspace.no-sidebar { grid-template-columns: 0px minmax(0, 1fr); }
+  .workspace.no-sidebar .sidebar { display: none; }
+
+  /* ── LEFT ANTIGRAVITY SIDEBAR ──────────────────────────────────────────── */
+  .sidebar {
+    background: var(--bg-side);
+    border-right: 1px solid var(--line);
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    min-height: 0;
+    padding: 10px 9px 10px;
+    gap: 8px;
   }
-  .timeline::-webkit-scrollbar { width: 6px; }
-  .timeline::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 6px; }
 
-  .chat-col {
+  .side-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .side-item {
     width: 100%;
-    max-width: 780px;
+    height: 33px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #CBD5E1;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+  }
+  .side-item:hover { background: rgba(255, 255, 255, 0.055); color: #FFFFFF; }
+  .side-item.active { background: rgba(255, 255, 255, 0.09); border-color: var(--line); color: #FFFFFF; font-weight: 600; }
+  .side-item-l { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .side-ic { font-size: 13px; width: 16px; text-align: center; opacity: 0.9; }
+  .side-badge {
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    color: #7DD3FC;
+    font-weight: 700;
+  }
+
+  .search {
+    width: 100%;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.035);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    padding: 0 9px;
+    outline: none;
+  }
+  .search:focus { border-color: rgba(56, 189, 248, 0.6); }
+
+  .sec-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748B;
+    padding: 4px 6px 2px;
+  }
+
+  .thread-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-right: 2px;
+  }
+  .thread-row {
+    width: 100%;
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #CBD5E1;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: inherit;
+  }
+  .thread-row:hover { background: rgba(255, 255, 255, 0.05); }
+  .thread-row.running { background: rgba(52, 211, 153, 0.08); border-color: rgba(52, 211, 153, 0.25); }
+  .thread-row.selected { background: rgba(255, 255, 255, 0.085); border-color: var(--line); color: #FFFFFF; }
+  .thread-title {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+  }
+  .thread-age { font-size: 10.5px; color: #64748B; flex-shrink: 0; }
+  .run-dots { color: var(--emerald); font-weight: 700; font-size: 11px; flex-shrink: 0; }
+
+  .side-footer {
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .clear-link {
+    background: none; border: none; color: #64748B; font-size: 11px; cursor: pointer; font-family: inherit;
+  }
+  .clear-link:hover { color: #FCA5A5; }
+
+  /* ── MAIN WORKSPACE CONTENT ────────────────────────────────────────────── */
+  .main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg-main);
+    position: relative;
+  }
+
+  .view-panel { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  .view-panel.active { display: flex; }
+
+  /* ── CHAT STREAM & WORKED ACCORDIONS ───────────────────────────────────── */
+  .chat-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 28px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .chat-container {
+    width: 100%;
+    max-width: 820px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
     gap: 18px;
   }
 
-  .empty {
-    margin: 60px auto 0;
+  .empty-state {
+    margin: 44px auto;
+    max-width: 540px;
     text-align: center;
-    color: #64748B;
-    font-size: 14px;
-    line-height: 1.6;
-    max-width: 440px;
+    padding: 28px 24px;
+    border-radius: 18px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.025);
   }
-  .empty h2 { color: #E2E8F0; font-size: 19px; font-weight: 600; margin: 0 0 8px; }
+  .empty-state h2 { margin: 8px 0 8px; font-size: 19px; font-weight: 700; }
+  .empty-state p { margin: 0 0 14px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .chip-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; }
+  .chip {
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.045);
+    color: #E2E8F0;
+    font-size: 11.5px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .chip:hover { border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.14); }
 
-  .turn {
+  .turn { display: flex; flex-direction: column; gap: 8px; }
+  .user-bubble {
+    align-self: flex-end;
+    max-width: 84%;
+    background: rgba(255, 255, 255, 0.075);
+    border: 1px solid var(--line-strong);
+    border-radius: 16px 16px 4px 16px;
+    padding: 11px 15px;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: #F8FAFC;
+    white-space: pre-wrap;
+  }
+
+  .step-accordion {
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.025);
+    overflow: hidden;
+  }
+  .step-acc-hdr {
+    width: 100%;
+    padding: 8px 12px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .step-acc-hdr:hover { color: #E2E8F0; background: rgba(255, 255, 255, 0.03); }
+  .step-acc-body {
+    display: none;
+    padding: 8px 12px 10px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px;
+    color: #94A3B8;
+    line-height: 1.5;
+  }
+  .step-accordion.open .step-acc-body { display: block; }
+  .act-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+  .act-pill {
+    font-size: 10.5px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(56, 189, 248, 0.25);
+    background: rgba(56, 189, 248, 0.09);
+    color: #BAE6FD;
+  }
+
+  .assistant-msg {
+    font-size: 13.5px;
+    line-height: 1.62;
+    color: #E2E8F0;
+    padding: 2px 4px;
+    white-space: pre-wrap;
+  }
+  .shot-box {
+    margin-top: 6px;
+    max-width: 440px;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    cursor: pointer;
+  }
+  .shot-box img { width: 100%; display: block; }
+  .turn-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: #64748B;
+    font-size: 11px;
+  }
+  .save-macro-btn {
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.04);
+    color: #94A3B8;
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .save-macro-btn:hover { color: #FFFFFF; border-color: var(--line-strong); }
+
+  /* ── FLOATING ANTIGRAVITY COMPOSER (SCREENSHOT 2 & 3) ──────────────────── */
+  .composer-wrap {
+    padding: 8px 28px 16px;
+    position: relative;
+  }
+  .composer-inner {
+    max-width: 820px;
+    margin: 0 auto;
+    position: relative;
+  }
+  .dict-strip {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 12px;
+    margin-bottom: 6px;
+    border-radius: 10px;
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.10);
+    font-size: 11.5px;
+    color: #FECACA;
+  }
+  .dict-strip.active { display: flex; }
+
+  .composer-box {
+    border-radius: 16px;
+    border: 1px solid var(--line-strong);
+    background: #111622;
+    padding: 12px 14px 10px;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-    padding-bottom: 16px;
   }
-
-  .user-row { display: flex; justify-content: flex-end; align-items: flex-start; gap: 8px; }
-  .user-bubble {
-    max-width: 82%;
-    padding: 10px 14px;
-    border-radius: 16px 16px 4px 16px;
-    background: rgba(56, 189, 248, 0.14);
-    border: 1px solid rgba(56, 189, 248, 0.28);
-    color: #F8FAFC;
-    font-size: 13.5px;
-    line-height: 1.48;
-    user-select: text;
-    white-space: pre-wrap;
-  }
-
-  .assistant-row { display: flex; gap: 12px; align-items: flex-start; }
-  .assistant-avatar {
-    width: 24px; height: 24px; border-radius: 50%; margin-top: 2px; flex-shrink: 0;
-    background: conic-gradient(from 0deg, #38BDF8, #A855F7, #F472B6, #38BDF8);
-  }
-  .assistant-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-
-  .meta {
-    display: flex; align-items: center; justify-content: space-between;
-    font-size: 11px; color: #64748B;
-  }
-  .meta-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
-  .badge {
-    padding: 2px 7px; border-radius: 999px;
-    background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.1);
-    color: #94A3B8; font-size: 10.5px; font-weight: 600;
-  }
-  .badge.provider { color: #6EE7B7; border-color: rgba(52,211,153,0.3); background: rgba(52,211,153,0.1); }
-  .badge.meeting { color: #C7D2FE; border-color: rgba(129,140,248,0.35); background: rgba(129,140,248,0.14); }
-
-  .reply-text {
-    font-size: 13.5px;
-    line-height: 1.58;
-    color: #E2E8F0;
-    user-select: text;
-    white-space: pre-wrap;
-  }
-
-  .actions-row { display: flex; flex-wrap: wrap; gap: 6px; }
-  .act-chip {
-    padding: 2px 8px; border-radius: 7px;
-    background: rgba(255,255,255,0.05); border: 1px solid var(--line);
-    font-size: 11px; color: #94A3B8; font-family: Consolas, monospace;
-  }
-
-  .thumb-wrap {
-    width: 210px; border-radius: 10px; overflow: hidden;
-    border: 1px solid rgba(255,255,255,0.14); cursor: zoom-in;
-  }
-  .thumb-wrap img { width: 100%; display: block; object-fit: cover; }
-
-  .del-btn {
-    padding: 2px 7px; border-radius: 6px;
-    border: 1px solid rgba(248, 113, 113, 0.25);
-    background: transparent; color: #FCA5A5; font-size: 10.5px; cursor: pointer;
-    opacity: 0.7;
-  }
-  .del-btn:hover { opacity: 1; background: rgba(239, 68, 68, 0.22); }
-
-  /* ── ANTIGRAVITY-STYLE COMPOSER + LIVE DICTATION INTO CHAT ─────────────── */
-  .composer-outer {
-    padding: 10px 24px 16px;
-    background: linear-gradient(180deg, rgba(11,15,26,0) 0%, #0A0D16 28%);
-  }
-  .composer-inner {
-    max-width: 780px;
-    margin: 0 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .plugin-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .plugin-chip {
-    padding: 3px 9px;
-    border-radius: 999px;
-    border: 1px solid rgba(129, 140, 248, 0.35);
-    background: rgba(129, 140, 248, 0.12);
-    color: #C7D2FE;
-    font-size: 11px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .plugin-chip:hover { background: rgba(129, 140, 248, 0.25); }
-
-  .composer-status {
-    display: none;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    color: #7DD3FC;
-    padding-left: 4px;
-  }
-  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #38BDF8; }
-
-  .dictate-live-banner {
-    display: none;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 11px;
-    border-radius: 10px;
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(52, 211, 153, 0.35);
-    color: #A7F3D0;
-    font-size: 12px;
-  }
-
-  .composer-box {
-    background: rgba(255, 255, 255, 0.055);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 16px;
-    padding: 10px 12px 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .composer-box:focus-within { border-color: rgba(56, 189, 248, 0.72); background: rgba(255, 255, 255, 0.075); }
-
-  #chatInput {
+  .composer-box:focus-within { border-color: rgba(56, 189, 248, 0.55); }
+  .composer-box textarea {
     width: 100%;
-    min-height: 36px;
+    min-height: 28px;
     max-height: 150px;
     resize: none;
     border: none;
     outline: none;
     background: transparent;
-    color: #F8FAFC;
+    color: var(--text);
     font-family: inherit;
     font-size: 13.5px;
-    line-height: 1.45;
+    line-height: 1.48;
   }
-  #chatInput::placeholder { color: #64748B; }
-
-  .composer-actions {
+  .composer-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
   }
-  .composer-left-tools { display: flex; align-items: center; gap: 6px; }
-  .send-btn {
-    height: 30px; padding: 0 15px; border-radius: 9px; border: none;
-    background: linear-gradient(135deg, #38BDF8 0%, #818CF8 100%);
-    color: #06101F; font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+  .comp-left, .comp-right {
+    display: flex;
+    align-items: center;
+    gap: 7px;
   }
-  .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
-  /* ── PLUGINS MANAGER VIEW ──────────────────────────────────────────────── */
-  .plugins-scroll {
-    flex: 1;
+  .plus-btn {
+    width: 28px; height: 28px; border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #94A3B8;
+    font-size: 16px;
+    cursor: pointer;
+  }
+  .plus-btn:hover { background: rgba(255, 255, 255, 0.08); color: #FFFFFF; }
+
+  .sel-pill {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #CBD5E1;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sel-pill:hover { background: rgba(255, 255, 255, 0.07); color: #FFFFFF; }
+  .sparkle { color: #38BDF8; font-size: 12px; }
+
+  .mic-circle {
+    width: 30px; height: 30px; border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: #E2E8F0;
+    cursor: pointer;
+    font-size: 13px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .mic-circle:hover { background: rgba(255, 255, 255, 0.12); }
+  .mic-circle.active {
+    border-color: rgba(248, 113, 113, 0.85);
+    background: #DC2626;
+    color: #FFFFFF;
+  }
+
+  .send-circle {
+    width: 30px; height: 30px; border-radius: 50%;
+    border: none;
+    background: #3B82F6;
+    color: #FFFFFF;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .send-circle:hover { background: #60A5FA; }
+  .send-circle:disabled { opacity: 0.45; cursor: wait; }
+
+  /* ── POPOVERS (MODEL PICKER / PERMISSION PICKER MATCHING SCREENSHOT 2) ───── */
+  .popover {
+    display: none;
+    position: absolute;
+    bottom: 58px;
+    width: 310px;
+    max-height: 360px;
     overflow-y: auto;
-    padding: 20px 24px;
-  }
-  .plugins-inner { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
-  .plugin-form {
-    background: var(--bg-card);
-    border: 1px solid var(--line);
     border-radius: 14px;
-    padding: 16px;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
+    border: 1px solid var(--line-strong);
+    background: #141926;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    padding: 8px;
+    z-index: 40;
   }
-  .plugin-form .full { grid-column: 1 / -1; }
-  .plugin-form input, .plugin-form textarea {
+  .popover.open { display: block; }
+  .popover.left { left: 0; }
+  .popover.right { right: 56px; width: 228px; }
+  .pop-title {
+    font-size: 11px; font-weight: 700; color: #64748B;
+    padding: 4px 8px 6px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .pop-item {
     width: 100%;
+    padding: 8px 10px;
     border-radius: 9px;
-    border: 1px solid rgba(255,255,255,0.13);
-    background: rgba(255,255,255,0.04);
-    color: #F8FAFC;
+    border: none;
+    background: transparent;
+    color: #E2E8F0;
     font-family: inherit;
     font-size: 12.5px;
-    padding: 8px 10px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+    gap: 8px;
+  }
+  .pop-item:hover { background: rgba(255, 255, 255, 0.07); }
+  .pop-item.selected { background: rgba(56, 189, 248, 0.14); color: #7DD3FC; }
+  .pop-meta { font-size: 10.5px; color: #64748B; }
+  .pop-div { height: 1px; background: var(--line); margin: 6px 4px; }
+
+  /* ── FULL-PAGE PLUGINS HUB (MATCHING SCREENSHOT 1) ─────────────────────── */
+  .hub-page {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 26px 36px 36px;
+  }
+  .hub-inner { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+  .hub-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .hub-hdr h1 { margin: 0; font-size: 21px; font-weight: 700; }
+  .seg-tabs {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.035);
+    gap: 2px;
+  }
+  .seg-tab {
+    height: 28px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .seg-tab.active { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
+
+  .hub-search-row { display: flex; gap: 10px; align-items: center; }
+  .hub-search {
+    flex: 1;
+    height: 36px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text);
+    padding: 0 16px;
+    font-family: inherit;
+    font-size: 13px;
     outline: none;
   }
-  .plugin-form textarea { min-height: 64px; resize: vertical; }
-  .plugin-form input:focus, .plugin-form textarea:focus { border-color: var(--accent); }
-  .plugin-card {
-    background: var(--bg-card);
+  .hub-search:focus { border-color: rgba(56, 189, 248, 0.55); }
+
+  .featured-banner {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    border-radius: 16px;
     border: 1px solid var(--line);
-    border-radius: 13px;
-    padding: 14px;
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 14px;
+    background: linear-gradient(125deg, #101A3B 0%, #0E1528 52%, #111827 100%);
+    overflow: hidden;
+    min-height: 185px;
   }
-  .plugin-card h3 { margin: 0 0 4px; font-size: 14px; }
-  .plugin-card p { margin: 0 0 6px; font-size: 12.5px; color: var(--muted); }
-  .plugin-code { font-family: Consolas, monospace; font-size: 11px; color: #7DD3FC; }
+  .feat-tiles {
+    padding: 22px;
+    display: grid;
+    grid-template-columns: repeat(3, 48px);
+    gap: 14px;
+    align-content: center;
+    justify-content: center;
+    background: radial-gradient(circle at 30% 40%, rgba(56, 189, 248, 0.22), transparent 65%);
+  }
+  .feat-icon {
+    width: 48px; height: 48px; border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(9, 13, 24, 0.85);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 16px; color: #E2E8F0;
+  }
+  .feat-info {
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+  }
+  .feat-tag { font-size: 11px; color: #7DD3FC; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .feat-info h2 { margin: 0; font-size: 18px; }
+  .feat-info p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+
+  .plug-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .plug-tile {
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.025);
+    padding: 13px 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .plug-tile:hover { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.04); }
+  .plug-tile-l { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .plug-avatar {
+    width: 36px; height: 36px; border-radius: 9px;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 14px; color: #0B0F1A;
+    flex-shrink: 0;
+  }
+  .plug-tile-txt { min-width: 0; }
+  .plug-tile-name { font-size: 13px; font-weight: 650; color: #F8FAFC; }
+  .plug-tile-desc {
+    font-size: 11.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px;
+  }
+
+  .btn {
+    height: 30px; padding: 0 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06);
+    color: #E2E8F0; font-family: inherit; font-size: 12px; font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover { background: rgba(255, 255, 255, 0.12); }
+  .btn-primary {
+    border-color: rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.18);
+    color: #7DD3FC;
+  }
+  .btn-primary:hover { background: rgba(56, 189, 248, 0.28); }
+  .btn-danger:hover { border-color: rgba(248, 113, 113, 0.5); color: #FCA5A5; }
+
+  .custom-plug-form {
+    border-radius: 14px; border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.03);
+    padding: 16px; display: none; flex-direction: column; gap: 9px;
+  }
+  .custom-plug-form.open { display: flex; }
+  .custom-plug-form input, .custom-plug-form textarea {
+    width: 100%; border-radius: 8px; border: 1px solid var(--line);
+    background: rgba(9, 13, 24, 0.75); color: var(--text);
+    padding: 8px 10px; font-family: inherit; font-size: 12px; outline: none;
+  }
 
   .lightbox {
-    display: none; position: fixed; inset: 0;
-    background: rgba(3, 6, 14, 0.9);
-    align-items: center; justify-content: center; padding: 24px; z-index: 99; cursor: zoom-out;
+    display: none; position: fixed; inset: 0; background: rgba(2, 6, 23, 0.92);
+    z-index: 90; align-items: center; justify-content: center; padding: 20px;
   }
-  .lightbox img { max-width: 100%; max-height: 100%; border-radius: 14px; border: 1px solid rgba(255,255,255,0.22); }
+  .lightbox.open { display: flex; }
+  .lightbox img { max-width: 96%; max-height: 92%; border-radius: 12px; border: 1px solid var(--line); }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 999px; }
 </style>
 </head>
 <body>
-<div class="workspace">
-  <aside class="sidebar">
-    <div class="brand-row" id="dragSidebar">
-      <div class="brand-left">
-        <div class="orb"></div>
-        <span class="brand-title" id="brandTitle">Veil</span>
+<div class="app-frame">
+  <div class="topbar" id="dragHeader">
+    <div class="topbar-left">
+      <div class="orb"></div>
+      <div class="crumb">
+        <span id="brandTitle">Veil</span>
+        <span class="crumb-sep">/</span>
+        <span class="crumb-sub" id="crumbView">Workspace Chat</span>
+        <span class="busy-dot" id="busyDot"></span>
       </div>
     </div>
-    <button class="new-chat-btn" id="btnNewChat">+ New Chat</button>
-    <div class="nav-tabs">
-      <button class="nav-tab active" id="tabChat">Chat</button>
-      <button class="nav-tab" id="tabPlugins">Plugins (0)</button>
+    <div class="topbar-right">
+      <button class="tb-pill" id="browserBtn" onclick="dashBridge.on_toggle_browser_pane()">Veil Browser</button>
+      <button class="tb-pill" onclick="toggleSidebar()" title="Toggle Sidebar">◫</button>
+      <button class="win-btn" onclick="dashBridge.on_minimize()" title="Minimize">─</button>
+      <button class="win-btn" id="maxBtn" onclick="dashBridge.on_toggle_maximize()" title="Maximize">□</button>
+      <button class="win-btn close" onclick="dashBridge.on_close()" title="Hide">✕</button>
     </div>
-    <input class="search" id="searchBox" type="text" placeholder="Search chat history…" />
-    <div class="side-label">Session Turns</div>
-    <div class="side-history" id="sideHistory"></div>
-    <div class="side-footer">
-      <div class="cli-pill"><span class="cli-dot"></span><span id="cliLabel">All CLIs &amp; Plugins Ready</span></div>
-      <button class="btn btn-danger" id="btnClear" style="width:100%; justify-content:center;">Clear History</button>
-    </div>
-  </aside>
+  </div>
 
-  <main class="main-col">
-    <div class="topbar" id="dragHeader">
-      <div class="top-left">
-        <h1 id="dashTitle">Veil Workspace</h1>
-        <span class="top-sub" id="browserPermHint">Veil Browser: Off</span>
+  <div class="workspace" id="workspaceRoot">
+    <aside class="sidebar">
+      <div class="side-nav">
+        <button class="side-item" onclick="startNewChat()">
+          <span class="side-item-l"><span class="side-ic">+</span>New Conversation</span>
+        </button>
+        <button class="side-item active" id="navChat" onclick="switchView('chat')">
+          <span class="side-item-l"><span class="side-ic">💬</span>Workspace</span>
+        </button>
+        <button class="side-item" id="navAutomations" onclick="switchView('automations')">
+          <span class="side-item-l"><span class="side-ic">⏱</span>Automations</span>
+          <span class="side-badge" id="macroCount">0</span>
+        </button>
+        <button class="side-item" id="navPlugins" onclick="switchView('plugins')">
+          <span class="side-item-l"><span class="side-ic">⌘</span>Plugins</span>
+          <span class="side-badge" id="plugCount">0</span>
+        </button>
       </div>
-      <div class="toolbar">
-        <button class="btn" id="btnBrowserPane" title="Open/hide Veil's built-in browser sidecar">Veil Browser</button>
-        <button class="btn" id="btnRefresh">Refresh</button>
-        <button class="close-x" id="btnClose">×</button>
-      </div>
-    </div>
 
-    <div class="view-pane" id="chatView">
-      <div class="timeline" id="timeline"><div class="chat-col" id="chatCol"></div></div>
-      <div class="composer-outer">
-        <div class="composer-inner">
-          <div class="plugin-chips" id="pluginChips"></div>
-          <div class="dictate-live-banner" id="dictateBanner">
-            <span class="status-dot" style="background:#34D399;"></span>
-            <span id="dictatePreview">Dictate Active — speak freely; words type directly into this chat box until you stop it.</span>
-          </div>
-          <div class="composer-status" id="composerStatus">
-            <span class="status-dot"></span>
-            <span id="composerStatusText">Working on it…</span>
-          </div>
-          <div class="composer-box">
-            <textarea id="chatInput" rows="1" placeholder="Ask anything, run a /plugin, or toggle Dictate to write by voice…"></textarea>
-            <div class="composer-actions">
-              <div class="composer-left-tools">
-                <button class="btn" id="btnChatDictate" title="Continuously dictate spoken words directly into this chat box">Dictate</button>
+      <input class="search" id="searchInput" placeholder="Search conversations…" oninput="renderChat()" />
+
+      <div id="runningSection" style="display:none;">
+        <div class="sec-hdr"><span>Running</span></div>
+        <div id="runningList"></div>
+      </div>
+
+      <div class="sec-hdr">
+        <span>Idle</span>
+        <button class="clear-link" onclick="dashBridge.on_clear()">Clear</button>
+      </div>
+      <div class="thread-scroll" id="idleList"></div>
+
+      <div class="side-footer">
+        <button class="side-item" onclick="dashBridge.on_open_settings()">
+          <span class="side-item-l"><span class="side-ic">⚙</span>Settings</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- ── CHAT WORKSPACE VIEW ──────────────────────────────────────────── -->
+      <section class="view-panel active" id="viewChat">
+        <div class="chat-scroll" id="chatScroll">
+          <div class="chat-container" id="chatList"></div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer-inner">
+            <!-- Model Switcher Popover (Screenshot 2) -->
+            <div class="popover left" id="modelPopover">
+              <div class="pop-title"><span>Select Model / CLI Brain</span><span id="activeTierNote" style="color:#38BDF8;"></span></div>
+              <div id="modelList"></div>
+            </div>
+            <!-- Permission Mode Popover -->
+            <div class="popover right" id="permPopover">
+              <div class="pop-title"><span>Execution Safety Mode</span></div>
+              <button class="pop-item" onclick="selectPermission('turbo')"><span>⚡ Turbo (Instant)</span><span class="pop-meta">No prompts</span></button>
+              <button class="pop-item" onclick="selectPermission('auto')"><span>🛡 Auto (Balanced)</span><span class="pop-meta">Risky gate</span></button>
+              <button class="pop-item" onclick="selectPermission('request_review')"><span>🔒 Request Review</span><span class="pop-meta">All steps</span></button>
+            </div>
+
+            <div class="dict-strip" id="dictBanner">
+              <span id="dictPreview">🎙 Dictating live into chat composer…</span>
+              <button class="btn" style="height:22px;font-size:11px;" onclick="dashBridge.on_toggle_chat_dictation()">Stop Dictation</button>
+            </div>
+
+            <div class="composer-box">
+              <textarea id="chatInput" rows="2" placeholder="Ask anything, run /plugin, or click the mic wave to dictate live…"></textarea>
+              <div class="composer-bar">
+                <div class="comp-left">
+                  <button class="plus-btn" title="Insert /" onclick="insertSlash()">+</button>
+                  <button class="sel-pill" id="modelPickerBtn" onclick="togglePopover('modelPopover', event)">
+                    <span class="sparkle">✦</span>
+                    <span id="modelLabel">Auto (Best CLI)</span>
+                    <span style="opacity:0.6;">▾</span>
+                  </button>
+                </div>
+                <div class="comp-right">
+                  <button class="sel-pill" id="permBtn" onclick="togglePopover('permPopover', event)">
+                    <span id="permLabel">🛡 Auto</span>
+                    <span style="opacity:0.6;">▾</span>
+                  </button>
+                  <button class="mic-circle" id="dictateBtn" title="Continuous Live Chat Dictation" onclick="dashBridge.on_toggle_chat_dictation()">🎙</button>
+                  <button class="send-circle" id="sendBtn" onclick="submitChat()" title="Send">→</button>
+                </div>
               </div>
-              <button class="send-btn" id="btnSend">Send ↑</button>
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </section>
 
-    <div class="view-pane hidden" id="pluginsView">
-      <div class="plugins-scroll">
-        <div class="plugins-inner">
-          <div>
-            <h2 style="margin:0 0 4px; font-size:16px;">Universal CLI &amp; Skill Plugins</h2>
-            <p style="margin:0; font-size:12.5px; color:#94A3B8;">Plugins added here automatically attach to Codex CLI, Google Antigravity, Gemini, OpenAI, and Ollama, and can also run directly via <code>/plugin-id</code>.</p>
-          </div>
-          <div class="plugin-form">
-            <input id="plName" type="text" placeholder="Plugin name (e.g. Git Summary)" />
-            <input id="plDesc" type="text" placeholder="Short description (optional)" />
-            <textarea id="plInstr" class="full" placeholder="Instructions / skill prompt injected into every connected CLI…"></textarea>
-            <input id="plCmd" class="full" type="text" placeholder="Optional CLI command template (e.g. git status -sb or python tool.py {input})" />
-            <div class="full" style="display:flex; justify-content:flex-end;">
-              <button class="send-btn" id="btnAddPlugin">+ Add Plugin</button>
+      <!-- ── FULL-PAGE PLUGINS HUB (SCREENSHOT 1) ─────────────────────────── -->
+      <section class="view-panel" id="viewPlugins">
+        <div class="hub-page">
+          <div class="hub-inner">
+            <div class="hub-hdr">
+              <h1>Plugins</h1>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <button class="btn btn-primary" onclick="toggleCustomPlugForm()">+ Add Custom CLI Plugin</button>
+                <div class="seg-tabs">
+                  <button class="seg-tab active" id="segMarket" onclick="setPlugTab('marketplace')">Marketplace</button>
+                  <button class="seg-tab" id="segInstalled" onclick="setPlugTab('installed')">Installed</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="custom-plug-form" id="customPlugForm">
+              <strong style="font-size:13px;">Create Universal Plugin (Works on Codex, Antigravity, Gemini, OpenAI, OpenRouter &amp; Ollama)</strong>
+              <input id="pName" placeholder="Plugin name (e.g. Deploy Status)" />
+              <input id="pDesc" placeholder="Short description of when Veil should use it" />
+              <input id="pCmd" placeholder="Optional CLI command template (e.g. python tool.py {input})" />
+              <textarea id="pInst" rows="3" placeholder="Prompt/skill instructions shared with every attached CLI"></textarea>
+              <div style="display:flex;gap:8px;justify-content:flex-end;">
+                <button class="btn" onclick="toggleCustomPlugForm(false)">Cancel</button>
+                <button class="btn btn-primary" onclick="savePlugin()">Save Plugin</button>
+              </div>
+            </div>
+
+            <div class="hub-search-row">
+              <input class="hub-search" id="plugSearch" placeholder="Search plugins across Marketplace &amp; Installed…" oninput="renderPlugins()" />
+            </div>
+
+            <div id="marketContent">
+              <div class="featured-banner" id="featuredBanner">
+                <div class="feat-tiles">
+                  <div class="feat-icon" style="background:#0EA5E9;color:#082F49;">CDP</div>
+                  <div class="feat-icon" style="background:#1E293B;color:#38BDF8;">GIT</div>
+                  <div class="feat-icon" style="background:#312E81;color:#A5B4FC;">IDE</div>
+                  <div class="feat-icon" style="background:#1F2937;color:#F9A8D4;">UI</div>
+                  <div class="feat-icon" style="background:#064E3B;color:#6EE7B7;">SYS</div>
+                  <div class="feat-icon" style="background:#3B0764;color:#E9D5FF;">AI</div>
+                </div>
+                <div class="feat-info">
+                  <span class="feat-tag">Featured Veil Pack</span>
+                  <h2>Chrome DevTools CDP &amp; Universal CLI Hub</h2>
+                  <p>Attach DOM/ARIA fast-path browser automation plus reusable slash commands across Codex CLI, Google Antigravity, Gemini, and Ollama.</p>
+                  <div style="margin-top:6px;">
+                    <button class="btn btn-primary" onclick="installPack('chrome-cdp')">Install Featured Pack</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sec-hdr" style="margin-top:18px;font-size:12px;"><span>Recommended Packs</span></div>
+              <div class="plug-grid" id="marketGrid"></div>
+            </div>
+
+            <div id="installedContent" style="display:none;">
+              <div class="plug-grid" id="installedGrid"></div>
             </div>
           </div>
-          <div id="pluginList" style="display:flex; flex-direction:column; gap:10px;"></div>
         </div>
-      </div>
-    </div>
-  </main>
+      </section>
+
+      <!-- ── AUTOMATIONS / ZERO-LLM MACROS VIEW ───────────────────────────── -->
+      <section class="view-panel" id="viewAutomations">
+        <div class="hub-page">
+          <div class="hub-inner">
+            <div class="hub-hdr">
+              <h1>Automations &amp; Recorded Macros</h1>
+              <button class="btn btn-primary" onclick="saveLastAsMacro()">+ Save Last Workflow as Macro</button>
+            </div>
+            <p style="margin:0;color:var(--muted);font-size:12.5px;">Deterministic zero-LLM workflows recorded from Veil sessions. Trigger anytime via <code>/macro &lt;name&gt;</code>, voice <code>"run macro &lt;name&gt;"</code>, or click Run below.</p>
+            <div class="plug-grid" id="macroGrid"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
 </div>
 
-<div class="lightbox" id="lightbox"><img id="lightboxImg" alt="Captured screen" /></div>
+<div class="lightbox" id="lightbox" onclick="this.classList.remove('open')">
+  <img id="lightboxImg" src="" alt="Screenshot" />
+</div>
 
-<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script>
-let bridge = null;
-let allEntries = [];
-let allPlugins = [];
-let agentName = "Veil";
-let chatDictating = false;
+  let entries = [];
+  let plugins = [];
+  let catalog = [];
+  let macros = [];
+  let activeTasks = [];
+  let agentName = 'Veil';
+  let currentView = 'chat';
+  let plugTab = 'marketplace';
+  let isBusy = false;
+  let browserVisible = false;
+  let browserCtrlAllowed = false;
+  let chatDictating = false;
+  let modelState = { provider: 'auto', model: '', fast_model: '', permission_mode: 'auto', statuses: [] };
 
-function esc(s) {
-  return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
+  const MODEL_PRESETS = [
+    { provider: 'auto', model: '', title: 'Auto (Smart CLI Routing)', sub: 'Codex / Antigravity / Gemini' },
+    { provider: 'codex', model: '', title: 'OpenAI Codex CLI', sub: 'Stdio JSON-RPC Session' },
+    { provider: 'antigravity', model: '', title: 'Google Antigravity', sub: 'agy CLI / ConversationService' },
+    { provider: 'gemini', model: 'gemini-2.5-flash', title: 'Gemini 2.5 Flash', sub: 'Fast Vision + Tier-1' },
+    { provider: 'gemini', model: 'gemini-2.5-pro', title: 'Gemini 2.5 Pro', sub: 'Deep Reasoning Vision' },
+    { provider: 'openai', model: 'gpt-4.1-mini', title: 'OpenAI GPT-4.1 Mini', sub: 'API Vision Fast' },
+    { provider: 'openrouter', model: 'anthropic/claude-sonnet-4', title: 'OpenRouter · Claude Sonnet', sub: 'Via OpenRouter API' },
+    { provider: 'ollama', model: 'qwen2.5vl:7b', title: 'Ollama Local Vision', sub: '100% Offline qwen2.5vl' }
+  ];
 
-function setAgentName(name) {
-  agentName = (name || "Veil").trim() || "Veil";
-  document.getElementById("brandTitle").textContent = agentName;
-  document.getElementById("dashTitle").textContent = `${agentName} Workspace`;
-  document.getElementById("chatInput").placeholder = `Chat with ${agentName}, use /plugin, or click Dictate to type by voice…`;
-}
-
-function setBusy(busy, statusText) {
-  const st = document.getElementById("composerStatus");
-  const txt = document.getElementById("composerStatusText");
-  const btn = document.getElementById("btnSend");
-  st.style.display = busy ? "flex" : "none";
-  if (statusText) txt.textContent = statusText;
-  btn.disabled = !!busy;
-}
-
-function focusComposer() {
-  document.getElementById("chatInput").focus();
-}
-
-function setBrowserState(paneOpen, allowed) {
-  const btn = document.getElementById("btnBrowserPane");
-  const hint = document.getElementById("browserPermHint");
-  btn.classList.toggle("active-cyan", !!paneOpen);
-  btn.textContent = paneOpen ? "Hide Browser" : "Veil Browser";
-  hint.textContent = paneOpen
-    ? (allowed ? "Veil Browser: Allowed to act here" : "Veil Browser: Read-only (toggle 'Veil Control' inside browser to allow)")
-    : (allowed ? "Veil Browser: Allowed when opened" : "Veil Browser: Off");
-}
-
-function setChatDictationState(active) {
-  chatDictating = !!active;
-  const btn = document.getElementById("btnChatDictate");
-  const banner = document.getElementById("dictateBanner");
-  btn.classList.toggle("active-emerald", chatDictating);
-  btn.textContent = chatDictating ? "Dictating (Active)" : "Dictate";
-  banner.style.display = chatDictating ? "flex" : "none";
-  if (!chatDictating) {
-    document.getElementById("dictatePreview").textContent =
-      "Dictate Active — speak freely; words type directly into this chat box until you stop it.";
+  function esc(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
-}
 
-function setChatDictationPreview(text) {
-  if (!chatDictating) return;
-  const clean = (text || "").trim();
-  document.getElementById("dictatePreview").textContent = clean
-    ? `Hearing: "${clean}"`
-    : "Dictate Active — speak freely; words type directly into this chat box until you stop it.";
-}
+  function setAgentName(name) {
+    agentName = name || 'Veil';
+    document.getElementById('brandTitle').textContent = agentName;
+  }
 
-function appendChatDictation(text) {
-  const clean = (text || "").trim();
-  if (!clean) return;
-  const inp = document.getElementById("chatInput");
-  const cur = inp.value;
-  inp.value = cur ? (cur.endsWith(" ") ? cur + clean : cur + " " + clean) : clean;
-  autoGrow(inp);
-  inp.focus();
-  setChatDictationPreview("");
-}
+  function setWindowMaximized(isMax) {
+    const b = document.getElementById('maxBtn');
+    if (b) b.textContent = isMax ? '❐' : '□';
+  }
 
-function autoGrow(el) {
-  el.style.height = "auto";
-  el.style.height = Math.min(150, Math.max(36, el.scrollHeight)) + "px";
-}
+  function toggleSidebar() {
+    document.getElementById('workspaceRoot').classList.toggle('no-sidebar');
+  }
 
-function renderPlugins(plugins) {
-  allPlugins = plugins || [];
-  const enabledCount = allPlugins.filter(p => p.enabled).length;
-  document.getElementById("tabPlugins").textContent = `Plugins (${enabledCount})`;
-  document.getElementById("cliLabel").textContent = enabledCount
-    ? `Attached CLIs · ${enabledCount} plugin${enabledCount === 1 ? "" : "s"} active`
-    : "All CLIs Connected";
-
-  const chips = document.getElementById("pluginChips");
-  chips.innerHTML = "";
-  for (const p of allPlugins.filter(x => x.enabled && x.command)) {
-    const c = document.createElement("button");
-    c.className = "plugin-chip";
-    c.textContent = `/${p.id}`;
-    c.title = p.description || p.name;
-    c.addEventListener("click", () => {
-      const inp = document.getElementById("chatInput");
-      inp.value = `/${p.id} ` + inp.value;
-      inp.focus();
+  function switchView(view) {
+    currentView = view;
+    ['chat', 'plugins', 'automations'].forEach(v => {
+      document.getElementById('view' + v.charAt(0).toUpperCase() + v.slice(1)).classList.toggle('active', v === view);
     });
-    chips.appendChild(c);
+    document.getElementById('navChat').classList.toggle('active', view === 'chat');
+    document.getElementById('navPlugins').classList.toggle('active', view === 'plugins');
+    document.getElementById('navAutomations').classList.toggle('active', view === 'automations');
+    const labels = { chat: 'Workspace Chat', plugins: 'Plugins', automations: 'Automations & Macros' };
+    document.getElementById('crumbView').textContent = labels[view] || 'Workspace';
   }
 
-  const list = document.getElementById("pluginList");
-  list.innerHTML = "";
-  if (!allPlugins.length) {
-    list.innerHTML = `<div style="color:#64748B;font-size:13px;">No plugins yet. Add one above—it will automatically work with Codex CLI, Antigravity, Gemini, OpenAI, and Ollama.</div>`;
-    return;
+  function startNewChat() {
+    dashBridge.on_new_chat();
+    switchView('chat');
+    focusComposer();
   }
-  for (const p of allPlugins) {
-    const card = document.createElement("div");
-    card.className = "plugin-card";
-    card.innerHTML = `
-      <div style="min-width:0; flex:1;">
-        <h3>${esc(p.name)} <span class="badge">/${esc(p.id)}</span></h3>
-        ${p.description ? `<p>${esc(p.description)}</p>` : ""}
-        ${p.instructions ? `<p style="color:#CBD5E1;">Skill: ${esc(p.instructions)}</p>` : ""}
-        ${p.command ? `<div class="plugin-code">$ ${esc(p.command)}</div>` : ""}
-      </div>
-      <div style="display:flex; gap:6px; align-items:center;">
-        <button class="btn ${p.enabled ? "active-emerald" : ""}" data-toggle="${esc(p.id)}">${p.enabled ? "Enabled" : "Disabled"}</button>
-        <button class="btn btn-danger" data-del="${esc(p.id)}">Remove</button>
-      </div>
-    `;
-    card.querySelector("[data-toggle]").addEventListener("click", () => bridge && bridge.on_toggle_plugin(p.id));
-    card.querySelector("[data-del]").addEventListener("click", () => bridge && bridge.on_delete_plugin(p.id));
-    list.appendChild(card);
+
+  function setBrowserState(vis, allowed) {
+    browserVisible = !!vis;
+    browserCtrlAllowed = !!allowed;
+    const b = document.getElementById('browserBtn');
+    b.className = 'tb-pill' + (browserVisible ? (browserCtrlAllowed ? ' ctrl-on' : ' active') : '');
+    b.textContent = browserVisible
+      ? (browserCtrlAllowed ? '🌐 Browser · Veil ON' : '🌐 Browser · Manual')
+      : 'Veil Browser';
   }
-}
 
-function render(entries) {
-  allEntries = entries || [];
-  const q = document.getElementById("searchBox").value.trim().toLowerCase();
-  const filtered = q
-    ? allEntries.filter(e =>
-        (e.prompt || "").toLowerCase().includes(q) ||
-        (e.reply || "").toLowerCase().includes(q) ||
-        (e.provider || "").toLowerCase().includes(q))
-    : allEntries;
+  function setBusy(busy, statusText) {
+    isBusy = !!busy;
+    document.getElementById('busyDot').classList.toggle('active', isBusy);
+    document.getElementById('sendBtn').disabled = isBusy;
+  }
 
-  const side = document.getElementById("sideHistory");
-  side.innerHTML = "";
-  for (const item of [...filtered].reverse().slice(0, 25)) {
-    const btn = document.createElement("button");
-    btn.className = "hist-item";
-    btn.textContent = item.prompt || "(turn)";
-    btn.title = item.prompt || "";
-    btn.addEventListener("click", () => {
-      switchTab("chat");
-      const target = document.getElementById("turn-" + item.id);
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+  function setModelState(provider, model, fastModel, permMode, statuses) {
+    modelState = {
+      provider: provider || 'auto',
+      model: model || '',
+      fast_model: fastModel || '',
+      permission_mode: permMode || 'auto',
+      statuses: statuses || []
+    };
+    const match = MODEL_PRESETS.find(m => m.provider === modelState.provider && (m.model === modelState.model || !m.model));
+    document.getElementById('modelLabel').textContent = modelState.model
+      ? `${modelState.provider} · ${modelState.model}`
+      : (match ? match.title : modelState.provider);
+    const permNames = { turbo: '⚡ Turbo', auto: '🛡 Auto', request_review: '🔒 Review' };
+    document.getElementById('permLabel').textContent = permNames[modelState.permission_mode] || '🛡 Auto';
+    document.getElementById('activeTierNote').textContent = fastModel ? `Tier-1: ${fastModel}` : '';
+    renderModelPopover();
+  }
+
+  function renderModelPopover() {
+    const host = document.getElementById('modelList');
+    host.innerHTML = MODEL_PRESETS.map(p => {
+      const active = p.provider === modelState.provider && (p.model === modelState.model || (!p.model && !modelState.model));
+      const st = (modelState.statuses || []).find(s => s.id === p.provider);
+      const badge = st ? (st.available ? '✓' : 'off') : '';
+      return `<button class="pop-item ${active ? 'selected' : ''}" onclick='selectModel(${JSON.stringify(p.provider)}, ${JSON.stringify(p.model)})'>
+        <div><div style="font-weight:600;">${esc(p.title)}</div><div class="pop-meta">${esc(p.sub)}</div></div>
+        <span class="pop-meta">${active ? '✓' : esc(badge)}</span>
+      </button>`;
+    }).join('');
+  }
+
+  function togglePopover(id, ev) {
+    if (ev) ev.stopPropagation();
+    ['modelPopover', 'permPopover'].forEach(pid => {
+      const el = document.getElementById(pid);
+      if (pid === id) el.classList.toggle('open');
+      else el.classList.remove('open');
     });
-    side.appendChild(btn);
+  }
+  document.addEventListener('click', () => {
+    document.getElementById('modelPopover').classList.remove('open');
+    document.getElementById('permPopover').classList.remove('open');
+  });
+
+  function selectModel(provider, model) {
+    document.getElementById('modelPopover').classList.remove('open');
+    dashBridge.on_select_model(provider, model);
   }
 
-  const col = document.getElementById("chatCol");
-  col.innerHTML = "";
-  if (!filtered.length) {
-    col.innerHTML = `<div class="empty"><h2>${esc(agentName)} Workspace</h2>Start a conversation below, toggle <strong>Dictate</strong> to write by voice straight into the composer, add universal CLI plugins, or open <strong>Veil Browser</strong> on the right.</div>`;
-    return;
+  function selectPermission(mode) {
+    document.getElementById('permPopover').classList.remove('open');
+    dashBridge.on_select_permission(mode);
   }
 
-  for (const item of filtered) {
-    const turn = document.createElement("div");
-    turn.className = "turn";
-    turn.id = "turn-" + item.id;
+  function onStepEvent(evt) {
+    if (!evt || !evt.task_id) return;
+    const idx = activeTasks.findIndex(t => t.task_id === evt.task_id);
+    if (evt.status === 'running') {
+      if (idx >= 0) activeTasks[idx] = evt;
+      else activeTasks.unshift(evt);
+    } else if (idx >= 0) {
+      activeTasks[idx] = evt;
+      setTimeout(() => {
+        activeTasks = activeTasks.filter(t => t.task_id !== evt.task_id || t.status === 'running');
+        renderThreads();
+        renderChat();
+      }, 4000);
+    }
+    renderThreads();
+    renderChat();
+  }
 
-    const uRow = document.createElement("div");
-    uRow.className = "user-row";
-    uRow.innerHTML = `<div class="user-bubble">${esc(item.prompt)}</div>`;
-    turn.appendChild(uRow);
-
-    const aRow = document.createElement("div");
-    aRow.className = "assistant-row";
-    const srcLow = (item.source || "").toLowerCase();
-    const srcCls = srcLow.includes("meeting") ? "badge meeting" : "badge";
-    const acts = (item.actions || []).map(a => `<span class="act-chip">${esc(a)}</span>`).join("");
-
-    aRow.innerHTML = `
-      <div class="assistant-avatar"></div>
-      <div class="assistant-body">
-        <div class="meta">
-          <div class="meta-left">
-            <span class="badge provider">${esc(item.provider)}</span>
-            <span class="${srcCls}">${esc(item.source)}</span>
-            <span>${esc(item.timestamp)}</span>
-          </div>
-          <button class="del-btn" data-id="${esc(item.id)}" title="Delete turn">Delete</button>
+  function renderThreads() {
+    const running = activeTasks.filter(t => t.status === 'running');
+    const rSec = document.getElementById('runningSection');
+    const rList = document.getElementById('runningList');
+    if (running.length) {
+      rSec.style.display = 'block';
+      rList.innerHTML = running.map(t => `
+        <div class="thread-row running" onclick="switchView('chat')">
+          <span class="thread-title">${esc(t.title)}</span>
+          <span class="run-dots">• ${t.step}/${t.total}</span>
         </div>
-        ${acts ? `<div class="actions-row">${acts}</div>` : ""}
-        <div class="reply-text">${esc(item.reply)}</div>
-      </div>
-    `;
-    aRow.querySelector(".del-btn").addEventListener("click", () => bridge && bridge.on_delete_entry(item.id));
-
-    if (item.screenshot_b64) {
-      const tw = document.createElement("div");
-      tw.className = "thumb-wrap";
-      const img = document.createElement("img");
-      img.src = "data:image/jpeg;base64," + item.screenshot_b64;
-      tw.appendChild(img);
-      tw.addEventListener("click", () => {
-        document.getElementById("lightboxImg").src = img.src;
-        document.getElementById("lightbox").style.display = "flex";
-      });
-      aRow.querySelector(".assistant-body").appendChild(tw);
+      `).join('');
+    } else {
+      rSec.style.display = 'none';
+      rList.innerHTML = '';
     }
 
-    turn.appendChild(aRow);
-    col.appendChild(turn);
+    const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+    const filtered = entries.filter(e => !q || (e.prompt || '').toLowerCase().includes(q) || (e.reply || '').toLowerCase().includes(q));
+    const idleHost = document.getElementById('idleList');
+    idleHost.innerHTML = filtered.slice(0, 30).map((e, i) => `
+      <div class="thread-row ${i === 0 ? 'selected' : ''}" onclick="scrollToTurn('${esc(e.id)}')">
+        <span class="thread-title">${esc(e.prompt || 'Untitled')}</span>
+        <span class="thread-age">${esc(e.timestamp || '')}</span>
+      </div>
+    `).join('');
   }
-  const tl = document.getElementById("timeline");
-  tl.scrollTop = tl.scrollHeight;
-}
 
-function switchTab(tab) {
-  const isChat = tab === "chat";
-  document.getElementById("tabChat").classList.toggle("active", isChat);
-  document.getElementById("tabPlugins").classList.toggle("active", !isChat);
-  document.getElementById("chatView").classList.toggle("hidden", !isChat);
-  document.getElementById("pluginsView").classList.toggle("hidden", isChat);
-}
+  function renderChat() {
+    const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+    const filtered = entries.filter(e => !q || (e.prompt || '').toLowerCase().includes(q) || (e.reply || '').toLowerCase().includes(q));
+    const ordered = filtered.slice().reverse();
+    const list = document.getElementById('chatList');
 
-function sendChat() {
-  const inp = document.getElementById("chatInput");
-  const val = inp.value.trim();
-  if (!val || !bridge) return;
-  inp.value = "";
-  autoGrow(inp);
-  setBusy(true, `Sending to ${agentName}…`);
-  bridge.on_send_message(val);
-}
+    let liveHtml = activeTasks.filter(t => t.status === 'running').map(t => `
+      <div class="turn">
+        <div class="user-bubble">${esc(t.title)}</div>
+        <div class="step-accordion open">
+          <button class="step-acc-hdr" onclick="this.parentElement.classList.toggle('open')">
+            <span>Worked for ${t.elapsed_sec || 0}s · ○ ${t.step}/${t.total} steps</span>
+            <span>▾</span>
+          </button>
+          <div class="step-acc-body" style="display:block;">${esc(t.detail || 'Planning next step…')}</div>
+        </div>
+      </div>
+    `).join('');
 
-document.getElementById("tabChat").addEventListener("click", () => switchTab("chat"));
-document.getElementById("tabPlugins").addEventListener("click", () => switchTab("plugins"));
-document.getElementById("lightbox").addEventListener("click", () => { document.getElementById("lightbox").style.display = "none"; });
-document.getElementById("searchBox").addEventListener("input", () => render(allEntries));
-document.getElementById("btnNewChat").addEventListener("click", () => { switchTab("chat"); bridge && bridge.on_new_chat(); });
-document.getElementById("btnRefresh").addEventListener("click", () => bridge && bridge.on_refresh());
-document.getElementById("btnClear").addEventListener("click", () => bridge && bridge.on_clear());
-document.getElementById("btnClose").addEventListener("click", () => bridge && bridge.on_close());
-document.getElementById("btnBrowserPane").addEventListener("click", () => bridge && bridge.on_toggle_browser_pane());
-document.getElementById("btnChatDictate").addEventListener("click", () => bridge && bridge.on_toggle_chat_dictation());
-document.getElementById("btnSend").addEventListener("click", sendChat);
+    if (!ordered.length && !liveHtml) {
+      list.innerHTML = `
+        <div class="empty-state">
+          <div class="orb" style="width:30px;height:30px;margin:0 auto;"></div>
+          <h2>${esc(agentName)} Workspace Ready</h2>
+          <p>Switch models inline below, automate inside your docked Veil Browser, dictate directly into chat, or attach universal CLI Plugins across Codex, Antigravity &amp; Gemini.</p>
+          <div class="chip-row">
+            <button class="chip" onclick="sendQuick('Open Chrome and go to YouTube')">Open YouTube</button>
+            <button class="chip" onclick="switchView('plugins')">Browse Plugins</button>
+            <button class="chip" onclick="dashBridge.on_toggle_browser_pane()">Open Built-In Browser</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
 
-document.getElementById("btnAddPlugin").addEventListener("click", () => {
-  const name = document.getElementById("plName").value.trim();
-  if (!name || !bridge) return;
-  bridge.on_add_plugin(JSON.stringify({
-    name,
-    description: document.getElementById("plDesc").value.trim(),
-    instructions: document.getElementById("plInstr").value.trim(),
-    command: document.getElementById("plCmd").value.trim()
-  }));
-  document.getElementById("plName").value = "";
-  document.getElementById("plDesc").value = "";
-  document.getElementById("plInstr").value = "";
-  document.getElementById("plCmd").value = "";
-});
+    const histHtml = ordered.map(e => {
+      const acts = (e.actions || []).map(a => `<span class="act-pill">${esc(a)}</span>`).join('');
+      const shot = e.screenshot_b64 ? `<div class="shot-box" onclick="zoomShot(this)"><img src="data:image/jpeg;base64,${e.screenshot_b64}" /></div>` : '';
+      return `
+        <div class="turn" id="turn-${esc(e.id)}">
+          <div class="user-bubble">${esc(e.prompt)}</div>
+          ${acts ? `<div class="step-accordion">
+            <button class="step-acc-hdr" onclick="this.parentElement.classList.toggle('open')">
+              <span>${esc(e.provider || 'Agent')} · ${(e.actions || []).length} steps</span>
+              <span>›</span>
+            </button>
+            <div class="step-acc-body"><div class="act-row">${acts}</div></div>
+          </div>` : ''}
+          <div class="assistant-msg">${esc(e.reply || '')}${shot}</div>
+          <div class="turn-foot">
+            <span>${esc(e.timestamp || '')} · ${esc(e.source || 'Chat')}</span>
+            <button class="save-macro-btn" onclick="deleteEntry('${esc(e.id)}')">Delete</button>
+          </div>
+        </div>
+      `;
+    }).join('');
 
-const chatInput = document.getElementById("chatInput");
-chatInput.addEventListener("input", () => autoGrow(chatInput));
-chatInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    sendChat();
+    list.innerHTML = histHtml + liveHtml;
+    const sc = document.getElementById('chatScroll');
+    sc.scrollTop = sc.scrollHeight;
   }
-});
 
-let dragging = false, lx = 0, ly = 0;
-for (const handleId of ["dragHeader", "dragSidebar"]) {
-  document.getElementById(handleId).addEventListener("mousedown", (e) => {
-    if (e.target.closest("button") || e.target.closest("input")) return;
-    dragging = true; lx = e.screenX; ly = e.screenY;
+  function render(data) {
+    entries = Array.isArray(data) ? data : [];
+    renderThreads();
+    renderChat();
+  }
+
+  function setPlugins(list, catList) {
+    plugins = Array.isArray(list) ? list : [];
+    if (Array.isArray(catList)) catalog = catList;
+    document.getElementById('plugCount').textContent = String(plugins.filter(p => p.enabled).length);
+    renderPlugins();
+  }
+
+  function setPlugTab(tab) {
+    plugTab = tab;
+    document.getElementById('segMarket').classList.toggle('active', tab === 'marketplace');
+    document.getElementById('segInstalled').classList.toggle('active', tab === 'installed');
+    document.getElementById('marketContent').style.display = tab === 'marketplace' ? 'block' : 'none';
+    document.getElementById('installedContent').style.display = tab === 'installed' ? 'block' : 'none';
+  }
+
+  function renderPlugins() {
+    const q = (document.getElementById('plugSearch').value || '').trim().toLowerCase();
+    const installedIds = new Set(plugins.map(p => p.id));
+
+    document.getElementById('marketGrid').innerHTML = catalog
+      .filter(c => !q || c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q))
+      .map(c => {
+        const has = installedIds.has(c.id);
+        return `<div class="plug-tile">
+          <div class="plug-tile-l">
+            <div class="plug-avatar" style="background:${esc(c.color || '#38BDF8')};">${esc(c.name.slice(0,2).toUpperCase())}</div>
+            <div class="plug-tile-txt">
+              <div class="plug-tile-name">${esc(c.name)}</div>
+              <div class="plug-tile-desc">${esc(c.description)}</div>
+            </div>
+          </div>
+          <button class="btn ${has ? '' : 'btn-primary'}" onclick="installPack('${esc(c.id)}')">${has ? '✓ Installed' : 'Install'}</button>
+        </div>`;
+      }).join('');
+
+    const instList = plugins.filter(p => !q || p.name.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q));
+    document.getElementById('installedGrid').innerHTML = instList.length ? instList.map(p => `
+      <div class="plug-tile">
+        <div class="plug-tile-l">
+          <div class="plug-avatar" style="background:#38BDF8;">/${esc(p.id.slice(0,2))}</div>
+          <div class="plug-tile-txt">
+            <div class="plug-tile-name">/${esc(p.id)} · ${esc(p.name)}</div>
+            <div class="plug-tile-desc">${esc(p.description || p.command || p.instructions || '')}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn ${p.enabled ? 'btn-primary' : ''}" onclick="dashBridge.on_toggle_plugin('${esc(p.id)}')">${p.enabled ? 'On' : 'Off'}</button>
+          <button class="btn btn-danger" onclick="dashBridge.on_delete_plugin('${esc(p.id)}')">✕</button>
+        </div>
+      </div>
+    `).join('') : `<div style="color:var(--muted);font-size:13px;">No plugins installed yet. Switch to Marketplace or click + Add Custom CLI Plugin.</div>`;
+  }
+
+  function setMacros(list) {
+    macros = Array.isArray(list) ? list : [];
+    document.getElementById('macroCount').textContent = String(macros.length);
+    const grid = document.getElementById('macroGrid');
+    grid.innerHTML = macros.length ? macros.map(m => `
+      <div class="plug-tile">
+        <div class="plug-tile-l">
+          <div class="plug-avatar" style="background:#34D399;">⏱</div>
+          <div class="plug-tile-txt">
+            <div class="plug-tile-name">${esc(m.name)} <span style="font-weight:400;color:#64748B;">· ${(m.steps || []).length} steps</span></div>
+            <div class="plug-tile-desc">/macro ${esc(m.id)} · Ran ${m.run_count || 0}x</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-primary" onclick="dashBridge.on_run_macro('${esc(m.id)}')">▶ Run</button>
+          <button class="btn btn-danger" onclick="dashBridge.on_delete_macro('${esc(m.id)}')">✕</button>
+        </div>
+      </div>
+    `).join('') : `<div style="color:var(--muted);font-size:13px;">No macros recorded yet. Run any desktop workflow in Chat, then click "+ Save Last Workflow as Macro".</div>`;
+  }
+
+  function setChatDictationState(active) {
+    chatDictating = !!active;
+    document.getElementById('dictBanner').classList.toggle('active', chatDictating);
+    document.getElementById('dictateBtn').classList.toggle('active', chatDictating);
+    if (!chatDictating) document.getElementById('dictPreview').textContent = '🎙 Dictating live into chat composer…';
+  }
+  function setChatDictationPreview(text) {
+    if (chatDictating) document.getElementById('dictPreview').textContent = '🎙 ' + (text || 'Listening…');
+  }
+  function appendChatDictation(text) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const ta = document.getElementById('chatInput');
+    ta.value = ta.value ? (ta.value.trimEnd() + ' ' + clean) : clean;
+    ta.focus();
+  }
+
+  function toggleCustomPlugForm(force) {
+    const el = document.getElementById('customPlugForm');
+    if (force === false) el.classList.remove('open');
+    else el.classList.toggle('open');
+  }
+  function savePlugin() {
+    const name = document.getElementById('pName').value.trim();
+    if (!name) return;
+    dashBridge.on_add_plugin(JSON.stringify({
+      name,
+      description: document.getElementById('pDesc').value.trim(),
+      command: document.getElementById('pCmd').value.trim(),
+      instructions: document.getElementById('pInst').value.trim()
+    }));
+    ['pName','pDesc','pCmd','pInst'].forEach(id => { document.getElementById(id).value = ''; });
+    toggleCustomPlugForm(false);
+    setPlugTab('installed');
+  }
+  function installPack(id) {
+    dashBridge.on_install_catalog_plugin(id);
+  }
+  function saveLastAsMacro() {
+    const name = window.prompt('Name this macro (e.g. Open Analytics):', 'Quick Workflow');
+    if (name && name.trim()) dashBridge.on_save_macro(name.trim());
+  }
+
+  function sendQuick(t) {
+    switchView('chat');
+    if (!isBusy) dashBridge.on_send_message(t);
+  }
+  function submitChat() {
+    if (isBusy) return;
+    const el = document.getElementById('chatInput');
+    const txt = el.value.trim();
+    if (!txt) return;
+    el.value = '';
+    dashBridge.on_send_message(txt);
+  }
+  function insertSlash() {
+    const el = document.getElementById('chatInput');
+    el.value = '/' + el.value;
+    el.focus();
+  }
+  function scrollToTurn(id) {
+    switchView('chat');
+    const node = document.getElementById('turn-' + id);
+    if (node) node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function deleteEntry(id) { dashBridge.on_delete_entry(id); }
+  function zoomShot(el) {
+    const img = el.querySelector('img');
+    if (!img) return;
+    document.getElementById('lightboxImg').src = img.src;
+    document.getElementById('lightbox').classList.add('open');
+  }
+  function focusComposer() {
+    setTimeout(() => document.getElementById('chatInput').focus(), 40);
+  }
+
+  document.getElementById('chatInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitChat();
+    }
   });
-}
-window.addEventListener("mousemove", (e) => {
-  if (!dragging || !bridge) return;
-  const dx = e.screenX - lx, dy = e.screenY - ly;
-  lx = e.screenX; ly = e.screenY;
-  if (dx || dy) bridge.on_drag(dx, dy);
-});
-window.addEventListener("mouseup", () => { dragging = false; });
 
-new QWebChannel(qt.webChannelTransport, (channel) => {
-  bridge = channel.objects.dashBridge;
-  bridge.on_ready();
-});
+  // Top titlebar drag
+  (() => {
+    const h = document.getElementById('dragHeader');
+    let drag = false, sx = 0, sy = 0;
+    h.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) return;
+      drag = true; sx = e.screenX; sy = e.screenY;
+    });
+    h.addEventListener('dblclick', (e) => {
+      if (!e.target.closest('button')) dashBridge.on_toggle_maximize();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!drag) return;
+      dashBridge.on_drag(e.screenX - sx, e.screenY - sy);
+      sx = e.screenX; sy = e.screenY;
+    });
+    window.addEventListener('mouseup', () => { drag = false; });
+  })();
+
+  window.addEventListener('load', () => {
+    new QWebChannel(qt.webChannelTransport, (ch) => {
+      window.dashBridge = ch.objects.dashBridge;
+      dashBridge.on_ready();
+    });
+  });
 </script>
 </body>
 </html>

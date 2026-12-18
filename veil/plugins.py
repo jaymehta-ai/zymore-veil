@@ -11,6 +11,70 @@ from pathlib import Path
 from .config import default_config_dir
 
 
+MARKETPLACE_CATALOG: list[dict[str, str]] = [
+    {
+        "id": "chrome-cdp",
+        "name": "Chrome DevTools CDP",
+        "category": "Desktop & Browser",
+        "badge": "Featured",
+        "color": "#38BDF8",
+        "description": "Fast DOM & ARIA automation across open Chrome/Edge tabs when debugging port 9222 is active.",
+        "instructions": "Prefer CDP DOM navigation and attribute/aria-label targeting before pixel coordinate clicks whenever Chrome CDP is active.",
+        "command": "",
+    },
+    {
+        "id": "git-copilot",
+        "name": "Git & Repo CLI",
+        "category": "Developer CLI",
+        "badge": "CLI Tool",
+        "color": "#F97316",
+        "description": "Inspect git status cleanly across any workspace via attached CLI or slash /git-copilot.",
+        "instructions": "Use git status and concise commit diff summaries when helping with repository tasks.",
+        "command": "git status --short",
+    },
+    {
+        "id": "workspace-coder",
+        "name": "Workspace IDE Rules",
+        "category": "Developer CLI",
+        "badge": "Prompt Skill",
+        "color": "#818CF8",
+        "description": "Context-aware coding formatting and terminal-free IDE control across VS Code & Antigravity.",
+        "instructions": "When working inside VS Code, Cursor, or Antigravity, use keyboard shortcuts and exact identifier casing; avoid spawning unnecessary PowerShell windows.",
+        "command": "",
+    },
+    {
+        "id": "meeting-brief",
+        "name": "Executive Brief",
+        "category": "Productivity",
+        "badge": "Prompt Skill",
+        "color": "#34D399",
+        "description": "Distill screen content or overheard meeting topics into 3 concise executive bullets.",
+        "instructions": "Summarize the active topic in at most 3 crisp bullet points with key action items.",
+        "command": "",
+    },
+    {
+        "id": "design-critic",
+        "name": "UI Layout Reviewer",
+        "category": "Productivity",
+        "badge": "Prompt Skill",
+        "color": "#F472B6",
+        "description": "Audit active app screenshots for spacing, hierarchy, contrast, and alignment fixes.",
+        "instructions": "Inspect visual spacing, contrast, and alignment from the current screen capture and list actionable UI improvements.",
+        "command": "",
+    },
+    {
+        "id": "system-health",
+        "name": "System Process Probe",
+        "category": "Developer CLI",
+        "badge": "CLI Tool",
+        "color": "#A855F7",
+        "description": "Quick Python CPU/GPU & Python version diagnostic runnable via /system-health on any CLI.",
+        "instructions": "Run the system-health plugin tool when the user asks about GPU, Python environment, or resource state.",
+        "command": 'python -c "import platform, sys; print(platform.platform(), sys.version.split()[0])"',
+    },
+]
+
+
 @dataclass
 class VeilPlugin:
     id: str

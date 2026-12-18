@@ -173,6 +173,18 @@ class Win32Input:
         if self._user32 is not None:
             self._u32 = self._user32.user32
             self._k32 = self._user32.kernel32
+            self._u32.GetClipboardData.argtypes = [wintypes.UINT]
+            self._u32.GetClipboardData.restype = wintypes.HANDLE
+            self._u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+            self._u32.SetClipboardData.restype = wintypes.HANDLE
+            self._k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+            self._k32.GlobalAlloc.restype = wintypes.HGLOBAL
+            self._k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+            self._k32.GlobalLock.restype = ctypes.c_void_p
+            self._k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+            self._k32.GlobalUnlock.restype = wintypes.BOOL
+            self._k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+            self._k32.GlobalFree.restype = wintypes.HGLOBAL
         else:
             self._u32 = None
             self._k32 = None
@@ -265,6 +277,70 @@ class Win32Input:
             self._send(events[i : i + 64])
             if i + 64 < len(events):
                 time.sleep(0.005)
+
+    def paste_text(self, text: str, restore_delay: float = 0.11) -> bool:
+        """Save current clipboard text, paste new text via Ctrl+V, and restore prior clipboard cleanly."""
+        if not text or self._u32 is None or self._k32 is None:
+            return False
+        CF_UNICODETEXT = 13
+        GMEM_MOVEABLE = 0x0002
+        old_text: str | None = None
+        try:
+            if self._u32.OpenClipboard(0):
+                try:
+                    h_old = self._u32.GetClipboardData(CF_UNICODETEXT)
+                    if h_old:
+                        ptr = self._k32.GlobalLock(h_old)
+                        if ptr:
+                            try:
+                                old_text = ctypes.wstring_at(ptr)
+                            finally:
+                                self._k32.GlobalUnlock(h_old)
+                    self._set_clipboard_locked(text, CF_UNICODETEXT, GMEM_MOVEABLE)
+                finally:
+                    self._u32.CloseClipboard()
+            else:
+                return False
+            self.press_shortcut("ctrl+v")
+            if old_text is not None:
+                def _restore():
+                    time.sleep(max(0.06, restore_delay))
+                    try:
+                        if self._u32.OpenClipboard(0):
+                            try:
+                                self._set_clipboard_locked(old_text, CF_UNICODETEXT, GMEM_MOVEABLE)
+                            finally:
+                                self._u32.CloseClipboard()
+                    except Exception:
+                        pass
+
+                import threading
+
+                threading.Thread(target=_restore, daemon=True).start()
+            return True
+        except Exception:
+            return False
+
+    def _set_clipboard_locked(self, value: str, fmt: int, flags: int) -> None:
+        buf = ctypes.create_unicode_buffer(value)
+        size = ctypes.sizeof(buf)
+        h_mem = self._k32.GlobalAlloc(flags, size)
+        if not h_mem:
+            raise OSError("GlobalAlloc failed")
+        ptr = self._k32.GlobalLock(h_mem)
+        if not ptr:
+            self._k32.GlobalFree(h_mem)
+            raise OSError("GlobalLock failed")
+        ctypes.memmove(ptr, buf, size)
+        self._k32.GlobalUnlock(h_mem)
+        self._u32.EmptyClipboard()
+        self._u32.SetClipboardData(fmt, h_mem)
+
+    def paste_or_type(self, text: str, use_clipboard: bool = True) -> None:
+        """Fast clipboard save->paste->restore for longer strings; direct Unicode SendInput otherwise."""
+        if use_clipboard and len(text) >= 24 and self.paste_text(text):
+            return
+        self.type_text(text)
 
     def press_shortcut(self, chord: str) -> None:
         parts = [p.strip().lower() for p in chord.split("+") if p.strip()]

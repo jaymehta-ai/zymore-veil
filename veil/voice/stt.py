@@ -49,12 +49,47 @@ def register_cuda_dlls() -> None:
         os.environ["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + os.environ.get("PATH", "")
 
 
-def build_whisper_prompt(agent_name: str = "Veil") -> str:
+def build_whisper_prompt(
+    agent_name: str = "Veil",
+    custom_vocabulary: str = "",
+    active_window: str = "",
+) -> str:
     who = (agent_name or "").strip() or "Veil"
-    return (
+    parts = [
         f"{who} Windows voice assistant. Open Chrome, YouTube, Gmail, GitHub, VS Code, Terminal, "
         f"Notepad, Explorer, scroll down, click, show numbers, stealth mode, meeting audio. Hey {who}."
-    )
+    ]
+    vocab = ", ".join(t.strip() for t in (custom_vocabulary or "").split(",") if t.strip())
+    if vocab:
+        parts.append(f"Vocabulary: {vocab}.")
+    if active_window:
+        parts.append(f"Window: {active_window[:48]}.")
+    return " ".join(parts)
+
+
+_CODE_WIN_HINTS = ("visual studio", "vs code", "vscode", "cursor", "windsurf", "pycharm", "powershell", "terminal", "cmd", "antigravity")
+_MAIL_WIN_HINTS = ("gmail", "outlook", "thunderbird", "proton mail", "mail")
+
+
+def cleanup_dictation(text: str, active_window: str = "") -> str:
+    """Apply lightweight context-aware cleanup & punctuation formatting by active application."""
+    import re
+
+    cleaned = re.sub(r"^(?:um+|uh+|erm+)\b[\s,]*", "", (text or "").strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    if not cleaned:
+        return ""
+    win_low = (active_window or "").lower()
+    if any(h in win_low for h in _CODE_WIN_HINTS):
+        # Preserve exact identifier casing in IDEs/terminals; trim accidental trailing period on short identifiers
+        if len(cleaned.split()) <= 4 and cleaned.endswith("."):
+            cleaned = cleaned[:-1]
+        return cleaned
+    # Capitalize opening character cleanly for chat/email/notes
+    cleaned = cleaned[0].upper() + cleaned[1:]
+    if any(h in win_low for h in _MAIL_WIN_HINTS) and cleaned[-1] not in ".!?":
+        cleaned += "."
+    return cleaned
 
 
 DEFAULT_WHISPER_PROMPT = build_whisper_prompt("Veil")
@@ -90,12 +125,15 @@ class SpeechToText:
         device: str = "auto",
         api_key: str = "",
         agent_name: str = "Veil",
+        custom_vocabulary: str = "",
     ) -> None:
         self.engine = engine
         self.model_size = model_size
         self.device = device
         self.api_key = api_key
         self.agent_name = agent_name
+        self.custom_vocabulary = custom_vocabulary
+        self.active_window = ""
         self._model: Any = None
         self._loaded_device: str = ""
         self._lock = threading.Lock()
@@ -114,6 +152,7 @@ class SpeechToText:
         device: str,
         api_key: str = "",
         agent_name: str | None = None,
+        custom_vocabulary: str | None = None,
     ) -> None:
         changed = (engine, model_size, device) != (self.engine, self.model_size, self.device)
         self.engine = engine
@@ -122,6 +161,8 @@ class SpeechToText:
         self.api_key = api_key
         if agent_name is not None:
             self.agent_name = agent_name
+        if custom_vocabulary is not None:
+            self.custom_vocabulary = custom_vocabulary
         if changed:
             with self._lock:
                 self._model = None
@@ -185,7 +226,11 @@ class SpeechToText:
             return ""
         if not urgent and self._infer_lock.locked():
             return ""
-        prompt = initial_prompt if initial_prompt is not None else build_whisper_prompt(self.agent_name)
+        prompt = (
+            initial_prompt
+            if initial_prompt is not None
+            else build_whisper_prompt(self.agent_name, self.custom_vocabulary, self.active_window)
+        )
         return self._transcribe_array(audio_np, language, initial_prompt=prompt)
 
     def transcribe(
@@ -200,7 +245,11 @@ class SpeechToText:
             return self._transcribe_openai(wav_bytes, language)
         if self.engine == "gemini" and self.api_key:
             return self._transcribe_gemini(wav_bytes)
-        prompt = initial_prompt if initial_prompt is not None else build_whisper_prompt(self.agent_name)
+        prompt = (
+            initial_prompt
+            if initial_prompt is not None
+            else build_whisper_prompt(self.agent_name, self.custom_vocabulary, self.active_window)
+        )
         return self._transcribe_local(wav_bytes, language, initial_prompt=prompt)
 
     def _transcribe_local(

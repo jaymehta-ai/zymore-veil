@@ -27,6 +27,7 @@ class VeilConfig:
 
     provider: str = "auto"  # auto | codex | antigravity | gemini | openai | openrouter | ollama
     model: str = ""
+    fast_model: str = ""  # Optional Tier-1 lightweight model (e.g. gemini-2.5-flash) for routine steps
     api_key: str = ""
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5vl:7b"
@@ -36,8 +37,11 @@ class VeilConfig:
     stt_engine: str = "faster-whisper"  # faster-whisper | openai | gemini
     whisper_model: str = "base"  # tiny | base | base.en | small | medium | distil-large-v3
     whisper_device: str = "auto"  # auto | cpu | cuda
+    custom_vocabulary: str = ""  # Comma-separated custom glossary terms for Whisper STT
     streaming_stt: bool = True
     dictation_mode: bool = False
+    context_cleanup_dictation: bool = True  # App-aware formatting & casing cleanup
+    clipboard_paste_dictation: bool = True  # Fast save->paste->restore for longer chunks
     vad_engine: str = "silero"  # silero | rms
     vad_rms_threshold: float = 0.012
     vad_silence_ms: int = 650
@@ -52,9 +56,12 @@ class VeilConfig:
     # Vision, Screenshot Quality, Meeting audio & context
     screenshot_quality: str = "balanced"  # eco (960px/65) | balanced (1280px/80) | sharp (1600px/88)
     use_som_overlay: bool = True
+    delta_uia_trees: bool = True  # Send changed UIA elements between consecutive steps
     listen_meeting_audio: bool = False
     allow_internal_browser: bool = False  # User toggle allowing Veil to act inside its built-in browser
     show_browser_pane: bool = False  # Whether the built-in browser pane opens beside the workspace chat
+    enable_cdp: bool = True  # Attach to external Chrome/Edge CDP debugging port when open
+    cdp_port: int = 9222
     history_window: int = 20
     low_token_mode: bool = True
     save_screenshots_in_history: bool = True
@@ -67,6 +74,7 @@ class VeilConfig:
     start_hidden: bool = False
     permission_mode: str = "auto"  # turbo | auto | request_review
     confirm_risky_actions: bool = True
+    hardware_override_pause: bool = True  # Abort loop immediately if physical mouse/double-Esc intervenes
     max_agent_steps: int = 12
     bar_x: int | None = None
     bar_y: int | None = None
