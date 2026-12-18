@@ -126,6 +126,42 @@ def match_local_command(
         "exit dictation",
     }:
         return LocalCommandResult(handled=True, reply="Live dictation off.", ui_command="dictation_off")
+    if low in {
+        "conversation mode on",
+        "continuous listening",
+        "continuous listening on",
+        "start conversation",
+        "conversation on",
+        "enable conversation mode",
+        "stay awake",
+    }:
+        return LocalCommandResult(
+            handled=True,
+            reply="Continuous conversation mode on with a five-minute idle countdown.",
+            ui_command="conversation_on",
+        )
+    if low in {
+        "conversation mode off",
+        "continuous listening off",
+        "conversation off",
+    }:
+        return LocalCommandResult(
+            handled=True,
+            reply="Conversation mode disabled.",
+            ui_command="conversation_off",
+        )
+    if low in {
+        "stop conversation",
+        "end conversation",
+        "go to sleep",
+        "standby",
+        "stop listening",
+    }:
+        return LocalCommandResult(
+            handled=True,
+            reply="",
+            ui_command="standby",
+        )
 
     # Click numbered control from overlay
     m_num = re.fullmatch(r"(?:click|press|select|tap)\s+(?:number\s+)?(\d+)", low)

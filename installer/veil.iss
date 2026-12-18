@@ -1,6 +1,6 @@
 ; Inno Setup script for Veil Windows Standalone Installer
 #define MyAppName "Veil"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 #define MyAppPublisher "Zymore Technologies"
 #define MyAppExeName "Veil.exe"
 

@@ -1,9 +1,9 @@
-# Veil — Technical Specification (v0.1.0)
+# Veil — Technical Specification (v0.1.1)
 
 **Project:** Veil (`veil-desktop`)  
 **Publisher:** Zymore Technologies / Zymore Labs  
 **Repository:** https://github.com/jaymehta-ai/zymore-veil  
-**Download:** https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.1.0/VeilSetup-0.1.0.exe  
+**Download:** https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.1.1/VeilSetup-0.1.1.exe  
 **License:** Zymore Source-Available Personal Non-Commercial License (v1.0) — see [`LICENSE`](LICENSE)
 
 ---
@@ -74,8 +74,9 @@ Screen (mss) + UIA COM (IUIAutomation) ──▶ AgentRouter (connectors/router.
 - **Text-to-Speech (`veil/voice/tts.py`):**
   - Supports Microsoft `edge-tts` neural voices (presets `jarvis`, `male`, `female`, `custom`; default `en-GB-OliverNeural`), offline `kokoro-onnx` (`bm_george`), and Windows SAPI.
   - Any spoken user onset during TTS playback immediately interrupts speech output (`< 200 ms` barge-in target path via streaming VAD).
-- **Wake Word & Session Window (`veil/voice/wake.py`):**
-  - Customizable `agent_name` and `wake_word` (defaulting to `agent_name`), holding an active follow-up window for `wake_grace_sec = 18` seconds.
+- **Wake Word & Continuous Conversation Mode (`veil/voice/wake.py`, `veil/ui/app.py`):**
+  - Customizable `agent_name` and `wake_word` (defaulting to `agent_name`).
+  - With `conversation_mode = True` (default), waking activates a continuous listening session governed by a `5:00` (`conversation_timeout_sec = 300`) idle countdown shown live in the Dynamic Island pill; active speech or assistant replies reset the countdown back to `5:00`, a spoken/pill warning triggers at `conversation_warning_sec = 30` seconds left before shutting off, and expiry returns the mic cleanly to wake-word standby.
 
 ### 3.3 OS Grounding, Fast-Path Dispatch & Reasoning Router (`veil/win32/`, `veil/connectors/`)
 
@@ -99,8 +100,8 @@ Screen (mss) + UIA COM (IUIAutomation) ──▶ AgentRouter (connectors/router.
 
 ## 4. Configuration Schema (`%APPDATA%\Veil\config.json`)
 
-Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 5`) via `VeilConfig` (`veil/config.py`). Key configuration groups:
-- **Identity & Wake:** `agent_name`, `wake_word_enabled`, `wake_word`, `wake_grace_sec`
+Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 6`) via `VeilConfig` (`veil/config.py`). Key configuration groups:
+- **Identity & Wake:** `agent_name`, `wake_word_enabled`, `wake_word`, `wake_grace_sec`, `conversation_mode`, `conversation_timeout_sec`, `conversation_warning_sec`
 - **Provider:** `provider` (`auto` | `codex` | `antigravity` | `gemini` | `openai` | `openrouter` | `ollama`), `model`, `api_key`, `ollama_url`, `ollama_model`, `antigravity_mode`
 - **Voice:** `stt_engine`, `whisper_model`, `whisper_device`, `streaming_stt`, `dictation_mode`, `vad_engine`, `vad_silence_ms`, `barge_in_enabled`, `tts_engine`, `tts_preset`, `tts_voice`, `kokoro_voice`
 - **Vision & Privacy:** `screenshot_quality`, `use_som_overlay`, `listen_meeting_audio`, `low_token_mode`, `save_screenshots_in_history`, `redact_pii_in_history`
@@ -112,9 +113,9 @@ Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 5`) via
 
 | Artifact / Check | Observed Specification |
 |---|---|
-| Automated Test Suite (`tests/`) | `36 passed in 25.56s` (`python -m pytest -q`) covering Win32 DPI/stealth, connectors, local command routing, streaming VAD/STT/TTS, and UI state |
-| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,127,469` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
-| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`182.766 sec`) into `VeilSetup-0.1.0.exe` (`1,552,034,509` bytes) with bundled `LICENSE` (`1,919` bytes) displayed during setup |
+| Automated Test Suite (`tests/`) | `37 passed in 23.65s` (`python -m pytest -v`) covering Win32 DPI/stealth, connectors, local command routing, Conversation Mode 5-minute countdown/warning, streaming VAD/STT/TTS, and UI state |
+| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,131,545` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
+| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`177.188 sec`) into `VeilSetup-0.1.1.exe` (`1,552,033,825` bytes) with bundled `LICENSE` (`1,919` bytes) displayed during setup |
 
 ---
 

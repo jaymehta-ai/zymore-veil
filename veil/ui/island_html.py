@@ -147,13 +147,21 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   /* In-bar Siri interactive glow + fluid aurora wave inside the same pill! */
   .island-pill.interactive {
     height: 36px;
-    min-width: 196px;
+    min-width: 204px;
+    max-width: 244px;
     padding: 0 12px 0 9px;
     border-color: rgba(125, 211, 252, 0.65);
     box-shadow:
       0 10px 28px rgba(0, 0, 0, 0.6),
       0 0 18px rgba(56, 189, 248, 0.34),
       0 0 28px rgba(168, 85, 247, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  }
+  .island-pill.interactive.warn {
+    border-color: rgba(251, 191, 36, 0.85);
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.62),
+      0 0 18px rgba(251, 191, 36, 0.4),
       inset 0 1px 0 rgba(255, 255, 255, 0.24);
   }
 
@@ -442,8 +450,8 @@ ISLAND_HTML = r"""<!DOCTYPE html>
 
   .controls-grid {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 5px;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
   }
 
   .pill-toggle {
@@ -619,6 +627,12 @@ ISLAND_HTML = r"""<!DOCTYPE html>
         </svg>
         <span>Mic</span>
       </button>
+      <button class="pill-toggle" id="btnConvo" title="Continuous listening conversation mode (5-minute idle countdown)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+        <span>Convo</span>
+      </button>
       <button class="pill-toggle" id="btnDictate" title="Real-time live dictation at cursor">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
           <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
@@ -662,6 +676,9 @@ let state = {
   tts: true,
   meeting: false,
   dictation: false,
+  conversation: true,
+  idle_remaining_sec: null,
+  idle_warning: false,
   listening: false,
   mic_on: false,
   thinking: false,
@@ -691,16 +708,31 @@ function reportHeight() {
   });
 }
 
+function formatCountdown(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function liveTitleText(who) {
+  if (state.conversation && state.idle_remaining_sec !== null && state.idle_remaining_sec > 0) {
+    return `${who} · ${formatCountdown(state.idle_remaining_sec)}`;
+  }
+  return `${who} · Live`;
+}
+
 function setMode(mode, text) {
   currentMode = mode;
   const inPill = mode === "island" || mode === "listening";
   islandRow.style.display = inPill ? "flex" : "none";
   islandPill.classList.toggle("interactive", mode === "listening");
+  islandPill.classList.toggle("warn", mode === "listening" && !!state.idle_warning);
   thinkingRow.style.display = mode === "thinking" ? "flex" : "none";
   glassCard.style.display = (mode === "popover" || mode === "reply") ? "flex" : "none";
 
   const who = (state.agent_name || "Veil").trim() || "Veil";
-  islandTitle.textContent = mode === "listening" ? `${who} · Live` : who;
+  islandTitle.textContent = mode === "listening" ? liveTitleText(who) : who;
 
   if (mode === "thinking" && text) {
     thinkingText.textContent = text;
@@ -756,7 +788,9 @@ function setCardStatus(thinking, listening, text) {
     cardStatusText.textContent = (text || "").trim() || "Working…";
     cardStatus.style.display = "flex";
   } else if (listening) {
-    cardStatusText.textContent = "Interactive…";
+    cardStatusText.textContent = (state.conversation && state.idle_remaining_sec > 0)
+      ? `Convo · ${formatCountdown(state.idle_remaining_sec)}`
+      : "Interactive…";
     cardStatus.style.display = "flex";
   } else if (state.mic_on) {
     cardStatusText.textContent = "Wake Standby";
@@ -769,7 +803,8 @@ function setCardStatus(thinking, listening, text) {
 function updateFlags(flags) {
   Object.assign(state, flags);
   const who = (state.agent_name || "Veil").trim() || "Veil";
-  islandTitle.textContent = currentMode === "listening" ? `${who} · Live` : who;
+  islandTitle.textContent = currentMode === "listening" ? liveTitleText(who) : who;
+  islandPill.classList.toggle("warn", currentMode === "listening" && !!state.idle_warning);
   cardBrandName.textContent = who;
   cmdInput.placeholder = `Ask ${who} anything…`;
 
@@ -784,6 +819,14 @@ function updateFlags(flags) {
   const micActive = !!(state.listening || state.mic_on);
   btnMic.classList.toggle("active-blue", micActive);
   btnMic.querySelector("span").textContent = state.listening ? "Mic Live" : (state.mic_on ? "Standby" : "Mic");
+  const btnConvo = document.getElementById("btnConvo");
+  if (btnConvo) {
+    btnConvo.classList.toggle("active-blue", !!state.conversation);
+    btnConvo.querySelector("span").textContent =
+      (state.conversation && state.listening && state.idle_remaining_sec > 0)
+        ? `Convo ${formatCountdown(state.idle_remaining_sec)}`
+        : (state.conversation ? "Convo On" : "Convo Off");
+  }
   const btnDictate = document.getElementById("btnDictate");
   if (btnDictate) {
     btnDictate.classList.toggle("active-blue", !!state.dictation);
@@ -921,6 +964,7 @@ document.getElementById("btnQuit").addEventListener("click", () => bridge && bri
 document.getElementById("btnDashboard").addEventListener("click", () => bridge && bridge.on_dashboard());
 document.getElementById("btnSettings").addEventListener("click", () => bridge && bridge.on_settings());
 document.getElementById("btnMic").addEventListener("click", () => bridge && bridge.on_toggle_voice());
+document.getElementById("btnConvo").addEventListener("click", () => bridge && bridge.on_toggle_conversation());
 document.getElementById("btnDictate").addEventListener("click", () => bridge && bridge.on_toggle_dictation());
 document.getElementById("btnMeet").addEventListener("click", () => bridge && bridge.on_toggle_meeting());
 document.getElementById("btnStealth").addEventListener("click", () => bridge && bridge.on_toggle_stealth());

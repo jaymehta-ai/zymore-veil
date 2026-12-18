@@ -21,6 +21,7 @@ class _JsBridge(QObject):
     ready = Signal()
     submit = Signal(str)
     toggle_voice = Signal()
+    toggle_conversation = Signal()
     toggle_dictation = Signal()
     toggle_meeting = Signal()
     toggle_stealth = Signal()
@@ -48,6 +49,10 @@ class _JsBridge(QObject):
     @Slot()
     def on_toggle_voice(self) -> None:
         self.toggle_voice.emit()
+
+    @Slot()
+    def on_toggle_conversation(self) -> None:
+        self.toggle_conversation.emit()
 
     @Slot()
     def on_toggle_dictation(self) -> None:
@@ -115,6 +120,7 @@ class FloatingBar(QWidget):
 
     submit_command = Signal(str)
     toggle_voice = Signal()
+    toggle_conversation = Signal()
     toggle_dictation = Signal()
     toggle_meeting_audio = Signal()
     toggle_stealth = Signal()
@@ -133,6 +139,7 @@ class FloatingBar(QWidget):
         tts_enabled: bool = True,
         meeting_audio_enabled: bool = False,
         dictation_enabled: bool = False,
+        conversation_enabled: bool = True,
         agent_name: str = "Veil",
     ) -> None:
         super().__init__()
@@ -141,6 +148,9 @@ class FloatingBar(QWidget):
         self._tts_enabled = tts_enabled
         self._meeting_audio = meeting_audio_enabled
         self._dictation = dictation_enabled
+        self._conversation = conversation_enabled
+        self._idle_remaining_sec: int | None = None
+        self._idle_warning = False
         self._mic_on = False
         self._listening = False  # True = active interactive Siri mode inside the pill
         self._thinking = False
@@ -185,6 +195,7 @@ class FloatingBar(QWidget):
         self._bridge.ready.connect(self._on_page_ready)
         self._bridge.submit.connect(self.submit_command.emit)
         self._bridge.toggle_voice.connect(self.toggle_voice.emit)
+        self._bridge.toggle_conversation.connect(self.toggle_conversation.emit)
         self._bridge.toggle_dictation.connect(self.toggle_dictation.emit)
         self._bridge.toggle_meeting.connect(self.toggle_meeting_audio.emit)
         self._bridge.toggle_stealth.connect(self.toggle_stealth.emit)
@@ -224,6 +235,9 @@ class FloatingBar(QWidget):
                 "tts": self._tts_enabled,
                 "meeting": self._meeting_audio,
                 "dictation": self._dictation,
+                "conversation": self._conversation,
+                "idle_remaining_sec": self._idle_remaining_sec,
+                "idle_warning": self._idle_warning,
                 "mic_on": self._mic_on,
                 "listening": self._listening,
                 "thinking": self._thinking,
@@ -239,8 +253,8 @@ class FloatingBar(QWidget):
         if mode == "island":
             w, h = (356 if self._speaking else 196), 38 + slot_h
         elif mode == "listening":
-            # Same capsule pill shape, slightly wider for Siri wave + agent Live text (no tall circle!)
-            w, h = (356 if self._speaking else 248), 42 + slot_h
+            # Same capsule pill shape, slightly wider for Siri wave + agent countdown text (no tall circle!)
+            w, h = (356 if self._speaking else 256), 42 + slot_h
         elif mode == "thinking":
             w, h = (356 if self._speaking else 306), 44 + slot_h
         else:
@@ -349,6 +363,21 @@ class FloatingBar(QWidget):
 
     def set_dictation_state(self, enabled: bool) -> None:
         self._dictation = enabled
+        self._sync_flags()
+
+    def set_conversation_state(self, enabled: bool) -> None:
+        self._conversation = enabled
+        if not enabled:
+            self._idle_remaining_sec = None
+            self._idle_warning = False
+        self._sync_flags()
+
+    def set_idle_countdown(self, remaining_sec: int | None, warning: bool = False) -> None:
+        val = max(0, int(remaining_sec)) if remaining_sec is not None else None
+        if val == self._idle_remaining_sec and bool(warning) == self._idle_warning:
+            return
+        self._idle_remaining_sec = val
+        self._idle_warning = bool(warning)
         self._sync_flags()
 
     def show_live_transcript(self, text: str) -> None:

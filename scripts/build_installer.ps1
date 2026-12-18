@@ -35,6 +35,6 @@ if ($LASTEXITCODE -ne 0) {
 }
 $InstallerDir = Join-Path $Root "dist\installer"
 New-Item -ItemType Directory -Force -Path $InstallerDir | Out-Null
-Move-Item (Join-Path $StageOut "VeilSetup-0.1.0.exe") (Join-Path $InstallerDir "VeilSetup-0.1.0.exe") -Force
+Move-Item (Join-Path $StageOut "VeilSetup-*.exe") $InstallerDir -Force
 
 Write-Host "Build complete! Outputs in $Root\dist\"

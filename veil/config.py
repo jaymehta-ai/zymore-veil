@@ -16,11 +16,14 @@ def default_config_dir() -> Path:
 
 @dataclass
 class VeilConfig:
-    config_version: int = 5
+    config_version: int = 6
     agent_name: str = "Veil"
     wake_word_enabled: bool = True
     wake_word: str = ""  # Blank = automatically use agent_name
-    wake_grace_sec: int = 18  # Seconds Veil stays awake for follow-ups after waking
+    wake_grace_sec: int = 18  # Seconds Veil stays awake for follow-ups when conversation_mode is off
+    conversation_mode: bool = True  # Continuous listening conversation mode after waking
+    conversation_timeout_sec: int = 300  # 5-minute idle countdown before returning to wake-word standby
+    conversation_warning_sec: int = 30  # Warn user before shutting down continuous listening
 
     provider: str = "auto"  # auto | codex | antigravity | gemini | openai | openrouter | ollama
     model: str = ""
@@ -65,7 +68,7 @@ class VeilConfig:
     max_agent_steps: int = 12
     bar_x: int | None = None
     bar_y: int | None = None
-    update_manifest_url: str = ""
+    update_manifest_url: str = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
     auto_check_updates: bool = True
 
     @classmethod
@@ -82,8 +85,8 @@ class VeilConfig:
         valid_fields = {f for f in cls.__dataclass_fields__}
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
         cfg = cls(**filtered)
-        # Upgrade older configs once to fluent Edge neural voice & Silero defaults.
-        if raw.get("config_version", 1) < 5:
+        # Upgrade older configs once to fluent Edge neural voice, Silero VAD & GitHub updater defaults.
+        if raw.get("config_version", 1) < 6:
             if cfg.tts_engine == "sapi":
                 cfg.tts_engine = "edge"
             if not cfg.tts_voice:
@@ -92,7 +95,9 @@ class VeilConfig:
                 cfg.whisper_model = "base"
             if raw.get("config_version", 1) < 4 and cfg.vad_silence_ms < 700:
                 cfg.vad_silence_ms = 900
-            cfg.config_version = 5
+            if not cfg.update_manifest_url:
+                cfg.update_manifest_url = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
+            cfg.config_version = 6
             try:
                 cfg.save(target)
             except OSError:
@@ -102,6 +107,12 @@ class VeilConfig:
     @property
     def effective_wake_word(self) -> str:
         return (self.wake_word or "").strip() or (self.agent_name or "").strip() or "Veil"
+
+    def active_listen_timeout_sec(self) -> int:
+        """Return active listening window in seconds (5 min in conversation mode)."""
+        if self.conversation_mode:
+            return max(30, int(self.conversation_timeout_sec or 300))
+        return max(5, int(self.wake_grace_sec or 18))
 
     def screenshot_profile(self) -> tuple[int, int]:
         """Return (max_edge, jpeg_quality) based on screenshot_quality & low_token_mode."""

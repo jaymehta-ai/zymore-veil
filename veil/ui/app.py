@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import sys
 import threading
 import time
@@ -139,6 +140,7 @@ class VeilApplication:
             tts_enabled=self.config.tts_enabled and self.config.tts_engine != "off",
             meeting_audio_enabled=self.config.listen_meeting_audio,
             dictation_enabled=self.config.dictation_mode,
+            conversation_enabled=self.config.conversation_mode,
             agent_name=self.config.agent_name,
         )
         self.bar.place_at(self.config.bar_x, self.config.bar_y, monitor_index=self.config.target_monitor)
@@ -188,6 +190,8 @@ class VeilApplication:
         self._meet_answering = False
         self._last_meet_question = ""
         self._wake_active_until = 0.0
+        self._idle_warning_sent = False
+        self._speaking_warning = False
         self._last_applied_monitor = self.config.target_monitor
         self._hotkey_registered = False
         self._hotkey_filter = _WinHotkeyFilter(self.toggle_bar_visibility)
@@ -231,6 +235,7 @@ class VeilApplication:
     def _connect_signals(self) -> None:
         self.bar.submit_command.connect(self._run_text_command)
         self.bar.toggle_voice.connect(self.toggle_voice)
+        self.bar.toggle_conversation.connect(lambda: self.toggle_conversation())
         self.bar.toggle_dictation.connect(lambda: self.toggle_dictation())
         self.bar.toggle_meeting_audio.connect(self.toggle_meeting_audio)
         self.bar.toggle_stealth.connect(self.toggle_stealth)
@@ -278,6 +283,11 @@ class VeilApplication:
         voice_act = QAction("Toggle Microphone", menu)
         voice_act.triggered.connect(self.toggle_voice)
 
+        self.conversation_action = QAction("Conversation Mode (5m Auto-Standby)", menu)
+        self.conversation_action.setCheckable(True)
+        self.conversation_action.setChecked(self.config.conversation_mode)
+        self.conversation_action.triggered.connect(lambda: self.toggle_conversation())
+
         self.dictation_action = QAction("Live Dictation (Type as you speak)", menu)
         self.dictation_action.setCheckable(True)
         self.dictation_action.setChecked(self.config.dictation_mode)
@@ -312,6 +322,7 @@ class VeilApplication:
 
         menu.addAction(show_act)
         menu.addAction(voice_act)
+        menu.addAction(self.conversation_action)
         menu.addAction(self.dictation_action)
         menu.addAction(self.meeting_action)
         menu.addSeparator()
@@ -433,10 +444,33 @@ class VeilApplication:
             else "Live dictation OFF."
         )
 
+    def toggle_conversation(self, enable: bool | None = None, speak_cue: bool = True) -> None:
+        new_val = (not self.config.conversation_mode) if enable is None else bool(enable)
+        self.config.conversation_mode = new_val
+        self.config.save()
+        self.bar.set_conversation_state(new_val)
+        self.conversation_action.setChecked(new_val)
+        if new_val:
+            if not self.mic.is_running:
+                self.toggle_voice()
+            if self.mic.is_running:
+                self._reset_idle_countdown()
+                self.bar.set_listening(True)
+            msg = "Continuous conversation mode on — 5-minute idle countdown active."
+            self.bar.show_reply(msg)
+            if speak_cue:
+                self.tts.speak(msg)
+        else:
+            self._enter_standby(speak=False)
+            wake_name = self.config.effective_wake_word
+            self.bar.show_reply(f"Conversation mode off — say 'Hey {wake_name}' anytime.")
+
     def toggle_voice(self) -> None:
         if self.mic.is_running:
             self.mic.stop()
             self._wake_active_until = 0.0
+            self._idle_warning_sent = False
+            self.bar.set_idle_countdown(None, warning=False)
             self.bar.set_mic_active(False)
             self.bar.set_listening(False)
         else:
@@ -444,24 +478,71 @@ class VeilApplication:
             self.mic.start()
             if self.mic.is_running:
                 self.bar.set_mic_active(True)
-                self._wake_active_until = time.monotonic() + float(self.config.wake_grace_sec)
+                self._reset_idle_countdown()
                 self.bar.set_listening(True)
+
+    def _reset_idle_countdown(self) -> None:
+        timeout = self.config.active_listen_timeout_sec()
+        self._wake_active_until = time.monotonic() + float(timeout)
+        self._idle_warning_sent = False
+        show_timer = self.config.conversation_mode and self.config.wake_word_enabled
+        self.bar.set_idle_countdown(timeout if show_timer else None, warning=False)
+
+    def _enter_standby(self, speak: bool = False) -> None:
+        self._wake_active_until = 0.0
+        self._idle_warning_sent = False
+        self.bar.set_idle_countdown(None, warning=False)
+        self.bar.set_listening(False)
+        wake_name = self.config.effective_wake_word
+        self.bar.show_reply(f"Standby — say 'Hey {wake_name}' anytime.")
+        if speak:
+            self._speaking_warning = True
+            self.tts.speak(f"Conversation closed due to inactivity. You can call me {wake_name} anytime.")
 
     def _is_awake(self) -> bool:
         return (not self.config.wake_word_enabled) or (time.monotonic() <= self._wake_active_until)
 
     def _check_wake_timeout(self) -> None:
-        if (
+        if not (
             self.mic.is_running
             and self.config.wake_word_enabled
-            and not self._busy
             and self.bar._listening
-            and time.monotonic() > self._wake_active_until
+            and not self.config.dictation_mode
         ):
-            self.bar.set_listening(False)
+            return
+
+        if self._busy or (self.bar._speaking and not self._speaking_warning):
+            self._reset_idle_countdown()
+            return
+
+        remaining = max(0, int(math.ceil(self._wake_active_until - time.monotonic())))
+        if self.config.conversation_mode:
+            timeout = self.config.active_listen_timeout_sec()
+            warn_sec = min(max(10, int(self.config.conversation_warning_sec or 30)), max(10, timeout - 5))
+            if remaining <= 0:
+                self._enter_standby(speak=True)
+                return
+            is_warn = remaining <= warn_sec
+            self.bar.set_idle_countdown(remaining, warning=is_warn)
+            if is_warn and not self._idle_warning_sent:
+                self._idle_warning_sent = True
+                wake_name = self.config.effective_wake_word
+                warn_msg = (
+                    f"If the conversation stays idle, I'll shut down listening soon, "
+                    f"but you can anyway call me by my name, {wake_name}."
+                )
+                self._speaking_warning = True
+                self.bar.show_reply(warn_msg)
+                self.tts.speak(warn_msg)
+        else:
+            self.bar.set_idle_countdown(None, warning=False)
+            if remaining <= 0:
+                self._wake_active_until = 0.0
+                self.bar.set_listening(False)
 
     def _on_wake_activated(self, speak_cue: bool) -> None:
-        self._wake_active_until = time.monotonic() + float(self.config.wake_grace_sec)
+        self._speaking_warning = False
+        self._reset_idle_countdown()
         self.bar.set_listening(True)
         if speak_cue:
             self.tts.speak("Yes?")
@@ -572,6 +653,12 @@ class VeilApplication:
         tts_on = self.config.tts_enabled and self.config.tts_engine != "off"
         self.bar.set_tts_state(tts_on)
         self.tts_action.setChecked(tts_on)
+        if not tts_on:
+            self._speaking_warning = False
+        self.bar.set_conversation_state(self.config.conversation_mode)
+        self.conversation_action.setChecked(self.config.conversation_mode)
+        if self.mic.is_running and self.bar._listening:
+            self._reset_idle_countdown()
 
     def _preview_voice(self, data: dict) -> None:
         preset = str(data.get("tts_preset") or "jarvis")
@@ -591,8 +678,9 @@ class VeilApplication:
     def _on_speech_started(self) -> None:
         # True <200ms voice barge-in: stop TTS playback immediately when the user speaks
         self.tts.stop()
+        self._speaking_warning = False
         if self._is_awake():
-            self._wake_active_until = time.monotonic() + float(self.config.wake_grace_sec)
+            self._reset_idle_countdown()
             self.bar.set_listening(True)
 
     def _on_speaking_changed(self, speaking: bool, text: str) -> None:
@@ -601,6 +689,11 @@ class VeilApplication:
             self.mic.set_speaking_guard(speaking, allow_barge_in=self.config.barge_in_enabled)
         if self.loopback.is_running:
             self.loopback.set_paused(speaking)
+        if not speaking:
+            if self._speaking_warning:
+                self._speaking_warning = False
+            elif self.mic.is_running and self.bar._listening and self.config.conversation_mode and not self.config.dictation_mode:
+                self._reset_idle_countdown()
 
     def _on_mic_error(self, msg: str) -> None:
         if msg.startswith("Meeting audio"):
@@ -854,7 +947,8 @@ class VeilApplication:
                 transcript = wm.command
                 self._safe_emit(self.bridge.wake_activated, False)
             else:
-                self._wake_active_until = time.monotonic() + float(self.config.wake_grace_sec)
+                self._idle_warning_sent = False
+                self._wake_active_until = time.monotonic() + float(self.config.active_listen_timeout_sec())
 
             self._safe_emit(self.bridge.thinking_changed, True, f'"{transcript[:30]}…"')
             res = self.router.run_command(transcript, source="Voice")
@@ -903,6 +997,15 @@ class VeilApplication:
             return
         elif result.ui_command == "dictation_off":
             self.toggle_dictation(False)
+            return
+        elif result.ui_command == "conversation_on":
+            self.toggle_conversation(True, speak_cue=True)
+            return
+        elif result.ui_command == "conversation_off":
+            self.toggle_conversation(False, speak_cue=False)
+            return
+        elif result.ui_command == "standby":
+            self._enter_standby(speak=True)
             return
         elif result.ui_command == "dictation_flush":
             tail = self._dictation_stabilizer.finalize(result.reply)

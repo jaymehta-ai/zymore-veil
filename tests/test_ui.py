@@ -166,3 +166,62 @@ def test_veil_application_dynamic_island_modes(tmp_path, monkeypatch):
         veil_app.bar.close()
         veil_app.overlay.close()
         veil_app.tray.hide()
+
+
+def test_conversation_mode_five_minute_countdown_warning_and_standby(tmp_path, monkeypatch):
+    from veil.connectors.local_commands import match_local_command
+
+    assert match_local_command("conversation mode on").ui_command == "conversation_on"
+    assert match_local_command("stop conversation").ui_command == "standby"
+    assert match_local_command("conversation mode off").ui_command == "conversation_off"
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    veil_app = VeilApplication([], warmup=False)
+    spoken: list[str] = []
+    try:
+        veil_app.config.agent_name = "Friday"
+        veil_app.config.conversation_mode = True
+        assert veil_app.config.active_listen_timeout_sec() == 300
+        monkeypatch.setattr(veil_app.tts, "speak", lambda txt: spoken.append(txt))
+        monkeypatch.setattr(veil_app.tts, "stop", lambda: None)
+
+        # Simulate mic running + waking via "Hey Friday"
+        veil_app.mic._running = True
+        veil_app.bar.set_mic_active(True)
+        veil_app._on_wake_activated(speak_cue=True)
+        assert veil_app._is_awake() is True
+        assert veil_app.bar._listening is True
+        assert veil_app.bar._idle_remaining_sec == 300
+        assert spoken == ["Yes?"]
+
+        # Tick into pre-shutdown warning window (<= 30s left): speaks warning once with agent name
+        veil_app._wake_active_until = time.monotonic() + 25.0
+        veil_app._check_wake_timeout()
+        assert veil_app._idle_warning_sent is True
+        assert veil_app.bar._idle_warning is True
+        assert 20 <= (veil_app.bar._idle_remaining_sec or 0) <= 26
+        assert len(spoken) == 2 and "Friday" in spoken[1] and "idle" in spoken[1].lower()
+
+        # Next tick inside warning window must NOT repeat warning
+        veil_app._check_wake_timeout()
+        assert len(spoken) == 2
+
+        # User speaks during warning -> resets full 5-minute (300s) countdown cleanly
+        veil_app._on_speech_started()
+        assert veil_app._idle_warning_sent is False
+        assert veil_app.bar._idle_warning is False
+        assert veil_app.bar._idle_remaining_sec == 300
+
+        # Expire full 5-minute idle countdown -> returns to standby requiring "Hey Friday"
+        veil_app._wake_active_until = time.monotonic() - 1.0
+        veil_app._check_wake_timeout()
+        assert veil_app.bar._listening is False
+        assert veil_app.bar._idle_remaining_sec is None
+        assert veil_app._is_awake() is False
+        assert "Friday" in spoken[-1]
+    finally:
+        veil_app.mic._running = False
+        veil_app.cleanup()
+        veil_app.bar.close()
+        veil_app.overlay.close()
+        veil_app.tray.hide()

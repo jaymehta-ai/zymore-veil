@@ -282,6 +282,26 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
           </div>
           <input id="wake_word" type="text" placeholder="Same as Agent name" />
         </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Continuous conversation mode</div>
+            <div class="row-sub">Keep listening between turns after waking until idle countdown expires</div>
+          </div>
+          <label class="switch"><input id="conversation_mode" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Conversation idle countdown</div>
+            <div class="row-sub">Warn before returning to wake-word standby (5 minutes default)</div>
+          </div>
+          <select id="conversation_timeout_sec">
+            <option value="60">1 minute (60s)</option>
+            <option value="180">3 minutes (180s)</option>
+            <option value="300">5 minutes (300s · Default)</option>
+            <option value="600">10 minutes (600s)</option>
+            <option value="900">15 minutes (900s)</option>
+          </select>
+        </div>
       </div>
     </div>
 
@@ -588,7 +608,11 @@ function hydrate(payload) {
     vadEl.value = c.vad_silence_ms || 900;
     updateVadLabel(vadEl.value);
   }
-  for (const id of ["wake_word_enabled","low_token_mode","use_som_overlay","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  if (c.conversation_timeout_sec !== undefined) {
+    const ct = document.getElementById("conversation_timeout_sec");
+    if (ct) ct.value = String(c.conversation_timeout_sec);
+  }
+  for (const id of ["wake_word_enabled","conversation_mode","low_token_mode","use_som_overlay","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -643,8 +667,9 @@ function collect() {
     data[id] = document.getElementById(id).value;
   }
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 900);
+  data.conversation_timeout_sec = Number(document.getElementById("conversation_timeout_sec").value || 300);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["wake_word_enabled","low_token_mode","use_som_overlay","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["wake_word_enabled","conversation_mode","low_token_mode","use_som_overlay","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     data[id] = document.getElementById(id).checked;
   }
   return data;
