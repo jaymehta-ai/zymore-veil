@@ -1,5 +1,18 @@
+import hashlib
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 from veil.resources import find_resource
-from veil.updater import is_newer_version, parse_update_payload, parse_version
+from veil.updater import (
+    DEFAULT_UPDATE_MANIFEST_URL,
+    UpdateInfo,
+    check_for_update,
+    download_installer,
+    is_newer_version,
+    launch_installer_detached,
+    parse_update_payload,
+    parse_version,
+)
 
 
 def test_version_comparison_and_manifest_parsing():
@@ -42,3 +55,56 @@ def test_version_comparison_and_manifest_parsing():
 def test_find_resource_markdown_and_silero():
     assert find_resource("AGENT.md") is not None
     assert find_resource("MEET_AGENT.md") is not None
+
+
+def test_streamed_update_download_progress_and_detached_launch(tmp_path, monkeypatch):
+    payload_bytes = b"VEIL_INSTALLER_PAYLOAD_" * 4096
+    digest = hashlib.sha256(payload_bytes).hexdigest()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path == "/release.json":
+                body = (
+                    '{"tag_name":"v9.9.9","assets":[{"name":"VeilSetup-9.9.9.exe",'
+                    f'"browser_download_url":"http://127.0.0.1:{server.server_port}/VeilSetup-9.9.9.exe"}}]}}'
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload_bytes)))
+            self.end_headers()
+            self.wfile.write(payload_bytes)
+
+        def log_message(self, format, *args):  # noqa: A002
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        assert "github.com/repos/jaymehta-ai/zymore-veil" in DEFAULT_UPDATE_MANIFEST_URL
+        info = check_for_update(f"http://127.0.0.1:{server.server_port}/release.json", current_version="0.2.0")
+        assert info is not None and info.version == "9.9.9"
+
+        progress: list[tuple[int, int]] = []
+        dl = download_installer(
+            UpdateInfo(version="9.9.9", download_url=info.download_url, sha256=digest),
+            progress_cb=lambda d, tot: progress.append((d, tot)),
+        )
+        assert dl.exists()
+        assert dl.read_bytes() == payload_bytes
+        assert progress and progress[-1] == (len(payload_bytes), len(payload_bytes))
+
+        captured: list[list[str]] = []
+        monkeypatch.setattr("veil.updater.subprocess.Popen", lambda args, **kw: captured.append(list(args)))
+        launch_installer_detached(dl, silent=True)
+        assert captured
+        assert "/CLOSEAPPLICATIONS" in captured[0]
+        assert "/RESTARTAPPLICATIONS" in captured[0]
+    finally:
+        server.shutdown()
+        server.server_close()

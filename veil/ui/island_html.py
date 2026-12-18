@@ -55,12 +55,9 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     max-width: 340px;
     padding: 5px 12px 5px 10px;
     border-radius: 999px;
-    background: rgba(6, 9, 16, 0.93);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    box-shadow:
-      0 8px 22px rgba(0, 0, 0, 0.52),
-      0 0 14px rgba(56, 189, 248, 0.15),
-      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    background: rgba(6, 9, 16, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
     animation: fadeSlide 180ms cubic-bezier(0.22, 1.2, 0.36, 1);
   }
 
@@ -117,10 +114,8 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     padding: 0 11px 0 8px;
     border-radius: 999px;
     background: var(--bg-obsidian);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    box-shadow:
-      0 8px 22px rgba(0, 0, 0, 0.56),
-      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -131,38 +126,26 @@ ISLAND_HTML = r"""<!DOCTYPE html>
       min-width 220ms cubic-bezier(0.22, 1.25, 0.36, 1),
       height 200ms cubic-bezier(0.22, 1.25, 0.36, 1),
       transform 200ms cubic-bezier(0.22, 1.25, 0.36, 1),
-      border-color 200ms ease,
-      box-shadow 220ms ease;
+      border-color 200ms ease;
   }
 
   .island-pill:hover {
     transform: scale(1.03);
-    border-color: rgba(255, 255, 255, 0.3);
-    box-shadow:
-      0 10px 26px rgba(0, 0, 0, 0.62),
-      0 0 14px rgba(56, 189, 248, 0.2),
-      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    border-color: rgba(255, 255, 255, 0.34);
   }
 
-  /* In-bar Siri interactive glow + fluid aurora wave inside the same pill! */
+  /* In-bar Siri interactive glow + fluid aurora wave inside the same pill (no outer square shadow!). */
   .island-pill.interactive {
     height: 36px;
     min-width: 204px;
     max-width: 244px;
     padding: 0 12px 0 9px;
-    border-color: rgba(125, 211, 252, 0.65);
-    box-shadow:
-      0 10px 28px rgba(0, 0, 0, 0.6),
-      0 0 18px rgba(56, 189, 248, 0.34),
-      0 0 28px rgba(168, 85, 247, 0.22),
-      inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    border-color: rgba(125, 211, 252, 0.72);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
   }
   .island-pill.interactive.warn {
-    border-color: rgba(251, 191, 36, 0.85);
-    box-shadow:
-      0 10px 28px rgba(0, 0, 0, 0.62),
-      0 0 18px rgba(251, 191, 36, 0.4),
-      inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    border-color: rgba(251, 191, 36, 0.88);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
   }
 
   #siriBarCanvas {
@@ -247,8 +230,8 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     height: 28px;
     border-radius: 50%;
     background: var(--bg-obsidian);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
     color: #CBD5E1;
     display: flex;
     align-items: center;
@@ -281,10 +264,8 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     padding: 0 14px 0 12px;
     border-radius: 999px;
     background: var(--bg-card);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    box-shadow:
-      0 14px 34px rgba(0, 0, 0, 0.58),
-      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
     animation: popIn 220ms cubic-bezier(0.22, 1.25, 0.36, 1);
   }
 
@@ -342,9 +323,8 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     padding: 13px 15px 12px;
     border-radius: 22px;
     background: var(--bg-card);
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.18);
     box-shadow:
-      0 20px 46px rgba(0, 0, 0, 0.68),
       inset 0 1px 0 rgba(255, 255, 255, 0.2),
       inset 0 -1px 0 rgba(255, 255, 255, 0.05);
     gap: 10px;

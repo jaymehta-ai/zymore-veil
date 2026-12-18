@@ -553,7 +553,10 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div>
             <div class="row-label">Auto-check for updates on launch</div>
-            <div class="row-sub" id="updateStatusLine">Current version v0.1.0</div>
+            <div class="row-sub" id="updateStatusLine">Current version v0.2.0</div>
+            <div id="updateProgressWrap" style="display:none; margin-top:6px; width:260px; height:6px; border-radius:999px; background:rgba(255,255,255,0.1); overflow:hidden;">
+              <div id="updateProgressBar" style="width:0%; height:100%; background:linear-gradient(90deg,#38BDF8,#818CF8); transition:width 140ms linear;"></div>
+            </div>
           </div>
           <label class="switch"><input id="auto_check_updates" type="checkbox" /><span class="slider"></span></label>
         </div>
@@ -675,11 +678,22 @@ function collect() {
   return data;
 }
 
-function setUpdateStatus(text, canInstall) {
+function setUpdateStatus(text, canInstall, pct) {
   const el = document.getElementById("updateStatusLine");
   if (el) el.textContent = text || "";
   const btn = document.getElementById("btnInstallUpdate");
   if (btn) btn.style.display = canInstall ? "inline-flex" : "none";
+  const wrap = document.getElementById("updateProgressWrap");
+  const bar = document.getElementById("updateProgressBar");
+  if (wrap && bar) {
+    if (typeof pct === "number" && pct >= 0 && pct <= 100) {
+      wrap.style.display = "block";
+      bar.style.width = `${pct}%`;
+    } else {
+      wrap.style.display = "none";
+      bar.style.width = "0%";
+    }
+  }
 }
 
 document.getElementById("btnClose").addEventListener("click", () => bridge && bridge.on_cancel());

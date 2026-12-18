@@ -466,3 +466,111 @@ def test_browser_commands_never_type_into_terminal_and_dictation_toggles():
     tab_res = tab_router.run_command("open a new tab")
     assert "tab" in tab_res.reply.lower()
     assert "ctrl+t" in inp.shortcuts
+
+
+def test_universal_plugins_and_internal_browser_permission_gate(tmp_path):
+    import sys
+
+    from veil.connectors.base import AgentTurn
+    from veil.plugins import PluginStore
+
+    pstore = PluginStore(path=tmp_path / "plugins.json")
+    pstore.upsert_plugin(
+        name="Greet",
+        description="Prints a greeting via Python CLI",
+        command=f'"{sys.executable}" -c "import sys; print(\'PLUGIN_OK:\' + \' \'.join(sys.argv[1:]))"',
+        plugin_id="greet",
+    )
+    pstore.upsert_plugin(
+        name="Concise Critic",
+        description="Prompt skill working across all CLIs",
+        instructions="Always respond with 2 crisp bullet points.",
+        plugin_id="critic",
+    )
+
+    class FakeBrowser:
+        def __init__(self, allowed: bool, visible: bool = True):
+            self.is_control_allowed = allowed
+            self._visible = visible
+            self.urls: list[str] = []
+
+        def isVisible(self) -> bool:
+            return self._visible
+
+        def navigate(self, url: str) -> str:
+            if not self.is_control_allowed:
+                raise PermissionError("Veil Browser control is turned off.")
+            self.urls.append(url)
+            return f"Opened {url} inside Veil Browser."
+
+        def get_state(self):
+            return {"url": self.urls[-1] if self.urls else "https://www.google.com", "title": "Google", "items": []}
+
+    class DummyProvider:
+        id = "fake_cli"
+        name = "Fake CLI"
+
+        def __init__(self):
+            self.seen_prompts: list[str] = []
+            self.seen_histories: list[list[dict[str, str]]] = []
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history):
+            self.seen_prompts.append(prompt)
+            self.seen_histories.append(history)
+            return AgentTurn(reply="Plugin applied across CLI.", actions=[], done=True)
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Veil Workspace"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Veil Workspace"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Veil Workspace", []
+
+    class DummyScreen:
+        def capture(self, **kwargs):
+            from veil.win32.screen import ScreenShot
+
+            return ScreenShot(1280, 720, 0, 0, b"", b"")
+
+    fake_browser = FakeBrowser(allowed=False, visible=True)
+    cfg = VeilConfig(allow_internal_browser=False, show_browser_pane=True)
+    router = AgentRouter(
+        cfg,
+        uia=StubUIA(),
+        screen=DummyScreen(),
+        plugin_store=pstore,
+        internal_browser=fake_browser,
+    )
+    prov = DummyProvider()
+    router._candidate_providers = lambda: [prov]
+
+    # 1. CLI slash plugin executes cleanly
+    cli_res = router.run_command("/greet Veil")
+    assert "PLUGIN_OK:Veil" in cli_res.reply
+
+    # 2. Prompt slash plugin injects instructions to ANY attached provider/CLI
+    prompt_res = router.run_command("/critic check my screen")
+    assert "Plugin applied" in prompt_res.reply
+    assert "Always respond with 2 crisp bullet points." in prov.seen_prompts[-1]
+    assert any("Active User Plugins" in m["content"] for m in prov.seen_histories[-1])
+
+    # 3. Built-in browser refuses automation when Veil Control toggle is OFF
+    blocked = router.run_command("open youtube in veil browser")
+    assert "currently off" in blocked.reply.lower()
+    assert fake_browser.urls == []
+
+    # 4. Enabling Veil Control allows built-in browser navigation directly
+    cfg.allow_internal_browser = True
+    fake_browser.is_control_allowed = True
+    allowed_res = router.run_command("open youtube")
+    assert allowed_res.reply == "Opened https://www.youtube.com inside Veil Browser."
+    assert fake_browser.urls == ["https://www.youtube.com"]

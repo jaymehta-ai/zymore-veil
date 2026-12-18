@@ -2,11 +2,15 @@
 
 **Veil** is an open-source, Windows-native, meeting-stealth voice and vision desktop AI agent built from scratch in Python 3.12 + PySide6 + Win32.
 
-- **Direct Windows Installer (`v0.1.1`):** [Download `VeilSetup-0.1.1.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.1.1/VeilSetup-0.1.1.exe)
+- **Direct Windows Installer (`v0.2.0`):** [Download `VeilSetup-0.2.0.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.0/VeilSetup-0.2.0.exe)
 - **Technical Specification:** Read [`SPEC.md`](SPEC.md) for the full architecture, subsystems, configuration schema, and verification summary.
 
 ## Key Features
-- **Meeting Stealth (`WDA_EXCLUDEFROMCAPTURE`):** All Veil windows (floating bar, overlay badges, settings, approval dialogs) can be hidden from Discord, Google Meet, Zoom, Teams, and OBS screen shares while remaining visible to you.
+- **Antigravity-Style Veil Workspace (`v0.2.0`):** Full ChatGPT/Claude/Antigravity-style workspace panel with session sidebar, conversational chat stream, live screenshot attachments, and a persistent **Dictate** mode that streams speech directly into the composer for as long as you keep it on.
+- **Universal CLI Plugins (`v0.2.0`):** Create prompt skills or executable `/plugin` CLI tools in the Workspace **Plugins** tab that work seamlessly across Codex CLI, Google Antigravity, Gemini, OpenAI, OpenRouter, and Ollama.
+- **Built-In Stealth Veil Browser (`v0.2.0`):** Docked Chromium pane side-by-side inside Veil Workspace with an explicit **`Veil Control: Allowed / Off`** permission toggle so Veil only automates pages inside its built-in browser when you explicitly allow it.
+- **Reliable One-Click Auto-Update (`v0.2.0`):** Live progress bar (MB + `%`), automatic GitHub Releases fallback, streaming 256 KB downloads with SHA-256 verification, and silent `/CLOSEAPPLICATIONS` + `/RESTARTAPPLICATIONS` relaunch.
+- **Meeting Stealth (`WDA_EXCLUDEFROMCAPTURE`):** All Veil windows (borderless shadow-free floating pill, overlay badges, workspace panel, settings, approval dialogs) stay invisible to Discord, Google Meet, Zoom, Teams, and OBS screen shares.
 - **Background Tray Mode:** Hide the floating bar completely into the Windows system tray with one click (`—`) or voice (`"hide"`), and summon it anytime with `Ctrl+Space`.
 - **Two-Way Voice & Continuous Conversation Mode:**
   - **Speech-to-Text:** Adaptive noise-floor VAD + `faster-whisper` (local CPU/CUDA) or OpenAI/Gemini cloud transcription.

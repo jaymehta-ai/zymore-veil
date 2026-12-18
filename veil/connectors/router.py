@@ -6,13 +6,14 @@ import collections
 import re
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 from PIL import Image
 
 from ..config import VeilConfig
 from ..history import ActivityStore
+from ..plugins import PluginStore
 from ..win32.input import Win32Input
 from ..win32.screen import ScreenCapture, ScreenShot
 from ..win32.uia import UIAControl, WindowsUIA
@@ -94,6 +95,8 @@ class AgentRouter:
         confirm_callback: Callable[[str], bool] | None = None,
         status_callback: Callable[[str], None] | None = None,
         activity_store: ActivityStore | None = None,
+        plugin_store: PluginStore | None = None,
+        internal_browser: Any | None = None,
     ) -> None:
         self.config = config
         self.input = win_input or Win32Input()
@@ -102,6 +105,8 @@ class AgentRouter:
         self.confirm_callback = confirm_callback
         self.status_callback = status_callback
         self.activity_store = activity_store
+        self.plugin_store = plugin_store
+        self.internal_browser = internal_browser
 
         # Session-only memory (always starts empty on app launch, erased on "new task" or quit)
         self.history: list[dict[str, str]] = []
@@ -239,6 +244,21 @@ class AgentRouter:
             bits.append(f"session_turns=[{chain}]")
         return " | ".join(bits)
 
+    def _is_browser_control_allowed(self) -> bool:
+        if not getattr(self.config, "allow_internal_browser", False):
+            return False
+        if self.internal_browser is None:
+            return False
+        attr = getattr(self.internal_browser, "is_control_allowed", False)
+        return bool(attr() if callable(attr) else attr)
+
+    def _browser_pane_visible(self) -> bool:
+        if self.internal_browser is None:
+            return False
+        vis_attr = getattr(self.internal_browser, "isVisible", None)
+        visible_now = bool(vis_attr()) if callable(vis_attr) else False
+        return visible_now or bool(getattr(self.config, "show_browser_pane", False))
+
     def _context_history(self) -> list[dict[str, str]]:
         # Minimum 5 user+assistant conversations (10 messages) even in Low-Token Mode
         hist_cap = max(10, 10 if self.config.low_token_mode else 20)
@@ -247,6 +267,39 @@ class AgentRouter:
         summary = self._session_state_summary()
         if summary:
             ctx.append({"role": "system", "content": f"[Session Memory] {summary}"})
+        if self.plugin_store is not None:
+            plugin_ctx = self.plugin_store.build_prompt_context()
+            if plugin_ctx:
+                ctx.append({"role": "system", "content": plugin_ctx})
+        if self._is_browser_control_allowed():
+            st: dict[str, Any] = {}
+            if hasattr(self.internal_browser, "get_state"):
+                try:
+                    st = self.internal_browser.get_state() or {}
+                except Exception:
+                    st = {}
+            items_txt = ", ".join((st.get("items") or [])[:12])
+            ctx.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"[Veil Built-In Browser] control_allowed=True | "
+                        f"url={st.get('url', '')} | title={st.get('title', '')}"
+                        + (f" | elements: {items_txt}" if items_txt else "")
+                        + ". Use this built-in browser for web/browser actions."
+                    ),
+                }
+            )
+        elif self._browser_pane_visible():
+            ctx.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "[Veil Built-In Browser] control_allowed=False. User has NOT allowed Veil control "
+                        "over the built-in browser; do NOT automate Veil's built-in browser."
+                    ),
+                }
+            )
         if self.meeting_notes:
             notes = "\n".join(f"- {line}" for line in list(self.meeting_notes)[-note_cap:])
             ctx.append(
@@ -448,6 +501,42 @@ class AgentRouter:
             cmd_text = (m_new.group(1) or "").strip()
             if not cmd_text:
                 return ExecutionResult(reply="Started a new task session. Memory cleared.", ui_command="new_task")
+
+        # Built-in Veil Browser explicit refusal guard when user has NOT toggled Veil Control ON
+        low_cmd = cmd_text.lower()
+        if (
+            any(tok in low_cmd for tok in ("in veil browser", "inside veil browser", "veil's browser", "built-in browser"))
+            and not self._is_browser_control_allowed()
+        ):
+            msg = (
+                "Veil Control for the built-in browser is currently OFF. "
+                "Toggle 'Veil Control: Off' to Allowed in the browser toolbar first."
+            )
+            self._record_history(cmd_text, msg)
+            self._save_activity(source, "Permission Gate", cmd_text, msg, [])
+            return ExecutionResult(reply=msg)
+
+        # Universal slash plugin invocation (/plugin-id [args]) across all CLIs/providers
+        if cmd_text.startswith("/") and self.plugin_store is not None:
+            parts = cmd_text[1:].strip().split(None, 1)
+            if parts:
+                pid = parts[0]
+                p_args = parts[1].strip() if len(parts) > 1 else ""
+                plugin = self.plugin_store.get(pid)
+                if plugin is not None:
+                    if not plugin.enabled:
+                        return ExecutionResult(reply=f"Plugin '{plugin.name}' is currently disabled.")
+                    if plugin.command:
+                        out = self.plugin_store.run_plugin(plugin.id, p_args)
+                        self._record_history(cmd_text, out)
+                        self._save_activity(source, f"Plugin ({plugin.id})", cmd_text, out, [f"run_plugin({plugin.id})"])
+                        return ExecutionResult(reply=out)
+                    if plugin.instructions:
+                        cmd_text = (
+                            f"[Using plugin '{plugin.name}']\n"
+                            f"Instructions: {plugin.instructions}\n"
+                            + (f"Task input: {p_args}" if p_args else "Execute this plugin task cleanly.")
+                        )
 
         active_win = self._active_title()
         local = match_local_command(
@@ -682,7 +771,18 @@ class AgentRouter:
         active_window: str = "",
     ) -> str:
         kind = act.action
+        browser_allowed = self._is_browser_control_allowed()
+        browser_visible = self._browser_pane_visible()
+        in_veil_workspace = "veil" in (active_window or "").lower()
+
+        if kind == "run_plugin" and act.target:
+            if self.plugin_store is None:
+                raise RuntimeError("No plugin store is attached.")
+            return self.plugin_store.run_plugin(act.target, act.text)
+
         if kind == "new_tab":
+            if browser_allowed and browser_visible:
+                return self.internal_browser.navigate("https://www.google.com")
             browser_hwnd = self._find_browser_hwnd()
             if browser_hwnd and hasattr(self.input, "focus_window"):
                 self.input.focus_window(browser_hwnd)
@@ -710,6 +810,8 @@ class AgentRouter:
         if kind == "open_in_browser" and act.target:
             url = resolve_web_url(act.target) or act.target
             self._last_target = url
+            if browser_allowed and browser_visible:
+                return self.internal_browser.navigate(url)
             browser_label = self._last_browser or "chrome"
             in_browser = any(b in active_window.lower() for b in BROWSER_NAMES)
             if in_browser:
@@ -751,6 +853,8 @@ class AgentRouter:
             if any(b in low_target for b in BROWSER_NAMES):
                 self._last_browser = low_target
             web_url = resolve_web_url(act.target)
+            if web_url and browser_allowed and browser_visible:
+                return self.internal_browser.navigate(web_url)
             if web_url and self._last_browser:
                 return self._execute_action(
                     AgentAction(action="open_in_browser", target=web_url),
@@ -776,15 +880,21 @@ class AgentRouter:
             return msg
 
         if kind == "scroll":
+            if browser_allowed and browser_visible and in_veil_workspace:
+                return self.internal_browser.scroll(act.delta or 3)
             self.input.scroll(act.delta or 3)
             return ""
         if kind == "type" and act.text:
+            if browser_allowed and browser_visible and in_veil_workspace:
+                return self.internal_browser.type_text(act.text, submit=False)
             if self._preferred_hwnd and hasattr(self.input, "focus_window"):
                 self.input.focus_window(self._preferred_hwnd)
                 time.sleep(0.04)
             self.input.type_text(act.text)
             return ""
         if kind == "press" and (act.shortcut or act.text):
+            if browser_allowed and browser_visible and in_veil_workspace:
+                return self.internal_browser.press_key(act.shortcut or act.text)
             if self._preferred_hwnd and hasattr(self.input, "focus_window"):
                 self.input.focus_window(self._preferred_hwnd)
                 time.sleep(0.03)
@@ -807,6 +917,8 @@ class AgentRouter:
             self.input.click(cx, cy)
             return f"Clicked {match.name}."
         if kind == "click_control" and act.target:
+            if browser_allowed and browser_visible and in_veil_workspace:
+                return self.internal_browser.click_target(target=act.target)
             if hasattr(self.uia, "invoke_control"):
                 ok, inv_msg = self.uia.invoke_control(act.target, preferred_hwnd=self._preferred_hwnd)
                 if ok:

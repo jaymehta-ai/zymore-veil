@@ -17,8 +17,14 @@ from .. import __version__
 from ..config import VeilConfig
 from ..connectors.router import AgentRouter, ExecutionResult
 from ..history import ActivityStore
+from ..plugins import PluginStore
 from ..resources import find_brand_icon
-from ..updater import check_for_update, download_installer, launch_installer_detached
+from ..updater import (
+    DEFAULT_UPDATE_MANIFEST_URL,
+    check_for_update,
+    download_installer,
+    launch_installer_detached,
+)
 from ..voice.audio import LoopbackRecorder, MicRecorder
 from ..voice.stt import SpeechToText, StreamingDictationStabilizer
 from ..voice.tts import TextToSpeech
@@ -76,6 +82,7 @@ class _Bridge(QObject):
     meet_status = Signal(str, bool)
     meet_answer_ready = Signal(str, str)
     update_checked = Signal(object, str, bool)  # UpdateInfo | None, message, silent_auto
+    update_progress = Signal(int, str)  # pct (0-100), status text
     update_downloaded = Signal(object, str)  # Path | None, error
 
 
@@ -113,6 +120,7 @@ class VeilApplication:
         self.config = VeilConfig.load()
         self.bridge = _Bridge()
         self.activity_store = ActivityStore()
+        self.plugin_store = PluginStore()
         self._shutting_down = False
 
         self.overlay = StealthOverlay(
@@ -121,8 +129,11 @@ class VeilApplication:
         )
         self.dashboard = DashboardDialog(
             self.activity_store,
+            plugin_store=self.plugin_store,
             stealth_enabled=self.config.stealth_capture,
             agent_name=self.config.agent_name,
+            allow_browser_control=self.config.allow_internal_browser,
+            show_browser_pane=self.config.show_browser_pane,
         )
         self.meet_win = MeetWindow(
             stealth_enabled=self.config.stealth_capture,
@@ -180,10 +191,13 @@ class VeilApplication:
             confirm_callback=self._confirm_from_worker,
             status_callback=lambda msg: self._safe_emit(self.bridge.thinking_changed, True, msg),
             activity_store=self.activity_store,
+            plugin_store=self.plugin_store,
+            internal_browser=self.dashboard.browser_pane,
         )
 
         self._busy = False
         self._streaming_stt_busy = False
+        self._chat_dictating = False
         self._dictation_seq = 0
         self._dictation_stabilizer = StreamingDictationStabilizer()
         self._meeting_transcribing = False
@@ -217,8 +231,11 @@ class VeilApplication:
         # Pre-warm Whisper and Codex concurrently in background so the first command has zero cold-start lag.
         if warmup:
             self._warmup_background()
-            if self.config.auto_check_updates and self.config.update_manifest_url:
-                self.check_updates(self.config.update_manifest_url, silent_auto=True)
+            if self.config.auto_check_updates:
+                self.check_updates(
+                    self.config.update_manifest_url or DEFAULT_UPDATE_MANIFEST_URL,
+                    silent_auto=True,
+                )
 
     def _safe_emit(self, signal, *args) -> None:
         if getattr(self, "_shutting_down", False):
@@ -249,6 +266,10 @@ class VeilApplication:
         self.bar.position_changed.connect(self._save_bar_position)
         self.dashboard.send_message.connect(self._run_text_command)
         self.dashboard.new_chat_requested.connect(self.router.reset_session)
+        self.dashboard.browser_control_changed.connect(self._on_browser_control_changed)
+        self.dashboard.browser_pane_changed.connect(self._on_browser_pane_changed)
+        self.dashboard.chat_dictation_toggled.connect(lambda: self.toggle_chat_dictation())
+        self.dashboard.plugins_changed.connect(lambda: None)
         self.meet_win.ask_question.connect(self._run_meet_question)
         self.meet_win.quit_requested.connect(self.quit_completely)
 
@@ -270,6 +291,7 @@ class VeilApplication:
         self.bridge.meet_status.connect(self.meet_win.set_status)
         self.bridge.meet_answer_ready.connect(self.meet_win.show_answer)
         self.bridge.update_checked.connect(self._on_update_checked)
+        self.bridge.update_progress.connect(self._on_update_progress)
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
 
     def _setup_tray(self) -> None:
@@ -428,6 +450,37 @@ class VeilApplication:
         if not new_val:
             self.tts.stop()
 
+    def toggle_chat_dictation(self, enable: bool | None = None) -> None:
+        new_val = (not self._chat_dictating) if enable is None else bool(enable)
+        self._chat_dictating = new_val
+        self._dictation_stabilizer.reset()
+        self.dashboard.set_chat_dictation_state(new_val)
+        self.dashboard.set_chat_dictation_preview("")
+        if new_val and not self.mic.is_running:
+            self.toggle_voice()
+        if new_val and self.mic.is_running:
+            self.bar.set_listening(True)
+        self.bar.show_reply(
+            "Chat dictation ON — speaking writes directly into the Veil Workspace composer."
+            if new_val
+            else "Chat dictation OFF."
+        )
+
+    def _on_browser_control_changed(self, allowed: bool) -> None:
+        self.config.allow_internal_browser = bool(allowed)
+        self.config.save()
+        self.router.update_config(self.config)
+        self.bar.show_reply(
+            "Veil Browser automation ENABLED — Veil can now act inside its built-in browser."
+            if allowed
+            else "Veil Browser automation OFF — built-in browser is manual only."
+        )
+
+    def _on_browser_pane_changed(self, visible: bool) -> None:
+        self.config.show_browser_pane = bool(visible)
+        self.config.save()
+        self.router.update_config(self.config)
+
     def toggle_dictation(self, enable: bool | None = None) -> None:
         new_val = (not self.config.dictation_mode) if enable is None else bool(enable)
         self.config.dictation_mode = new_val
@@ -470,6 +523,9 @@ class VeilApplication:
             self.mic.stop()
             self._wake_active_until = 0.0
             self._idle_warning_sent = False
+            self._chat_dictating = False
+            self.dashboard.set_chat_dictation_state(False)
+            self.dashboard.set_chat_dictation_preview("")
             self.bar.set_idle_countdown(None, warning=False)
             self.bar.set_mic_active(False)
             self.bar.set_listening(False)
@@ -508,6 +564,7 @@ class VeilApplication:
             and self.config.wake_word_enabled
             and self.bar._listening
             and not self.config.dictation_mode
+            and not self._chat_dictating
         ):
             return
 
@@ -733,6 +790,15 @@ class VeilApplication:
             self._dictation_seq = seq
             self._dictation_stabilizer.reset()
         self.bar.show_live_transcript(text)
+        chat_target = self._chat_dictating or (
+            self.config.dictation_mode and self.dashboard.isVisible() and self.dashboard.isActiveWindow()
+        )
+        if chat_target:
+            low = text.strip().lower().rstrip(".!?,")
+            if low in {"stop dictation", "dictation off", "disable dictation", "stop dictating"}:
+                return
+            self.dashboard.set_chat_dictation_preview(text)
+            return
         if self.config.dictation_mode:
             low = text.strip().lower().rstrip(".!?,")
             if low in {"stop dictation", "dictation off", "disable dictation", "stop dictating"}:
@@ -831,7 +897,7 @@ class VeilApplication:
         self.check_updates(self.config.update_manifest_url, silent_auto=False)
 
     def check_updates(self, manifest_url: str = "", silent_auto: bool = False) -> None:
-        url = (manifest_url or self.config.update_manifest_url or "").strip()
+        url = (manifest_url or self.config.update_manifest_url or DEFAULT_UPDATE_MANIFEST_URL).strip()
         if not url:
             if not silent_auto:
                 self.settings_win.set_update_status(
@@ -867,21 +933,44 @@ class VeilApplication:
         info = self._pending_update
         if info is None:
             return
+        self.settings_win.set_update_status(f"Connecting to download v{info.version}…", False, pct=0)
+        last_report = [0.0, -1]
+
+        def _on_progress(downloaded: int, total: int) -> None:
+            pct = min(99, int(downloaded * 100 / total)) if total > 0 else 0
+            now = time.monotonic()
+            if pct != last_report[1] or (now - last_report[0]) >= 0.3:
+                last_report[0] = now
+                last_report[1] = pct
+                mb_done = downloaded / 1_048_576
+                if total > 0:
+                    mb_total = total / 1_048_576
+                    label = f"Downloading v{info.version}… {mb_done:.1f} / {mb_total:.1f} MB ({pct}%)"
+                else:
+                    label = f"Downloading v{info.version}… {mb_done:.1f} MB"
+                self._safe_emit(self.bridge.update_progress, pct, label)
 
         def _dl() -> None:
             try:
-                path = download_installer(info)
+                path = download_installer(info, progress_cb=_on_progress)
                 self._safe_emit(self.bridge.update_downloaded, path, "")
             except Exception as exc:
                 self._safe_emit(self.bridge.update_downloaded, None, str(exc))
 
         threading.Thread(target=_dl, daemon=True).start()
 
+    def _on_update_progress(self, pct: int, text: str) -> None:
+        self.settings_win.set_update_status(text, False, pct=pct)
+
     def _on_update_downloaded(self, path, error: str) -> None:
         if error or path is None:
-            self.settings_win.set_update_status(f"Download failed: {error}", self._pending_update is not None)
+            self.settings_win.set_update_status(
+                f"Download failed: {error}",
+                self._pending_update is not None,
+                pct=None,
+            )
             return
-        self.settings_win.set_update_status("Launching installer and restarting Veil…", False)
+        self.settings_win.set_update_status("Launching installer and restarting Veil…", False, pct=100)
         launch_installer_detached(path, silent=True)
         self.quit_completely()
 
@@ -906,14 +995,38 @@ class VeilApplication:
     def _worker_voice(self, wav_bytes: bytes) -> None:
         try:
             transcript = self.stt.transcribe(wav_bytes)
+            chat_dictating = self._chat_dictating or (
+                self.config.dictation_mode and self.dashboard.isVisible() and self.dashboard.isActiveWindow()
+            )
             if not transcript:
-                if self.config.dictation_mode:
+                if chat_dictating:
+                    self._dictation_stabilizer.reset()
+                    self._safe_emit(self.bridge.task_finished, ExecutionResult(reply=""), "")
+                elif self.config.dictation_mode:
                     self._dictation_stabilizer.reset()
                     self._safe_emit(self.bridge.task_finished, ExecutionResult(reply=""), "")
                 elif self._is_awake():
                     self._safe_emit(self.bridge.task_finished, ExecutionResult(reply="Didn't catch that. Try again."), "")
                 else:
                     self._safe_emit(self.bridge.task_finished, ExecutionResult(reply=""), "")
+                return
+
+            if chat_dictating:
+                low = transcript.strip().lower().rstrip(".!?,")
+                if low in {"stop dictation", "dictation off", "disable dictation", "stop dictating", "exit dictation"}:
+                    self._dictation_stabilizer.reset()
+                    cmd = "chat_dictation_off" if self._chat_dictating else "dictation_off"
+                    self._safe_emit(
+                        self.bridge.task_finished,
+                        ExecutionResult(reply="Dictation off.", ui_command=cmd),
+                        "",
+                    )
+                    return
+                self._safe_emit(
+                    self.bridge.task_finished,
+                    ExecutionResult(reply=transcript, ui_command="chat_dictation_append"),
+                    "",
+                )
                 return
 
             if self.config.dictation_mode:
@@ -997,6 +1110,16 @@ class VeilApplication:
             return
         elif result.ui_command == "dictation_off":
             self.toggle_dictation(False)
+            return
+        elif result.ui_command == "chat_dictation_off":
+            self.toggle_chat_dictation(False)
+            return
+        elif result.ui_command == "chat_dictation_append":
+            self._dictation_stabilizer.reset()
+            self.dashboard.set_chat_dictation_preview("")
+            if result.reply:
+                self.dashboard.append_chat_dictation(result.reply)
+            self.bar.show_live_transcript("")
             return
         elif result.ui_command == "conversation_on":
             self.toggle_conversation(True, speak_cue=True)

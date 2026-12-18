@@ -225,3 +225,58 @@ def test_conversation_mode_five_minute_countdown_warning_and_standby(tmp_path, m
         veil_app.bar.close()
         veil_app.overlay.close()
         veil_app.tray.hide()
+
+
+def test_workspace_plugins_browser_toggle_and_continuous_chat_dictation(tmp_path, monkeypatch):
+    from veil.ui.island_html import ISLAND_HTML
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    # Floating pill CSS must not cast outer dark rectangular drop-shadows
+    assert "0 18px 45px rgba(2, 6, 23" not in ISLAND_HTML
+
+    veil_app = VeilApplication([], warmup=False)
+    appended: list[str] = []
+    try:
+        # Plugin persistence and browser permission sync on Workspace panel
+        veil_app.plugin_store.upsert_plugin(
+            name="Workspace Ping",
+            description="Test tool",
+            instructions="Confirm ok",
+            plugin_id="ws-ping",
+        )
+        assert veil_app.plugin_store.get("ws-ping") is not None
+        assert veil_app.dashboard.browser_pane.is_control_allowed is False
+        veil_app.dashboard.set_browser_control_allowed(True)
+        veil_app._on_browser_control_changed(True)
+        assert veil_app.config.allow_internal_browser is True
+        assert veil_app.dashboard.browser_pane.is_control_allowed is True
+
+        # Continuous Dictate-to-Chat stays active even past idle timer and accepts speech without wake phrase
+        monkeypatch.setattr(veil_app.dashboard, "append_chat_dictation", lambda txt: appended.append(txt))
+        veil_app.mic._running = True
+        veil_app.bar.set_mic_active(True)
+        veil_app.toggle_chat_dictation(True)
+        assert veil_app._chat_dictating is True
+
+        veil_app._wake_active_until = time.monotonic() - 10.0
+        veil_app._check_wake_timeout()
+        assert veil_app._chat_dictating is True
+        assert veil_app.bar._listening is True
+
+        monkeypatch.setattr(veil_app.stt, "transcribe", lambda wav: "Hello Veil workspace")
+        veil_app._worker_voice(b"RIFFfakewav")
+        veil_app.qt_app.processEvents()
+        assert appended == ["Hello Veil workspace"]
+        assert veil_app._chat_dictating is True
+
+        # Voice stop phrase cleanly ends chat dictation
+        monkeypatch.setattr(veil_app.stt, "transcribe", lambda wav: "stop dictation")
+        veil_app._worker_voice(b"RIFFfakewav")
+        veil_app.qt_app.processEvents()
+        assert veil_app._chat_dictating is False
+    finally:
+        veil_app.mic._running = False
+        veil_app.cleanup()
+        veil_app.bar.close()
+        veil_app.overlay.close()
+        veil_app.tray.hide()

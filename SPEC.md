@@ -1,9 +1,9 @@
-# Veil — Technical Specification (v0.1.1)
+# Veil — Technical Specification (v0.2.0)
 
 **Project:** Veil (`veil-desktop`)  
 **Publisher:** Zymore Technologies / Zymore Labs  
 **Repository:** https://github.com/jaymehta-ai/zymore-veil  
-**Download:** https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.1.1/VeilSetup-0.1.1.exe  
+**Download:** https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.0/VeilSetup-0.2.0.exe  
 **License:** Zymore Source-Available Personal Non-Commercial License (v1.0) — see [`LICENSE`](LICENSE)
 
 ---
@@ -51,11 +51,11 @@ Screen (mss) + UIA COM (IUIAutomation) ──▶ AgentRouter (connectors/router.
 
 | Surface | Module | Function |
 |---|---|---|
-| Floating Dynamic Island pill | `veil/ui/bar.py`, `veil/ui/island_html.py` | Compact pill with live status, mic/meet/stealth controls, inline waveform, and above-bar subtitles |
+| Floating Dynamic Island pill | `veil/ui/bar.py`, `veil/ui/island_html.py` | Clean borderless pill (no outer rectangular shadow halos) with live status, mic/meet/stealth/dictate controls, inline waveform, and above-bar subtitles |
 | Set-of-Mark (`SoM`) overlay | `veil/ui/overlay.py` | Numbered click badges `[1..N]` projected over discovered interactive controls |
 | Translucent Meet Copilot HUD | `veil/ui/meet_window.py`, `veil/ui/meet_html.py` | Scannable live answer cards driven by WASAPI speaker loopback |
-| Activity Dashboard | `veil/ui/dashboard.py`, `veil/ui/dashboard_html.py` | Session timeline with prompts, responses, screenshots, and clear/reset controls |
-| Settings Modal | `veil/ui/settings.py`, `veil/ui/settings_html.py` | Voice preset selector, GPU/CPU Whisper config, monitor selector, hotkey, and safety mode controls |
+| Antigravity-Style Workspace & Browser | `veil/ui/dashboard.py`, `veil/ui/dashboard_html.py`, `veil/ui/browser_pane.py` | Conversational chat panel with session sidebar, persistent Dictate-to-Chat, Universal Plugin Manager, and docked Chromium pane with `Veil Control` permission toggle |
+| Settings & Live Auto-Updater | `veil/ui/settings.py`, `veil/ui/settings_html.py`, `veil/updater.py` | Voice preset selector, GPU/CPU Whisper config, monitor selector, hotkey, and streaming auto-updater with live MB/`%` progress & silent restart |
 | Risky Action Gate | `veil/ui/approval.py` | Interactive confirmation modal before destructive or external side-effecting steps |
 
 - **Display Affinity Enforcement:** `set_capture_excluded(hwnd, excluded=True)` calls Win32 `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` (`0x00000011`) and immediately reads back `GetWindowDisplayAffinity` to confirm Windows 10 (2004+) / Windows 11 accepted the affinity.
@@ -105,7 +105,7 @@ Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 6`) via
 - **Provider:** `provider` (`auto` | `codex` | `antigravity` | `gemini` | `openai` | `openrouter` | `ollama`), `model`, `api_key`, `ollama_url`, `ollama_model`, `antigravity_mode`
 - **Voice:** `stt_engine`, `whisper_model`, `whisper_device`, `streaming_stt`, `dictation_mode`, `vad_engine`, `vad_silence_ms`, `barge_in_enabled`, `tts_engine`, `tts_preset`, `tts_voice`, `kokoro_voice`
 - **Vision & Privacy:** `screenshot_quality`, `use_som_overlay`, `listen_meeting_audio`, `low_token_mode`, `save_screenshots_in_history`, `redact_pii_in_history`
-- **Window & Safety:** `target_monitor`, `hotkey`, `stealth_capture`, `start_hidden`, `permission_mode`, `confirm_risky_actions`, `max_agent_steps`
+- **Window, Plugins, Browser & Safety:** `target_monitor`, `hotkey`, `stealth_capture`, `start_hidden`, `allow_internal_browser`, `show_browser_pane`, `update_manifest_url`, `auto_check_updates`, `permission_mode`, `confirm_risky_actions`, `max_agent_steps` (`plugins.json` stored alongside `config.json`)
 
 ---
 
@@ -113,9 +113,9 @@ Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 6`) via
 
 | Artifact / Check | Observed Specification |
 |---|---|
-| Automated Test Suite (`tests/`) | `37 passed in 23.65s` (`python -m pytest -v`) covering Win32 DPI/stealth, connectors, local command routing, Conversation Mode 5-minute countdown/warning, streaming VAD/STT/TTS, and UI state |
-| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,131,545` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
-| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`177.188 sec`) into `VeilSetup-0.1.1.exe` (`1,552,033,825` bytes) with bundled `LICENSE` (`1,919` bytes) displayed during setup |
+| Automated Test Suite (`tests/`) | `40 passed in 35.85s` (`python -m pytest -v`) covering Win32 DPI/stealth, connectors, universal plugins, built-in browser gating, streamed updater downloads, Conversation Mode 5-minute countdown/warning, continuous Chat Dictate, and UI state |
+| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,157,708` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
+| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`213.421 sec`) into `VeilSetup-0.2.0.exe` (`1,552,062,684` bytes, SHA-256 `6F8621D051D411F8CED942ED81F6F15FC2485B9877C166CFB50B239D99C09954`) with silent upgrade relaunch and bundled `LICENSE` |
 
 ---
 

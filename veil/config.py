@@ -53,6 +53,8 @@ class VeilConfig:
     screenshot_quality: str = "balanced"  # eco (960px/65) | balanced (1280px/80) | sharp (1600px/88)
     use_som_overlay: bool = True
     listen_meeting_audio: bool = False
+    allow_internal_browser: bool = False  # User toggle allowing Veil to act inside its built-in browser
+    show_browser_pane: bool = False  # Whether the built-in browser pane opens beside the workspace chat
     history_window: int = 20
     low_token_mode: bool = True
     save_screenshots_in_history: bool = True

@@ -170,9 +170,11 @@ class SettingsDialog(QWidget):
         }
         self.view.page().runJavaScript(f"hydrate({json.dumps(payload)})")
 
-    def set_update_status(self, text: str, can_install: bool = False) -> None:
+    def set_update_status(self, text: str, can_install: bool = False, pct: int | None = None) -> None:
         if self._page_ready:
-            self.view.page().runJavaScript(f"setUpdateStatus({json.dumps(text)}, {json.dumps(can_install)})")
+            self.view.page().runJavaScript(
+                f"setUpdateStatus({json.dumps(text)}, {json.dumps(can_install)}, {json.dumps(pct)})"
+            )
 
     def _on_save_json(self, raw: str) -> None:
         try:

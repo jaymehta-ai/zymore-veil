@@ -15,6 +15,8 @@ import httpx
 
 from . import __version__
 
+DEFAULT_UPDATE_MANIFEST_URL = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
+
 
 @dataclass(frozen=True)
 class UpdateInfo:
@@ -88,12 +90,12 @@ def parse_update_payload(data: dict, current_version: str = __version__) -> Upda
 
 
 def check_for_update(
-    manifest_url: str,
+    manifest_url: str = "",
     current_version: str = __version__,
-    timeout: float = 8.0,
+    timeout: float = 12.0,
 ) -> UpdateInfo | None:
     """Query update manifest or GitHub Releases API; returns UpdateInfo only if newer version exists."""
-    url = (manifest_url or "").strip()
+    url = (manifest_url or DEFAULT_UPDATE_MANIFEST_URL).strip()
     if not url:
         return None
     headers = {"Accept": "application/json", "User-Agent": f"Veil/{current_version}"}
@@ -107,7 +109,7 @@ def check_for_update(
 def download_installer(
     update: UpdateInfo,
     progress_cb: Callable[[int, int], None] | None = None,
-    timeout: float = 300.0,
+    timeout: float = 180.0,
 ) -> Path:
     """Stream installer to %TEMP%/VeilUpdates and verify SHA-256 checksum if provided."""
     dl_dir = Path(tempfile.gettempdir()) / "VeilUpdates"
@@ -118,12 +120,17 @@ def download_installer(
 
     hasher = hashlib.sha256()
     downloaded = 0
-    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+    stream_timeout = httpx.Timeout(connect=20.0, read=timeout, write=30.0, pool=30.0)
+    with httpx.Client(
+        timeout=stream_timeout,
+        follow_redirects=True,
+        headers={"User-Agent": f"Veil/{__version__}"},
+    ) as client:
         with client.stream("GET", update.download_url) as resp:
             resp.raise_for_status()
             total = int(resp.headers.get("content-length") or 0)
             with open(tmp, "wb") as f:
-                for chunk in resp.iter_bytes(chunk_size=1024 * 128):
+                for chunk in resp.iter_bytes(chunk_size=1024 * 256):
                     if not chunk:
                         continue
                     f.write(chunk)
@@ -149,7 +156,7 @@ def launch_installer_detached(installer_path: Path, silent: bool = True) -> None
     """Launch the downloaded Windows Setup executable detached so Veil can exit for upgrade."""
     args = [str(installer_path)]
     if silent:
-        args.extend(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+        args.extend(["/SP-", "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
     flags = (
         getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
