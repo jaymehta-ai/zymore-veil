@@ -2,7 +2,7 @@
 
 **Veil** is an open-source, Windows-native, meeting-stealth voice and vision desktop AI agent built from scratch in Python 3.12 + PySide6 + Win32.
 
-- **Direct Windows Installer (`v0.1.0`):** [Download `VeilSetup-0.1.0.exe`](https://github.com/jaymehta-ai/veil-zymore/releases/download/v0.1.0/VeilSetup-0.1.0.exe)
+- **Direct Windows Installer (`v0.1.0`):** [Download `VeilSetup-0.1.0.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.1.0/VeilSetup-0.1.0.exe)
 - **Technical Specification:** Read [`SPEC.md`](SPEC.md) for the full architecture, subsystems, configuration schema, and verification summary.
 
 ## Key Features

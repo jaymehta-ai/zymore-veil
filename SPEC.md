@@ -2,8 +2,8 @@
 
 **Project:** Veil (`veil-desktop`)  
 **Publisher:** Zymore Technologies / Zymore Labs  
-**Repository:** https://github.com/jaymehta-ai/veil-zymore  
-**Download:** https://github.com/jaymehta-ai/veil-zymore/releases/download/v0.1.0/VeilSetup-0.1.0.exe  
+**Repository:** https://github.com/jaymehta-ai/zymore-veil  
+**Download:** https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.1.0/VeilSetup-0.1.0.exe  
 **License:** Zymore Source-Available Personal Non-Commercial License (v1.0) — see [`LICENSE`](LICENSE)
 
 ---
