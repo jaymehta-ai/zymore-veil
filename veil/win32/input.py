@@ -456,7 +456,8 @@ class Win32Input:
         return f"Opened {url}."
 
     def launch(self, target: str) -> str:
-        raw = target.strip()
+        raw = re.sub(r"^(?:the|a|an|my|our)\s+", "", target.strip(), flags=re.IGNORECASE).strip()
+        raw = re.sub(r"\s+(?:app|application|program)$", "", raw, flags=re.IGNORECASE).strip() or target.strip()
         key = raw.lower()
         key_no_exe = key[:-4] if key.endswith(".exe") else key
         if key in KNOWN_FOLDERS:

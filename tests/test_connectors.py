@@ -672,3 +672,120 @@ def test_macros_running_brain_steps_and_tier_escalation(tmp_path):
     assert any("[Task Brain State" in m["content"] for m in ctx_hist)
     router.reset_session()
     assert not any("[Task Brain State" in m["content"] for m in router._context_history())
+
+
+def test_open_my_notion_claude_cli_and_agent_mode_fallback():
+    from veil.connectors.base import AgentAction, AgentTurn
+    from veil.connectors.claude_cli import ClaudeCLIConnector
+    from veil.connectors.local_commands import match_local_command
+
+    # 1. Possessive "my" stripped cleanly so "open my Notion" hits notion.so directly
+    m_notion = match_local_command("open my Notion")
+    assert m_notion.handled is True
+    assert m_notion.actions and m_notion.actions[0].action == "open_in_browser"
+    assert m_notion.actions[0].target == "https://www.notion.so"
+
+    m_app = match_local_command("open my Spotify app")
+    assert m_app.handled is True
+    assert m_app.actions and m_app.actions[0].target.lower() == "spotify"
+
+    # 2. ClaudeCLIConnector status & effort mapping work cleanly
+    cl = ClaudeCLIConnector(model="claude-sonnet-4-5", effort="extra_high")
+    assert cl.status().id == "claude_cli"
+    assert cl._effort_flag() == "max"
+
+    # 3. Missing local app falls through to AI brain instead of crashing, and Agent Mode injects continuous directive
+    class FailingOpenInput:
+        def launch(self, target):
+            raise FileNotFoundError(f"{target} not found")
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Desktop"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Desktop"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Desktop", []
+
+    class DummyScreen:
+        def capture(self, **kwargs):
+            from veil.win32.screen import ScreenShot
+
+            return ScreenShot(1920, 1080, 0, 0, b"", b"")
+
+    seen_hist = []
+
+    class BrainProvider:
+        id = "brain"
+        name = "Brain"
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history):
+            seen_hist.append(history)
+            return AgentTurn(
+                reply="Used AI fallback to handle missing app.",
+                actions=[AgentAction(action="wait")],
+                done=True,
+            )
+
+    cfg = VeilConfig(agent_mode=True, thinking_effort="high")
+    router = AgentRouter(cfg, win_input=FailingOpenInput(), uia=StubUIA(), screen=DummyScreen())
+    router._candidate_providers = lambda: [BrainProvider()]
+    res = router.run_command("open my nonexistentapp")
+    assert "AI fallback" in res.reply
+    assert any("[Autonomous Agent Mode: ON]" in m["content"] for m in seen_hist[0])
+    assert any(s.id == "claude_cli" for s in router.all_provider_statuses())
+
+
+def test_agy_cli_discovers_real_models_and_omits_conflicting_effort(monkeypatch):
+    from veil.connectors.antigravity import AntigravityConnector, list_agy_models
+    from veil.connectors.router import AgentRouter
+
+    # Simulate exact real `agy models` output format
+    class FakeProc:
+        returncode = 0
+        stdout = (
+            "gemini-helium-high\tGemini Helium (High)\n"
+            "gemini-helium-low\tGemini Helium (Low)\n"
+            "gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\n"
+        )
+        stderr = ""
+
+    captured_cmds = []
+
+    def fake_run(args, **kwargs):
+        captured_cmds.append(list(args))
+        return FakeProc()
+
+    monkeypatch.setattr("veil.connectors.antigravity.find_agy_cli", lambda: "agy.exe")
+    monkeypatch.setattr("veil.connectors.antigravity.subprocess.run", fake_run)
+    models = list_agy_models(force_refresh=True)
+    assert len(models) == 3
+    assert models[0]["model"] == "gemini-helium-high"
+    assert models[0]["supports_effort"] is False
+
+    # Passing a baked-effort model must NOT also pass --effort (prevents agy rejection!)
+    captured_cmds.clear()
+    conn = AntigravityConnector(mode="agy_cli", model="gemini-helium-high", effort="high")
+    conn._run_agy_cli("test prompt", None)
+    assert "--model" in captured_cmds[0] and "gemini-helium-high" in captured_cmds[0]
+    assert "--effort" not in captured_cmds[0]
+
+    # Legacy alias "flash" or "pro" won't crash when discovered models exist
+    captured_cmds.clear()
+    conn_legacy = AntigravityConnector(mode="agy_cli", model="hydrogen", effort="medium")
+    conn_legacy._run_agy_cli("test prompt", None)
+    assert "gemini-4-hydrogen-medium" in captured_cmds[0]
+    assert "--effort" not in captured_cmds[0]
+
+    disc = AgentRouter(VeilConfig()).discover_available_models(force_refresh=True)
+    assert any(m["provider"] == "antigravity" and m["model"] == "gemini-helium-high" for m in disc)
+    assert any(m["provider"] == "claude_cli" for m in disc)
+    assert any(m["provider"] == "codex" for m in disc)

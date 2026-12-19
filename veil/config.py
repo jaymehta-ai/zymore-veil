@@ -25,9 +25,11 @@ class VeilConfig:
     conversation_timeout_sec: int = 300  # 5-minute idle countdown before returning to wake-word standby
     conversation_warning_sec: int = 30  # Warn user before shutting down continuous listening
 
-    provider: str = "auto"  # auto | codex | antigravity | gemini | openai | openrouter | ollama
+    provider: str = "auto"  # auto | codex | claude_cli | antigravity | gemini | openai | openrouter | ollama
     model: str = ""
     fast_model: str = ""  # Optional Tier-1 lightweight model (e.g. gemini-2.5-flash) for routine steps
+    thinking_effort: str = "medium"  # low | medium | high | extra_high
+    agent_mode: bool = False  # Continuous autonomous screen-capture loop until task completes
     api_key: str = ""
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5vl:7b"
@@ -47,11 +49,14 @@ class VeilConfig:
     vad_silence_ms: int = 650
     barge_in_enabled: bool = True
     tts_enabled: bool = True
-    tts_engine: str = "edge"  # edge | kokoro | sapi | off
+    tts_engine: str = "edge"  # elevenlabs | chatterbox | edge | kokoro | sapi | off
     tts_preset: str = "jarvis"  # female | male | jarvis | custom
-    tts_voice: str = "en-GB-OliverNeural"
+    tts_voice: str = "en-GB-RyanNeural"
     kokoro_voice: str = "bm_george"
+    elevenlabs_api_key: str = ""
+    elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"  # George (expressive warm British AI)
     tts_rate: int = 1  # -10..10 for SAPI
+    tts_natural_breathing: bool = True  # Soft intake breaths & natural pauses between sentences
 
     # Vision, Screenshot Quality, Meeting audio & context
     screenshot_quality: str = "balanced"  # eco (960px/65) | balanced (1280px/80) | sharp (1600px/88)

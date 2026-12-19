@@ -540,8 +540,39 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     z-index: 40;
   }
   .popover.open { display: block; }
-  .popover.left { left: 0; }
+  .popover.left { left: 0; width: 328px; overflow: visible; max-height: none; }
+  .popover-scroll { max-height: 310px; overflow-y: auto; }
+  .popover.effort-sub {
+    left: 336px;
+    bottom: 132px;
+    width: 176px;
+    max-height: none;
+    overflow: visible;
+  }
   .popover.right { right: 56px; width: 228px; }
+  .refresh-mini {
+    background: none; border: none; color: #94A3B8; cursor: pointer;
+    font-size: 13px; padding: 1px 5px; border-radius: 5px;
+  }
+  .refresh-mini:hover { background: rgba(255,255,255,0.09); color: #FFFFFF; }
+  .cli-dot {
+    font-size: 10px; padding: 1px 6px; border-radius: 999px; font-weight: 600;
+  }
+  .cli-dot.on { background: rgba(52, 211, 153, 0.16); color: #6EE7B7; }
+  .cli-dot.off { background: rgba(255, 255, 255, 0.06); color: #64748B; }
+  .agent-pill {
+    height: 30px; padding: 0 13px; border-radius: 999px;
+    border: 1px solid rgba(99, 102, 241, 0.55);
+    background: rgba(99, 102, 241, 0.16);
+    color: #E0E7FF; font-family: inherit; font-size: 12px; font-weight: 700;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .agent-pill:hover { background: rgba(99, 102, 241, 0.30); color: #FFFFFF; }
+  .agent-pill.active {
+    border-color: #38BDF8;
+    background: linear-gradient(90deg, #4F46E5, #0EA5E9);
+    color: #FFFFFF;
+  }
   .pop-title {
     font-size: 11px; font-weight: 700; color: #64748B;
     padding: 4px 8px 6px;
@@ -793,10 +824,20 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
         <div class="composer-wrap">
           <div class="composer-inner">
-            <!-- Model Switcher Popover (Screenshot 2) -->
-            <div class="popover left" id="modelPopover">
-              <div class="pop-title"><span>Select Model / CLI Brain</span><span id="activeTierNote" style="color:#38BDF8;"></span></div>
-              <div id="modelList"></div>
+            <!-- Model Switcher Popover + Thinking Effort Submenu (Screenshot) -->
+            <div class="popover left" id="modelPopover" onclick="event.stopPropagation()">
+              <div class="pop-title">
+                <span>Model &amp; Connected CLIs</span>
+                <button class="refresh-mini" title="Refresh detected CLIs" onclick="dashBridge.on_refresh_models()">↻</button>
+              </div>
+              <div class="popover-scroll" id="modelList"></div>
+            </div>
+            <div class="popover effort-sub" id="effortPopover" onclick="event.stopPropagation()">
+              <div class="pop-title"><span>Thinking effort</span></div>
+              <button class="pop-item" id="eff-low" onclick="selectEffort('low')"><span>Low</span><span class="pop-meta" id="effchk-low"></span></button>
+              <button class="pop-item" id="eff-medium" onclick="selectEffort('medium')"><span>Medium</span><span class="pop-meta" id="effchk-medium"></span></button>
+              <button class="pop-item" id="eff-high" onclick="selectEffort('high')"><span>High</span><span class="pop-meta" id="effchk-high"></span></button>
+              <button class="pop-item" id="eff-extra_high" onclick="selectEffort('extra_high')"><span>Extra High</span><span class="pop-meta" id="effchk-extra_high"></span></button>
             </div>
             <!-- Permission Mode Popover -->
             <div class="popover right" id="permPopover">
@@ -816,13 +857,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <div class="composer-bar">
                 <div class="comp-left">
                   <button class="plus-btn" title="Insert /" onclick="insertSlash()">+</button>
-                  <button class="sel-pill" id="modelPickerBtn" onclick="togglePopover('modelPopover', event)">
+                  <button class="sel-pill" id="modelPickerBtn" onclick="toggleModelPopover(event)">
                     <span class="sparkle">✦</span>
-                    <span id="modelLabel">Auto (Best CLI)</span>
+                    <span id="modelLabel">Auto (Smart CLI)</span>
+                    <span id="effortChip" style="opacity:0.65;font-size:11px;">Medium</span>
                     <span style="opacity:0.6;">▾</span>
                   </button>
                 </div>
                 <div class="comp-right">
+                  <button class="agent-pill" id="agentModeBtn" title="Toggle Agent Mode: dictated tasks run autonomously until done" onclick="dashBridge.on_toggle_agent_mode()">⚡ Agent</button>
                   <button class="sel-pill" id="permBtn" onclick="togglePopover('permPopover', event)">
                     <span id="permLabel">🛡 Auto</span>
                     <span style="opacity:0.6;">▾</span>
@@ -931,18 +974,19 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   let browserVisible = false;
   let browserCtrlAllowed = false;
   let chatDictating = false;
-  let modelState = { provider: 'auto', model: '', fast_model: '', permission_mode: 'auto', statuses: [] };
-
-  const MODEL_PRESETS = [
-    { provider: 'auto', model: '', title: 'Auto (Smart CLI Routing)', sub: 'Codex / Antigravity / Gemini' },
-    { provider: 'codex', model: '', title: 'OpenAI Codex CLI', sub: 'Stdio JSON-RPC Session' },
-    { provider: 'antigravity', model: '', title: 'Google Antigravity', sub: 'agy CLI / ConversationService' },
-    { provider: 'gemini', model: 'gemini-2.5-flash', title: 'Gemini 2.5 Flash', sub: 'Fast Vision + Tier-1' },
-    { provider: 'gemini', model: 'gemini-2.5-pro', title: 'Gemini 2.5 Pro', sub: 'Deep Reasoning Vision' },
-    { provider: 'openai', model: 'gpt-4.1-mini', title: 'OpenAI GPT-4.1 Mini', sub: 'API Vision Fast' },
-    { provider: 'openrouter', model: 'anthropic/claude-sonnet-4', title: 'OpenRouter · Claude Sonnet', sub: 'Via OpenRouter API' },
-    { provider: 'ollama', model: 'qwen2.5vl:7b', title: 'Ollama Local Vision', sub: '100% Offline qwen2.5vl' }
+  let modelState = { provider: 'auto', model: '', fast_model: '', permission_mode: 'auto', thinking_effort: 'medium', agent_mode: false, statuses: [] };
+  let discoveredModels = [
+    { provider: 'auto', model: '', title: 'Auto (Best Available CLI)', sub: 'Refreshing installed CLIs…', available: true, supports_effort: true }
   ];
+
+  const EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', extra_high: 'Extra High' };
+
+  function setDiscoveredModels(list) {
+    if (Array.isArray(list) && list.length) {
+      discoveredModels = list;
+      renderModelPopover();
+    }
+  }
 
   function esc(s) {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -996,40 +1040,80 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     document.getElementById('sendBtn').disabled = isBusy;
   }
 
-  function setModelState(provider, model, fastModel, permMode, statuses) {
+  function setModelState(provider, model, fastModel, permMode, statuses, effort, agentMode) {
     modelState = {
       provider: provider || 'auto',
       model: model || '',
       fast_model: fastModel || '',
       permission_mode: permMode || 'auto',
-      statuses: statuses || []
+      thinking_effort: effort || modelState.thinking_effort || 'medium',
+      agent_mode: (agentMode !== undefined) ? !!agentMode : !!modelState.agent_mode,
+      statuses: statuses || modelState.statuses || []
     };
-    const match = MODEL_PRESETS.find(m => m.provider === modelState.provider && (m.model === modelState.model || !m.model));
-    document.getElementById('modelLabel').textContent = modelState.model
-      ? `${modelState.provider} · ${modelState.model}`
-      : (match ? match.title : modelState.provider);
+    const match = discoveredModels.find(m => m.provider === modelState.provider && m.model === modelState.model)
+      || discoveredModels.find(m => m.provider === modelState.provider && !m.model);
+    document.getElementById('modelLabel').textContent = match
+      ? match.title
+      : (modelState.model ? `${modelState.provider} · ${modelState.model}` : modelState.provider);
+    const supportsEff = match ? (match.supports_effort !== false) : true;
+    const effChip = document.getElementById('effortChip');
+    effChip.textContent = supportsEff ? (EFFORT_LABELS[modelState.thinking_effort] || 'Medium') : '';
     const permNames = { turbo: '⚡ Turbo', auto: '🛡 Auto', request_review: '🔒 Review' };
     document.getElementById('permLabel').textContent = permNames[modelState.permission_mode] || '🛡 Auto';
-    document.getElementById('activeTierNote').textContent = fastModel ? `Tier-1: ${fastModel}` : '';
+    const amb = document.getElementById('agentModeBtn');
+    if (amb) {
+      amb.classList.toggle('active', !!modelState.agent_mode);
+      amb.textContent = modelState.agent_mode ? '⚡ Agent ON' : '⚡ Agent';
+    }
+    ['low', 'medium', 'high', 'extra_high'].forEach(k => {
+      const chk = document.getElementById('effchk-' + k);
+      const row = document.getElementById('eff-' + k);
+      if (chk) chk.textContent = (k === modelState.thinking_effort) ? '✓' : '';
+      if (row) row.classList.toggle('selected', k === modelState.thinking_effort);
+    });
     renderModelPopover();
   }
 
   function renderModelPopover() {
     const host = document.getElementById('modelList');
-    host.innerHTML = MODEL_PRESETS.map(p => {
-      const active = p.provider === modelState.provider && (p.model === modelState.model || (!p.model && !modelState.model));
-      const st = (modelState.statuses || []).find(s => s.id === p.provider);
-      const badge = st ? (st.available ? '✓' : 'off') : '';
-      return `<button class="pop-item ${active ? 'selected' : ''}" onclick='selectModel(${JSON.stringify(p.provider)}, ${JSON.stringify(p.model)})'>
-        <div><div style="font-weight:600;">${esc(p.title)}</div><div class="pop-meta">${esc(p.sub)}</div></div>
-        <span class="pop-meta">${active ? '✓' : esc(badge)}</span>
+    host.innerHTML = discoveredModels.map(p => {
+      const active = p.provider === modelState.provider && p.model === modelState.model;
+      const badgeHtml = active
+        ? `<span style="color:#38BDF8;font-weight:700;">${p.supports_effort === false ? '✓' : '› ✓'}</span>`
+        : `<span class="cli-dot ${p.available ? 'on' : 'off'}">${p.available ? 'Ready' : 'Off'}</span>`;
+      return `<button class="pop-item ${active ? 'selected' : ''}" onmouseenter="openEffortSub(${p.supports_effort !== false})" onclick='selectModel(${JSON.stringify(p.provider)}, ${JSON.stringify(p.model)})'>
+        <div><div style="font-weight:600;">${esc(p.title)}</div><div class="pop-meta">${esc(p.sub || '')}</div></div>
+        <span>${badgeHtml}</span>
       </button>`;
     }).join('');
   }
 
+  function toggleModelPopover(ev) {
+    if (ev) ev.stopPropagation();
+    const mp = document.getElementById('modelPopover');
+    const ep = document.getElementById('effortPopover');
+    const willOpen = !mp.classList.contains('open');
+    document.getElementById('permPopover').classList.remove('open');
+    mp.classList.toggle('open', willOpen);
+    const active = discoveredModels.find(m => m.provider === modelState.provider && m.model === modelState.model);
+    ep.classList.toggle('open', willOpen && (!active || active.supports_effort !== false));
+    if (willOpen) dashBridge.on_refresh_models();
+  }
+  function openEffortSub(show) {
+    if (document.getElementById('modelPopover').classList.contains('open')) {
+      document.getElementById('effortPopover').classList.toggle('open', show !== false);
+    }
+  }
+  function selectEffort(level) {
+    modelState.thinking_effort = level;
+    dashBridge.on_select_effort(level);
+  }
+
   function togglePopover(id, ev) {
     if (ev) ev.stopPropagation();
-    ['modelPopover', 'permPopover'].forEach(pid => {
+    document.getElementById('modelPopover').classList.remove('open');
+    document.getElementById('effortPopover').classList.remove('open');
+    ['permPopover'].forEach(pid => {
       const el = document.getElementById(pid);
       if (pid === id) el.classList.toggle('open');
       else el.classList.remove('open');
@@ -1037,11 +1121,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   document.addEventListener('click', () => {
     document.getElementById('modelPopover').classList.remove('open');
+    document.getElementById('effortPopover').classList.remove('open');
     document.getElementById('permPopover').classList.remove('open');
   });
 
   function selectModel(provider, model) {
     document.getElementById('modelPopover').classList.remove('open');
+    document.getElementById('effortPopover').classList.remove('open');
     dashBridge.on_select_model(provider, model);
   }
 

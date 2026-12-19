@@ -86,6 +86,7 @@ class _Bridge(QObject):
     update_progress = Signal(int, str)  # pct (0-100), status text
     update_downloaded = Signal(object, str)  # Path | None, error
     step_event = Signal(object)  # Running task step payload dict
+    models_loaded = Signal(object)  # Live CLI model list
 
 
 def _create_tray_icon() -> QIcon:
@@ -175,6 +176,9 @@ class VeilApplication:
             voice=self.config.tts_voice,
             kokoro_voice=self.config.kokoro_voice,
             rate=self.config.tts_rate,
+            natural_breathing=getattr(self.config, "tts_natural_breathing", True),
+            elevenlabs_api_key=getattr(self.config, "elevenlabs_api_key", ""),
+            elevenlabs_voice_id=getattr(self.config, "elevenlabs_voice_id", "JBFqnCBsd6RMkjVDRZzb"),
             on_speaking_change=lambda speaking, text: self._safe_emit(self.bridge.speaking_changed, speaking, text),
         )
         self.mic = MicRecorder(
@@ -236,6 +240,8 @@ class VeilApplication:
             self.config.model,
             self.config.fast_model,
             self.config.permission_mode,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
         )
         self._setup_tray()
         self._register_global_hotkey()
@@ -292,7 +298,10 @@ class VeilApplication:
         self.dashboard.plugins_changed.connect(lambda: None)
         self.dashboard.open_settings_requested.connect(self.open_settings)
         self.dashboard.model_changed.connect(self._on_workspace_model_changed)
+        self.dashboard.effort_changed.connect(self._on_workspace_effort_changed)
         self.dashboard.permission_changed.connect(self._on_workspace_permission_changed)
+        self.dashboard.agent_mode_toggled.connect(self._on_workspace_agent_mode_toggled)
+        self.dashboard.refresh_models_requested.connect(self._refresh_workspace_models)
         self.dashboard.run_macro_requested.connect(self._on_run_macro)
         self.dashboard.save_macro_requested.connect(self._on_save_macro)
         self.meet_win.ask_question.connect(self._run_meet_question)
@@ -319,6 +328,7 @@ class VeilApplication:
         self.bridge.update_progress.connect(self._on_update_progress)
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
         self.bridge.step_event.connect(self.dashboard.on_step_event)
+        self.bridge.models_loaded.connect(self.dashboard.set_discovered_models)
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(self._app_icon, self.qt_app)
@@ -517,9 +527,58 @@ class VeilApplication:
             self.config.model,
             self.config.fast_model,
             self.config.permission_mode,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
         )
         lbl = f"{self.config.provider} ({self.config.model})" if self.config.model else self.config.provider
         self.bar.show_reply(f"Switched model to {lbl}.")
+
+    def _on_workspace_effort_changed(self, effort: str) -> None:
+        clean = (effort or "medium").strip().lower()
+        if clean not in {"low", "medium", "high", "extra_high"}:
+            clean = "medium"
+        self.config.thinking_effort = clean
+        self.config.save()
+        self.router.update_config(self.config)
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
+        )
+        self.bar.show_reply(f"Thinking effort set to {clean.replace('_', ' ').title()}.")
+
+    def _on_workspace_agent_mode_toggled(self) -> None:
+        self.config.agent_mode = not bool(self.config.agent_mode)
+        self.config.save()
+        self.router.update_config(self.config)
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
+        )
+        self.bar.show_reply(
+            "Autonomous Agent Mode ON — continuous screen capture loop active."
+            if self.config.agent_mode
+            else "Autonomous Agent Mode OFF."
+        )
+
+    def _refresh_workspace_models(self) -> None:
+        def _bg():
+            if getattr(self, "_shutting_down", False):
+                return
+            statuses = self.router.all_provider_statuses()
+            d2, w2 = self._gather_screen_info()
+            self._safe_emit(self.bridge.statuses_loaded, statuses, d2, w2)
+            models = self.router.discover_available_models(force_refresh=True)
+            self._safe_emit(self.bridge.models_loaded, models)
+
+        threading.Thread(target=_bg, daemon=True).start()
 
     def _on_workspace_permission_changed(self, mode: str) -> None:
         clean = mode if mode in {"turbo", "auto", "request_review"} else "auto"
@@ -532,6 +591,8 @@ class VeilApplication:
             self.config.model,
             self.config.fast_model,
             self.config.permission_mode,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
         )
         self.bar.show_reply(f"Safety mode set to {clean.replace('_', ' ').title()}.")
 
@@ -705,6 +766,8 @@ class VeilApplication:
             self.config.fast_model,
             self.config.permission_mode,
             statuses,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
         )
 
     def cancel_active_task(self) -> None:
@@ -802,6 +865,7 @@ class VeilApplication:
             self.config.tts_voice,
             self.config.kokoro_voice,
             self.config.tts_rate,
+            natural_breathing=getattr(self.config, "tts_natural_breathing", True),
         )
         if self.config.listen_meeting_audio and not self.loopback.is_running:
             self.loopback.start()
@@ -1236,6 +1300,10 @@ class VeilApplication:
             self.dashboard.set_chat_dictation_preview("")
             if result.reply:
                 self.dashboard.append_chat_dictation(result.reply)
+                if getattr(self.config, "agent_mode", False):
+                    self.bar.show_live_transcript("")
+                    self._run_text_command(result.reply)
+                    return
             self.bar.show_live_transcript("")
             return
         elif result.ui_command == "conversation_on":

@@ -42,30 +42,30 @@ class VoicePreset:
 VOICE_PRESETS: dict[str, VoicePreset] = {
     "female": VoicePreset(
         id="female",
-        label="Ava — Warm Fluent Female",
-        edge_voice="en-US-AvaNeural",
-        edge_rate="+4%",
+        label="Ava — Expressive Natural Female",
+        edge_voice="en-US-AvaMultilingualNeural",
+        edge_rate="+2%",
         edge_pitch="+0Hz",
         kokoro_voice="af_heart",
-        kokoro_speed=1.02,
+        kokoro_speed=1.0,
     ),
     "male": VoicePreset(
         id="male",
-        label="Andrew — Fluent Natural Male",
-        edge_voice="en-US-AndrewNeural",
-        edge_rate="+5%",
-        edge_pitch="-2Hz",
+        label="Andrew — Expressive Natural Male",
+        edge_voice="en-US-AndrewMultilingualNeural",
+        edge_rate="+3%",
+        edge_pitch="-1Hz",
         kokoro_voice="am_adam",
-        kokoro_speed=1.03,
+        kokoro_speed=1.0,
     ),
     "jarvis": VoicePreset(
         id="jarvis",
-        label="Jarvis — Crisp British AI",
-        edge_voice="en-GB-OliverNeural",
-        edge_rate="+6%",
-        edge_pitch="-6Hz",
+        label="Jarvis — Warm British AI",
+        edge_voice="en-GB-RyanNeural",
+        edge_rate="+4%",
+        edge_pitch="-4Hz",
         kokoro_voice="bm_george",
-        kokoro_speed=1.05,
+        kokoro_speed=1.02,
     ),
 }
 
@@ -149,6 +149,35 @@ def _decode_mp3_pcm(mp3_bytes: bytes):
     return np.concatenate(pcm_parts), sample_rate
 
 
+def synthesize_soft_breath(sample_rate: int = 24000, duration_ms: int = 190, peak: float = 0.022):
+    """Synthesize a very soft, natural inhale breath + room pause for human-like cadence."""
+    import numpy as np
+
+    sr = max(8000, int(sample_rate or 24000))
+    n_breath = max(128, int(sr * duration_ms / 1000.0))
+    n_pre = int(sr * 0.055)
+    n_post = int(sr * 0.075)
+    rng = np.random.default_rng()
+    raw = rng.normal(0.0, 1.0, size=n_breath).astype(np.float32)
+    # 2-pass smoothing approximates soft vocal-tract filtered air without harsh white hiss.
+    kernel = np.ones(11, dtype=np.float32) / 11.0
+    smooth = np.convolve(raw, kernel, mode="same")
+    smooth = np.convolve(smooth, kernel, mode="same")
+    # Asymmetric breath envelope (gentle rise, slightly quicker taper)
+    t = np.linspace(0.0, 1.0, num=n_breath, dtype=np.float32)
+    env = np.maximum(0.0, np.sin(np.pi * np.power(t, 0.85)).astype(np.float32)) ** 1.6
+    breath = smooth * env
+    mx = float(np.max(np.abs(breath))) or 1.0
+    breath = (breath / mx) * float(peak)
+    return np.concatenate(
+        [
+            np.zeros(n_pre, dtype=np.float32),
+            breath.astype(np.float32),
+            np.zeros(n_post, dtype=np.float32),
+        ]
+    )
+
+
 class TextToSpeech:
     """Non-blocking clause-streaming TTS with Female/Male/Jarvis presets and race-free barge-in."""
 
@@ -160,6 +189,9 @@ class TextToSpeech:
         voice: str = "en-GB-OliverNeural",
         kokoro_voice: str = "bm_george",
         rate: int = 1,
+        natural_breathing: bool = True,
+        elevenlabs_api_key: str = "",
+        elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb",
         on_speaking_change: Callable[[bool, str], None] | None = None,
     ) -> None:
         self.enabled = enabled
@@ -168,6 +200,9 @@ class TextToSpeech:
         self.voice = voice
         self.kokoro_voice = kokoro_voice
         self.rate = rate
+        self.natural_breathing = bool(natural_breathing)
+        self.elevenlabs_api_key = elevenlabs_api_key or os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        self.elevenlabs_voice_id = elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb"
         self.on_speaking_change = on_speaking_change
         self._queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
         self._cancel_event = threading.Event()
@@ -176,6 +211,7 @@ class TextToSpeech:
         self._active_seq = 0
         self._sapi_voice = None
         self._kokoro = None
+        self._chatterbox = None
         self._worker = threading.Thread(target=self._run_worker, daemon=True)
         self._worker.start()
 
@@ -184,9 +220,12 @@ class TextToSpeech:
         enabled: bool,
         engine: str,
         preset: str = "jarvis",
-        voice: str = "en-GB-OliverNeural",
+        voice: str = "en-GB-RyanNeural",
         kokoro_voice: str = "bm_george",
         rate: int = 1,
+        natural_breathing: bool | None = None,
+        elevenlabs_api_key: str | None = None,
+        elevenlabs_voice_id: str | None = None,
     ) -> None:
         self.enabled = enabled
         self.engine = engine
@@ -194,6 +233,12 @@ class TextToSpeech:
         self.voice = voice
         self.kokoro_voice = kokoro_voice
         self.rate = rate
+        if natural_breathing is not None:
+            self.natural_breathing = bool(natural_breathing)
+        if elevenlabs_api_key is not None:
+            self.elevenlabs_api_key = elevenlabs_api_key or os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        if elevenlabs_voice_id is not None:
+            self.elevenlabs_voice_id = elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb"
         if not enabled or engine == "off":
             self.stop()
 
@@ -298,7 +343,15 @@ class TextToSpeech:
             if self.on_speaking_change:
                 self.on_speaking_change(True, text)
             try:
-                if self.engine == "kokoro":
+                if self.engine == "elevenlabs":
+                    if not self._speak_elevenlabs(text, seq):
+                        if not self._speak_edge_with_fallback(text, seq):
+                            self._speak_sapi(text, seq)
+                elif self.engine == "chatterbox":
+                    if not self._speak_chatterbox(text, seq):
+                        if not self._speak_edge_with_fallback(text, seq):
+                            self._speak_sapi(text, seq)
+                elif self.engine == "kokoro":
                     if not self._speak_kokoro(text, seq):
                         self._speak_sapi(text, seq)
                 elif self.engine == "edge":
@@ -311,6 +364,60 @@ class TextToSpeech:
                 if seq == self._utterance_seq and self.on_speaking_change:
                     self.on_speaking_change(False, "")
 
+    def _speak_elevenlabs(self, text: str, seq: int) -> bool:
+        """Ultra-natural ElevenLabs Flash v2.5 speech with human breathing & prosody (~75ms TTFB)."""
+        key = self.elevenlabs_api_key or os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        if not key or self._is_stale(seq):
+            return False
+        voice_id = (self.elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb").strip()
+        url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+        payload = {
+            "text": text,
+            "model_id": "eleven_flash_v2_5",
+            "voice_settings": {
+                "stability": 0.42,
+                "similarity_boost": 0.80,
+                "style": 0.35,
+                "use_speaker_boost": True,
+            },
+        }
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.post(
+                    url,
+                    headers={"xi-api-key": key, "Accept": "audio/mpeg", "Content-Type": "application/json"},
+                    json=payload,
+                )
+            if resp.status_code != 200 or not resp.content or self._is_stale(seq):
+                return False
+            pcm, sr = _decode_mp3_pcm(resp.content)
+            if pcm is not None and len(pcm) > 0:
+                self._play_pcm(pcm, sr, seq)
+                return True
+            return self._play_mp3_mci(resp.content, seq)
+        except Exception:
+            return False
+
+    def _speak_chatterbox(self, text: str, seq: int) -> bool:
+        """Optional local GPU Chatterbox TTS (expressive human breaths & emotion, zero API cost)."""
+        try:
+            import numpy as np
+            from chatterbox.tts import ChatterboxTTS
+
+            if self._chatterbox is None:
+                import torch
+
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                self._chatterbox = ChatterboxTTS.from_pretrained(device=device)
+            if self._is_stale(seq):
+                return True
+            wav = self._chatterbox.generate(text, exaggeration=0.45, cfg_weight=0.5)
+            arr = wav.squeeze().detach().cpu().numpy().astype(np.float32)
+            self._play_pcm(arr, int(self._chatterbox.sr), seq)
+            return True
+        except Exception:
+            return False
+
     def _speak_kokoro(self, text: str, seq: int) -> bool:
         try:
             from kokoro_onnx import Kokoro
@@ -322,7 +429,7 @@ class TextToSpeech:
             k_voice, k_speed = self._resolved_kokoro_params()
             lang = "en-gb" if k_voice.startswith("b") else "en-us"
             clauses = split_speech_clauses(text)
-            for clause in clauses:
+            for idx, clause in enumerate(clauses):
                 if self._is_stale(seq):
                     return True
                 samples, sample_rate = self._kokoro.create(
@@ -331,6 +438,8 @@ class TextToSpeech:
                     speed=k_speed,
                     lang=lang,
                 )
+                if idx > 0 and self.natural_breathing:
+                    self._play_pcm(synthesize_soft_breath(sample_rate), sample_rate, seq)
                 self._play_pcm(samples, sample_rate, seq)
             return True
         except Exception:
@@ -404,6 +513,8 @@ class TextToSpeech:
                     try:
                         pcm, sr = _decode_mp3_pcm(mp3_bytes)
                         if pcm is not None and len(pcm) > 0:
+                            if idx > 0 and self.natural_breathing:
+                                self._play_pcm(synthesize_soft_breath(sr), sr, seq)
                             self._play_pcm(pcm, sr, seq)
                             played_memory = True
                     except Exception:

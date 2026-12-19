@@ -20,8 +20,9 @@ from ..win32.cdp import CDPClient
 from ..win32.input import Win32Input
 from ..win32.screen import ScreenCapture, ScreenShot, format_display_spec
 from ..win32.uia import UIAControl, WindowsUIA
-from .antigravity import AntigravityConnector
+from .antigravity import AntigravityConnector, list_agy_models
 from .base import AgentAction, ProviderStatus, format_controls_context
+from .claude_cli import ClaudeCLIConnector
 from .codex import CodexConnector
 from .local_commands import BROWSER_NAMES, match_local_command, resolve_web_url
 from .openai_compat import OpenAICompatConnector
@@ -297,6 +298,18 @@ class AgentRouter:
         summary = self._session_state_summary()
         if summary:
             ctx.append({"role": "system", "content": f"[Session Memory] {summary}"})
+        if getattr(self.config, "agent_mode", False):
+            ctx.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "[Autonomous Agent Mode: ON] Continuously inspect fresh screenshots and execute steps "
+                        "until the user's entire goal is truly achieved on screen. Keep done=false after "
+                        "intermediate actions (app launches, navigation, dialogs, typing); set done=true ONLY "
+                        "when the final target state is visible and complete."
+                    ),
+                }
+            )
         if self._carried_steps:
             recent_steps = " -> ".join(list(self._carried_steps)[-6:])
             ctx.append(
@@ -417,39 +430,176 @@ class AgentRouter:
         return ""
 
     def all_provider_statuses(self) -> list[ProviderStatus]:
+        eff = getattr(self.config, "thinking_effort", "medium")
         return [
             self._get_codex().status(),
+            ClaudeCLIConnector(
+                model=self.config.model,
+                effort=eff,
+                permission_mode=self._effective_permission_mode(),
+                agent_name=self.config.agent_name,
+            ).status(),
             AntigravityConnector(
                 mode=self.config.antigravity_mode,
                 model=self.config.model,
                 api_key=self.config.resolve_api_key("gemini"),
                 agent_name=self.config.agent_name,
+                effort=eff,
             ).status(),
             OpenAICompatConnector(
                 "gemini",
                 api_key=self.config.resolve_api_key("gemini"),
                 model=self.config.model,
                 agent_name=self.config.agent_name,
+                effort=eff,
             ).status(),
             OpenAICompatConnector(
                 "openai",
                 api_key=self.config.resolve_api_key("openai"),
                 model=self.config.model,
                 agent_name=self.config.agent_name,
+                effort=eff,
             ).status(),
             OpenAICompatConnector(
                 "openrouter",
                 api_key=self.config.resolve_api_key("openrouter"),
                 model=self.config.model,
                 agent_name=self.config.agent_name,
+                effort=eff,
             ).status(),
             OpenAICompatConnector(
                 "ollama",
                 model=self.config.ollama_model,
                 ollama_url=self.config.ollama_url,
                 agent_name=self.config.agent_name,
+                effort=eff,
             ).status(),
         ]
+
+    def discover_available_models(self, force_refresh: bool = False) -> list[dict[str, Any]]:
+        """Query installed CLIs (agy, Codex, Claude) and local Ollama for real, non-invented model IDs."""
+        statuses = self.all_provider_statuses()
+        st_map = {s.id: s for s in statuses}
+        models: list[dict[str, Any]] = [
+            {
+                "provider": "auto",
+                "model": "",
+                "title": "Auto (Best Available CLI)",
+                "sub": "Uses active Codex / Claude / Antigravity / API",
+                "available": any(s.available for s in statuses),
+                "supports_effort": True,
+            }
+        ]
+
+        # Real live Antigravity CLI models (exact IDs & labels returned by `agy models`)
+        agy_ok = st_map.get("antigravity") and st_map["antigravity"].available
+        if agy_ok:
+            agy_models = list_agy_models(force_refresh=force_refresh)
+            if agy_models:
+                models.extend(agy_models)
+            else:
+                models.append(
+                    {
+                        "provider": "antigravity",
+                        "model": "",
+                        "title": "Google Antigravity (Default)",
+                        "sub": st_map["antigravity"].detail,
+                        "available": True,
+                        "supports_effort": True,
+                    }
+                )
+        else:
+            models.append(
+                {
+                    "provider": "antigravity",
+                    "model": "",
+                    "title": "Google Antigravity CLI",
+                    "sub": "Not detected",
+                    "available": False,
+                    "supports_effort": False,
+                }
+            )
+
+        # Codex CLI (uses logged-in ChatGPT/Codex account default model; supports reasoning effort)
+        codex_st = st_map.get("codex")
+        models.append(
+            {
+                "provider": "codex",
+                "model": "",
+                "title": "Codex CLI (Account Default)",
+                "sub": codex_st.detail if codex_st else "OpenAI Codex CLI",
+                "available": bool(codex_st and codex_st.available),
+                "supports_effort": True,
+            }
+        )
+
+        # Claude CLI (only real CLI if installed)
+        claude_st = st_map.get("claude_cli")
+        models.append(
+            {
+                "provider": "claude_cli",
+                "model": "",
+                "title": "Claude CLI (Account Default)",
+                "sub": claude_st.detail if claude_st else "Anthropic Claude CLI",
+                "available": bool(claude_st and claude_st.available),
+                "supports_effort": True,
+            }
+        )
+
+        # Live Ollama models via /api/tags
+        ollama_st = st_map.get("ollama")
+        if ollama_st and ollama_st.available:
+            try:
+                import httpx
+
+                with httpx.Client(timeout=1.5) as client:
+                    r = client.get(f"{self.config.ollama_url.rstrip('/')}/api/tags")
+                for m in (r.json().get("models") or []):
+                    mname = str(m.get("name") or "").strip()
+                    if mname:
+                        models.append(
+                            {
+                                "provider": "ollama",
+                                "model": mname,
+                                "title": f"Ollama · {mname}",
+                                "sub": "Local offline model",
+                                "available": True,
+                                "supports_effort": False,
+                            }
+                        )
+            except Exception:
+                pass
+        else:
+            models.append(
+                {
+                    "provider": "ollama",
+                    "model": self.config.ollama_model,
+                    "title": f"Ollama · {self.config.ollama_model}",
+                    "sub": "Local Ollama not running",
+                    "available": False,
+                    "supports_effort": False,
+                }
+            )
+
+        # Direct APIs (marked Ready only when API key is configured)
+        for pid, default_m, label in (
+            ("gemini", "gemini-2.5-flash", "Gemini API · 2.5 Flash"),
+            ("gemini", "gemini-2.5-pro", "Gemini API · 2.5 Pro"),
+            ("openai", "gpt-4.1-mini", "OpenAI API · GPT-4.1 Mini"),
+            ("openrouter", "anthropic/claude-sonnet-4", "OpenRouter · Claude Sonnet"),
+        ):
+            st = st_map.get(pid)
+            models.append(
+                {
+                    "provider": pid,
+                    "model": default_m,
+                    "title": label,
+                    "sub": "API key ready" if (st and st.available) else "Add API key in Settings",
+                    "available": bool(st and st.available),
+                    "supports_effort": pid in {"gemini", "openai"},
+                }
+            )
+        return models
 
     def _get_codex(self) -> CodexConnector:
         if self._codex is None:
@@ -468,12 +618,12 @@ class AgentRouter:
         pref = self.config.provider.lower().strip()
         if pref != "auto":
             return self._build_provider(pref)
-        for candidate in ("codex", "antigravity", "gemini", "openai", "openrouter", "ollama"):
+        for candidate in ("codex", "claude_cli", "antigravity", "gemini", "openai", "openrouter", "ollama"):
             prov = self._build_provider(candidate)
             if prov.status().available:
                 return prov
         raise RuntimeError(
-            "No AI backend is active yet. Sign into Codex CLI, install Antigravity, start Ollama, or add an API key in Settings."
+            "No AI backend is active yet. Sign into Codex CLI, Claude CLI, Antigravity, start Ollama, or add an API key."
         )
 
     def _candidate_providers(self) -> list:
@@ -483,7 +633,7 @@ class AgentRouter:
         pref_id = getattr(first, "id", "")
         # 3-Tier routing: if fast_model is configured and distinct, try Tier-1 fast model first,
         # then escalate automatically to Tier-2 primary model on ambiguity/error.
-        if fast_m and fast_m != getattr(first, "model", "") and pref_id in {"gemini", "openai", "openrouter", "codex", "antigravity"}:
+        if fast_m and fast_m != getattr(first, "model", "") and pref_id in {"gemini", "openai", "openrouter", "codex", "claude_cli", "antigravity"}:
             try:
                 tier1 = self._build_provider(pref_id, model_override=fast_m)
                 cands.append(tier1)
@@ -491,7 +641,7 @@ class AgentRouter:
                 pass
         cands.append(first)
         if self.config.provider.lower().strip() == "auto":
-            for candidate in ("codex", "antigravity", "gemini", "openai", "openrouter", "ollama"):
+            for candidate in ("codex", "claude_cli", "antigravity", "gemini", "openai", "openrouter", "ollama"):
                 if candidate == pref_id:
                     continue
                 prov = self._build_provider(candidate)
@@ -501,6 +651,7 @@ class AgentRouter:
 
     def _build_provider(self, name: str, model_override: str | None = None):
         chosen_model = self.config.model if model_override is None else model_override
+        eff = getattr(self.config, "thinking_effort", "medium")
         if name == "codex":
             if model_override is not None:
                 return CodexConnector(
@@ -509,6 +660,14 @@ class AgentRouter:
                     agent_name=self.config.agent_name,
                 )
             return self._get_codex()
+        if name == "claude_cli":
+            return ClaudeCLIConnector(
+                model=chosen_model,
+                effort=eff,
+                low_token=self.config.low_token_mode,
+                permission_mode=self._effective_permission_mode(),
+                agent_name=self.config.agent_name,
+            )
         if name == "antigravity":
             return AntigravityConnector(
                 mode=self.config.antigravity_mode,
@@ -517,6 +676,7 @@ class AgentRouter:
                 low_token=self.config.low_token_mode,
                 permission_mode=self._effective_permission_mode(),
                 agent_name=self.config.agent_name,
+                effort=eff,
             )
         if name in ("gemini", "openai", "openrouter"):
             return OpenAICompatConnector(
@@ -525,6 +685,7 @@ class AgentRouter:
                 model=chosen_model,
                 low_token=self.config.low_token_mode,
                 agent_name=self.config.agent_name,
+                effort=eff,
             )
         if name == "ollama":
             return OpenAICompatConnector(
@@ -533,6 +694,7 @@ class AgentRouter:
                 ollama_url=self.config.ollama_url,
                 low_token=self.config.low_token_mode,
                 agent_name=self.config.agent_name,
+                effort=eff,
             )
         raise ValueError(f"Unknown provider: {name}")
 
@@ -715,6 +877,7 @@ class AgentRouter:
                 return ExecutionResult(reply=local.reply, ui_command=local.ui_command)
             if local.actions:
                 action_labels: list[str] = []
+                local_failed = False
                 for act in local.actions:
                     if self._needs_confirmation(act):
                         desc = act.reason or f"{act.action} {act.target or act.shortcut or act.text or ''}".strip()
@@ -722,21 +885,30 @@ class AgentRouter:
                             self._record_history(cmd_text, "Action cancelled.")
                             return ExecutionResult(reply="Action cancelled.")
                     action_labels.append(f"{act.action}({act.target or act.shortcut or act.text or act.delta})")
-                    msg = self._execute_action(act, shot=None, active_window=active_win)
-                    if msg and act.action in {"click_control", "click_number", "open", "open_in_browser"}:
-                        local.reply = msg
-                self._record_history(cmd_text, local.reply)
-                self._save_activity(source, "Local Fast-Path", cmd_text, local.reply, action_labels)
-                return ExecutionResult(reply=local.reply)
+                    try:
+                        msg = self._execute_action(act, shot=None, active_window=active_win)
+                        if msg and act.action in {"click_control", "click_number", "open", "open_in_browser"}:
+                            local.reply = msg
+                    except (FileNotFoundError, OSError, RuntimeError):
+                        # Fall straight through to the AI brain with screen capture instead of giving up!
+                        local_failed = True
+                        break
+                if not local_failed:
+                    self._record_history(cmd_text, local.reply)
+                    self._save_activity(source, "Local Fast-Path", cmd_text, local.reply, action_labels)
+                    return ExecutionResult(reply=local.reply)
 
         candidates = self._candidate_providers()
         ctx_history = self._context_history()
         max_ctrl = 25 if self.config.low_token_mode else 45
-        steps = (
-            min(6, int(self.config.max_agent_steps))
-            if self.config.low_token_mode
-            else max(1, int(self.config.max_agent_steps))
-        )
+        if getattr(self.config, "agent_mode", False):
+            steps = max(25, int(self.config.max_agent_steps))
+        else:
+            steps = (
+                min(6, int(self.config.max_agent_steps))
+                if self.config.low_token_mode
+                else max(1, int(self.config.max_agent_steps))
+            )
 
         last_err: Exception | None = None
         for idx, provider in enumerate(candidates):
@@ -912,7 +1084,14 @@ class AgentRouter:
                         codex_all_ok = False
                         return False, f"Action error: {exc}", None, ""
 
-                turn = provider.plan_step(cmd_text, model_shot, ctx, ctx_history, tool_executor=_codex_exec)
+                turn = provider.plan_step(
+                    cmd_text,
+                    model_shot,
+                    ctx,
+                    ctx_history,
+                    tool_executor=_codex_exec,
+                    effort=getattr(self.config, "thinking_effort", "medium"),
+                )
                 if turn.reply:
                     last_reply = turn.reply
                 if needs_action and (not codex_did_act or not codex_all_ok):

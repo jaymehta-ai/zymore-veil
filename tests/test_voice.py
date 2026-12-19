@@ -63,7 +63,7 @@ def test_clean_speech_text_strips_markdown():
 def test_tts_lifecycle_clean():
     tts = TextToSpeech(enabled=True, engine="sapi", preset="jarvis")
     assert set(VOICE_PRESETS.keys()) == {"female", "male", "jarvis"}
-    assert tts._resolved_edge_params()[0] == "en-GB-OliverNeural"
+    assert tts._resolved_edge_params()[0] == "en-GB-RyanNeural"
     tts.stop()
     tts.shutdown()
 
@@ -170,3 +170,12 @@ def test_whisper_custom_vocabulary_and_context_cleanup_dictation():
 
     assert cleanup_dictation("um hello team please review", "Gmail - Compose") == "Hello team please review."
     assert cleanup_dictation("uh def compute_score.", "main.py - Visual Studio Code") == "def compute_score"
+
+
+def test_tts_natural_breathing_waveform():
+    from veil.voice.tts import synthesize_soft_breath
+
+    breath = synthesize_soft_breath(sample_rate=24000, duration_ms=190, peak=0.022)
+    assert breath.dtype == np.float32
+    assert len(breath) > 5000
+    assert 0.0 < float(np.max(np.abs(breath))) <= 0.025

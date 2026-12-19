@@ -35,7 +35,10 @@ class _DashboardBridge(QObject):
     toggle_chat_dictation_req = Signal()
     open_settings_req = Signal()
     select_model_req = Signal(str, str)
+    select_effort_req = Signal(str)
     select_perm_req = Signal(str)
+    toggle_agent_mode_req = Signal()
+    refresh_models_req = Signal()
     add_plugin_req = Signal(str)
     install_catalog_req = Signal(str)
     toggle_plugin_req = Signal(str)
@@ -98,8 +101,20 @@ class _DashboardBridge(QObject):
         self.select_model_req.emit(provider, model)
 
     @Slot(str)
+    def on_select_effort(self, effort: str) -> None:
+        self.select_effort_req.emit(effort)
+
+    @Slot(str)
     def on_select_permission(self, mode: str) -> None:
         self.select_perm_req.emit(mode)
+
+    @Slot()
+    def on_toggle_agent_mode(self) -> None:
+        self.toggle_agent_mode_req.emit()
+
+    @Slot()
+    def on_refresh_models(self) -> None:
+        self.refresh_models_req.emit()
 
     @Slot(str)
     def on_add_plugin(self, payload: str) -> None:
@@ -145,7 +160,10 @@ class DashboardDialog(QWidget):
     plugins_changed = Signal()
     open_settings_requested = Signal()
     model_changed = Signal(str, str)
+    effort_changed = Signal(str)
     permission_changed = Signal(str)
+    agent_mode_toggled = Signal()
+    refresh_models_requested = Signal()
     run_macro_requested = Signal(str)
     save_macro_requested = Signal(str)
 
@@ -169,7 +187,10 @@ class DashboardDialog(QWidget):
         self._page_ready = False
         self._busy = False
         self._chat_dictating = False
-        self._model_args: tuple[str, str, str, str, list[dict[str, Any]]] = ("auto", "", "", "auto", [])
+        self._model_args: tuple[str, str, str, str, list[dict[str, Any]], str, bool] = (
+            "auto", "", "", "auto", [], "medium", False
+        )
+        self._discovered_models: list[dict[str, Any]] = []
 
         self.setWindowTitle("Veil Workspace")
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
@@ -223,7 +244,10 @@ class DashboardDialog(QWidget):
         self._bridge.toggle_chat_dictation_req.connect(self.chat_dictation_toggled.emit)
         self._bridge.open_settings_req.connect(self.open_settings_requested.emit)
         self._bridge.select_model_req.connect(self.model_changed.emit)
+        self._bridge.select_effort_req.connect(self.effort_changed.emit)
         self._bridge.select_perm_req.connect(self.permission_changed.emit)
+        self._bridge.toggle_agent_mode_req.connect(self.agent_mode_toggled.emit)
+        self._bridge.refresh_models_req.connect(self.refresh_models_requested.emit)
         self._bridge.add_plugin_req.connect(self._on_add_plugin)
         self._bridge.install_catalog_req.connect(self._on_install_catalog_plugin)
         self._bridge.toggle_plugin_req.connect(self._on_toggle_plugin)
@@ -309,6 +333,11 @@ class DashboardDialog(QWidget):
         if self._page_ready:
             self.view.page().runJavaScript(f"appendChatDictation({json.dumps(text)})")
 
+    def set_discovered_models(self, models: list[dict[str, Any]]) -> None:
+        self._discovered_models = list(models or [])
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)})")
+
     def set_model_state(
         self,
         provider: str,
@@ -316,16 +345,18 @@ class DashboardDialog(QWidget):
         fast_model: str = "",
         permission_mode: str = "auto",
         statuses: list[Any] | None = None,
+        effort: str = "medium",
+        agent_mode: bool = False,
     ) -> None:
         st_dicts = [
             s if isinstance(s, dict) else {"id": s.id, "name": s.name, "available": s.available}
-            for s in (statuses or [])
+            for s in (statuses or self._model_args[4] or [])
         ]
-        self._model_args = (provider, model, fast_model, permission_mode, st_dicts)
+        self._model_args = (provider, model, fast_model, permission_mode, st_dicts, effort, bool(agent_mode))
         if self._page_ready:
             self.view.page().runJavaScript(
                 f"setModelState({json.dumps(provider)}, {json.dumps(model)}, {json.dumps(fast_model)}, "
-                f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)})"
+                f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)}, {json.dumps(effort)}, {json.dumps(bool(agent_mode))})"
             )
 
     def on_step_event(self, evt: dict[str, Any]) -> None:

@@ -546,6 +546,7 @@ class CodexConnector:
         controls_text: str,
         history: list[dict[str, str]],
         tool_executor: Callable[[list[AgentAction]], tuple[bool, str, ScreenShot | None, str]] | None = None,
+        effort: str = "low",
     ) -> AgentTurn:
         self._aborted = False
         self._ensure_started()
@@ -558,6 +559,8 @@ class CodexConnector:
             recent = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
             ctx_parts.insert(0, f"Recent context:\n{recent}")
 
+        eff_map = {"low": "low", "medium": "medium", "high": "high", "extra_high": "xhigh", "xhigh": "xhigh"}
+        codex_effort = eff_map.get((effort or "low").lower().strip(), "low")
         data_url = f"data:image/jpeg;base64,{screenshot.jpeg_base64}"
         turn_res = self._request(
             "turn/start",
@@ -567,7 +570,7 @@ class CodexConnector:
                     {"type": "image", "url": data_url},
                     {"type": "text", "text": "\n\n".join(ctx_parts), "text_elements": []},
                 ],
-                "effort": "low",
+                "effort": codex_effort,
             },
             timeout=60.0,
         )

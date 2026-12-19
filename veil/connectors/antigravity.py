@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,62 @@ import httpx
 
 from ..win32.screen import ScreenShot
 from .base import SYSTEM_PROMPT, AgentTurn, ProviderStatus, build_meet_prompt, build_system_prompt, parse_agent_turn
+
+_AGY_MODELS_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
+_EFFORT_SUFFIX_RE = re.compile(r"-(?:none|low|medium|high|xhigh|max)$", flags=re.IGNORECASE)
+
+
+def list_agy_models(force_refresh: bool = False, timeout: float = 8.0) -> list[dict[str, Any]]:
+    """Query `agy models` directly so Veil never invents unsupported Antigravity model IDs."""
+    global _AGY_MODELS_CACHE
+    now = time.monotonic()
+    if not force_refresh and _AGY_MODELS_CACHE[1] and (now - _AGY_MODELS_CACHE[0]) < 60.0:
+        return list(_AGY_MODELS_CACHE[1])
+
+    cli = find_agy_cli()
+    if not cli:
+        return []
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [cli, "models"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=flags,
+        )
+        raw = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    except Exception:
+        return list(_AGY_MODELS_CACHE[1])
+
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or "\t" not in s:
+            continue
+        model_id, label = s.split("\t", 1)
+        model_id = model_id.strip()
+        label = label.strip()
+        if not model_id or model_id in seen or "fetching" in model_id.lower():
+            continue
+        seen.add(model_id)
+        has_baked_effort = bool(_EFFORT_SUFFIX_RE.search(model_id))
+        found.append(
+            {
+                "provider": "antigravity",
+                "model": model_id,
+                "title": label or model_id,
+                "sub": "agy CLI (effort built into model)" if has_baked_effort else "agy CLI",
+                "available": True,
+                "supports_effort": not has_baked_effort,
+            }
+        )
+    if found:
+        _AGY_MODELS_CACHE = (now, found)
+    return found
 
 
 def find_antigravity_app() -> str | None:
@@ -67,6 +124,7 @@ class AntigravityConnector:
         low_token: bool = True,
         permission_mode: str = "auto",
         agent_name: str = "Veil",
+        effort: str = "medium",
     ) -> None:
         self.mode = mode  # auto | agy_cli | sdk | conversation_service
         self.model = model
@@ -74,6 +132,7 @@ class AntigravityConnector:
         self.low_token = low_token
         self.permission_mode = permission_mode
         self.agent_name = agent_name
+        self.effort = (effort or "medium").lower().strip()
         self._http: httpx.Client | None = None
 
     def _client(self) -> httpx.Client:
@@ -259,16 +318,45 @@ class AntigravityConnector:
             except OSError:
                 tmp_img = None
         args = [cli, "-p", full_prompt, "--disable-slash-commands", "--output-format", "text"]
-        if self.low_token:
-            args.extend(["--effort", "low"])
+        model_arg = (self.model or "").strip()
+        # Validate against live `agy models` so legacy aliases ("flash"/"pro") never crash agy CLI.
+        if model_arg:
+            discovered = list_agy_models(force_refresh=False)
+            if discovered and all(m["model"] != model_arg for m in discovered):
+                # Prefer matching family + requested effort if present
+                want_low = model_arg.lower()
+                eff_low = (self.effort or "medium").lower().replace("extra_high", "xhigh")
+                matched = next(
+                    (
+                        m["model"]
+                        for m in discovered
+                        if want_low in m["model"].lower() and m["model"].lower().endswith(f"-{eff_low}")
+                    ),
+                    None,
+                ) or next(
+                    (m["model"] for m in discovered if want_low in m["model"].lower()),
+                    None,
+                )
+                model_arg = matched or ""
+
+        if model_arg:
+            args.extend(["--model", model_arg])
+            # CRITICAL: agy rejects --effort when the chosen model ID already encodes effort (e.g. -high/-medium/-low/-xhigh).
+            if not _EFFORT_SUFFIX_RE.search(model_arg):
+                effort_map = {"low": "low", "medium": "medium", "high": "high", "extra_high": "xhigh", "xhigh": "xhigh"}
+                cli_effort = effort_map.get(self.effort, "low" if self.low_token else "medium")
+                args.extend(["--effort", cli_effort])
+        else:
+            effort_map = {"low": "low", "medium": "medium", "high": "high", "extra_high": "xhigh", "xhigh": "xhigh"}
+            cli_effort = effort_map.get(self.effort, "low" if self.low_token else "medium")
+            args.extend(["--effort", cli_effort])
+
         if self.permission_mode == "turbo":
             args.append("--dangerously-skip-permissions")
         elif self.permission_mode == "request_review":
             args.extend(["--mode", "plan"])
         else:
             args.extend(["--mode", "auto"])
-        if self.model:
-            args.extend(["--model", self.model])
         try:
             proc = subprocess.run(
                 args,

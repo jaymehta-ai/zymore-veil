@@ -21,6 +21,7 @@ class OpenAICompatConnector:
         ollama_url: str = "http://127.0.0.1:11434",
         low_token: bool = True,
         agent_name: str = "Veil",
+        effort: str = "medium",
     ) -> None:
         self.id = provider
         self.api_key = api_key
@@ -28,6 +29,7 @@ class OpenAICompatConnector:
         self.ollama_url = ollama_url.rstrip("/")
         self.low_token = low_token
         self.agent_name = agent_name
+        self.effort = (effort or "medium").lower().strip()
         self._http: httpx.Client | None = None
 
     def _client(self, timeout: float = 45.0) -> httpx.Client:
@@ -162,6 +164,10 @@ class OpenAICompatConnector:
         model = self.model or "gemini-2.5-flash"
         user_text = self._build_user_text(prompt, controls_text, history)
         sys_prompt = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
+        budget_map = {"low": 0, "medium": 1024, "high": 4096, "extra_high": 8192, "xhigh": 8192}
+        gen_cfg: dict[str, Any] = {"responseMimeType": "application/json"}
+        if "2.5" in model:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": budget_map.get(self.effort, 1024)}
         payload = {
             "system_instruction": {"parts": [{"text": sys_prompt}]},
             "contents": [
@@ -173,7 +179,7 @@ class OpenAICompatConnector:
                     ],
                 }
             ],
-            "generationConfig": {"responseMimeType": "application/json"},
+            "generationConfig": gen_cfg,
         }
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         resp = self._client(45.0).post(url, headers={"x-goog-api-key": self.api_key}, json=payload)

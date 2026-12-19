@@ -280,6 +280,21 @@ def test_workspace_plugins_browser_toggle_and_continuous_chat_dictation(tmp_path
         assert veil_app.config.provider == "gemini"
         assert veil_app.config.model == "gemini-2.5-pro"
 
+        veil_app._on_workspace_effort_changed("extra_high")
+        assert veil_app.config.thinking_effort == "extra_high"
+
+        assert veil_app.config.agent_mode is False
+        veil_app._on_workspace_agent_mode_toggled()
+        assert veil_app.config.agent_mode is True
+
+        # Dictation auto-submits immediately when Agent Mode is ON
+        ran_cmds: list[str] = []
+        monkeypatch.setattr(veil_app, "_run_text_command", lambda txt: ran_cmds.append(txt))
+        from veil.connectors.router import ExecutionResult
+
+        veil_app._on_task_finished(ExecutionResult(reply="open Notion and check inbox", ui_command="chat_dictation_append"), "")
+        assert ran_cmds == ["open Notion and check inbox"]
+
         veil_app._on_workspace_permission_changed("turbo")
         assert veil_app.config.permission_mode == "turbo"
         assert veil_app.config.confirm_risky_actions is False

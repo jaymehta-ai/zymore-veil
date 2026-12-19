@@ -244,8 +244,8 @@ def match_local_command(
     m_open = re.fullmatch(r"(?:open|launch|start|go to)\s+(.+)", raw, flags=re.IGNORECASE)
     if m_open:
         target = m_open.group(1).strip().rstrip(".!?")
-        if re.match(r"^(?:the|a|an)\s+", target, flags=re.IGNORECASE):
-            target = re.sub(r"^(?:the|a|an)\s+", "", target, flags=re.IGNORECASE).strip()
+        target = re.sub(r"^(?:the|a|an|my|our|this|that)\s+", "", target, flags=re.IGNORECASE).strip()
+        target = re.sub(r"\s+(?:app|application|program|software|window)$", "", target, flags=re.IGNORECASE).strip()
         if not re.search(r"\b(and|then|for)\b", target, flags=re.IGNORECASE):
             web_url = resolve_web_url(target)
             if web_url is not None:
