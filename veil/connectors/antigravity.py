@@ -99,7 +99,10 @@ def find_agy_cli() -> str | None:
 
 
 def has_antigravity_sdk() -> bool:
-    return importlib.util.find_spec("google.antigravity") is not None
+    try:
+        return importlib.util.find_spec("google.antigravity") is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
 
 
 def has_conversation_service() -> tuple[str, str] | None:

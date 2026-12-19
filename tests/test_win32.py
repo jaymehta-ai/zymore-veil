@@ -159,3 +159,17 @@ def test_no_window_kwargs_suppresses_console_flashes():
         assert kw["creationflags"] == subprocess.CREATE_NO_WINDOW
         assert kw["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW
         assert kw["startupinfo"].wShowWindow == 0
+
+
+def test_installed_apps_dictionary_detects_real_windows_apps():
+    from veil.win32.input import find_installed_app, list_installed_apps
+
+    apps = list_installed_apps()
+    assert isinstance(apps, dict)
+    assert len(apps) > 10
+    match = find_installed_app("whatsapp")
+    if match is not None:
+        label, target = match
+        assert "whatsapp" in label.lower()
+        assert target.startswith("shell:AppsFolder\\") or target.lower().endswith((".exe", ".lnk"))
+    assert find_installed_app("chrome") is not None

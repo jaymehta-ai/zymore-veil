@@ -113,9 +113,9 @@ Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 6`) via
 
 | Artifact / Check | Observed Specification |
 |---|---|
-| Automated Test Suite (`tests/`) | `50 passed in 40.60s` + `test_non_visual_chat_skips_screenshot_capture` (`1 passed in 1.34s`, `51` total passing) covering Win32 DPI/display specs, delta UIA trees, CDP fallback, connectors (`codex`, `claude_cli`, `opencode_cli`, `antigravity`), no-screenshot chat fast-path, Pin-Reference mode, Tier-1/Tier-2 escalation, macros, universal plugins, built-in browser gating, updater hydration fix, Conversation Mode 5-minute countdown/warning, continuous Chat Dictate, and UI controls |
-| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,220,962` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
-| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`162.641 sec`) into `VeilSetup-0.2.2.exe` (`1,552,128,098` bytes, SHA-256 `04542A5D8D0291FEB7BBEC91FD50F80759148A250414E861D8CEE42257E3A2BF`) with silent upgrade relaunch and bundled `LICENSE` |
+| Automated Test Suite (`tests/`) | `53 passed in 40.51s` (`python -m pytest -v`) covering Win32 DPI/display specs, live OS installed-apps dictionary, delta UIA trees, CDP fallback, connectors (`codex`, `claude_cli`, `opencode_cli`, `antigravity`), no-screenshot chat fast-path, smart app-vs-browser routing, Pin-Reference mode, Tier-1/Tier-2 escalation, macros, universal plugins, built-in browser gating, updater hydration fix, Conversation Mode 5-minute countdown/warning, continuous Chat Dictate, and UI controls |
+| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,223,596` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
+| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`176.797 sec`) into `VeilSetup-0.2.3.exe` (`1,552,131,634` bytes, SHA-256 `0739E6BCE856AB6A6E06DBAA209EE7424F022A914C51B69D25D4362EC5A5E0F5`) with silent upgrade relaunch and bundled `LICENSE` |
 
 ---
 

@@ -32,6 +32,7 @@ KNOWN_SITES: dict[str, str] = {
 }
 
 BROWSER_NAMES = ("chrome", "google chrome", "edge", "microsoft edge", "firefox", "brave", "opera")
+DESKTOP_FIRST_APPS = {"whatsapp", "spotify", "discord", "telegram", "slack", "teams"}
 
 
 @dataclass
@@ -265,11 +266,42 @@ def match_local_command(
     # Opening websites, apps, or folders (with browser context awareness!)
     m_open = re.fullmatch(r"(?:open|launch|start|go to)\s+(.+)", raw, flags=re.IGNORECASE)
     if m_open:
+        explicit_local_app = bool(
+            re.search(
+                r"\b(?:app|application|program|software)\b|\b(?:in|inside|on)\s+(?:my\s+)?(?:laptop|pc|computer|desktop|windows)\b",
+                raw,
+                flags=re.IGNORECASE,
+            )
+        )
+        in_browser = bool(last_browser) or any(b in active_window.lower() for b in BROWSER_NAMES)
         target = m_open.group(1).strip().rstrip(".!?")
         target = re.sub(r"^(?:the|a|an|my|our|this|that)\s+", "", target, flags=re.IGNORECASE).strip()
-        target = re.sub(r"\s+(?:app|application|program|software|window)$", "", target, flags=re.IGNORECASE).strip()
+        target = re.sub(
+            r"\s+(?:app|application|program|software|window)(?:\s+(?:in|inside|on)\s+(?:my\s+)?(?:laptop|pc|computer|desktop|windows))?$",
+            "",
+            target,
+            flags=re.IGNORECASE,
+        ).strip()
+        target = re.sub(
+            r"\s+(?:in|inside|on)\s+(?:my\s+)?(?:laptop|pc|computer|desktop|windows)$",
+            "",
+            target,
+            flags=re.IGNORECASE,
+        ).strip()
         if not re.search(r"\b(and|then|for)\b", target, flags=re.IGNORECASE):
             web_url = resolve_web_url(target)
+            if target.lower() in DESKTOP_FIRST_APPS:
+                if in_browser and not explicit_local_app and web_url is not None:
+                    return LocalCommandResult(
+                        handled=True,
+                        reply=f"Opening {target} in browser.",
+                        actions=[AgentAction(action="open_in_browser", target=web_url)],
+                    )
+                return LocalCommandResult(
+                    handled=True,
+                    reply=f"Opening {target}.",
+                    actions=[AgentAction(action="open", target=target)],
+                )
             if web_url is not None:
                 return LocalCommandResult(
                     handled=True,
@@ -278,7 +310,6 @@ def match_local_command(
                 )
             # If user is currently in a browser or just opened a browser, let non-desktop targets
             # resolve cleanly via AI planner (or search/navigate) rather than failing as a missing app.
-            in_browser = bool(last_browser) or any(b in active_window.lower() for b in BROWSER_NAMES)
             if low.startswith("go to ") and in_browser:
                 return LocalCommandResult(handled=False)
             return LocalCommandResult(

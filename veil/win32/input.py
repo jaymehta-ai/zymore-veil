@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -150,6 +151,7 @@ KNOWN_APPS: dict[str, str] = {
     "vs code": "code",
     "spotify": "spotify:",
     "discord": "discord:",
+    "whatsapp": "whatsapp:",
     "mail": "mailto:",
 }
 
@@ -497,6 +499,16 @@ class Win32Input:
         if key.startswith(("http://", "https://")):
             os.startfile(raw)
             return f"Opened {raw}."
+        # Try exact/fuzzy match against the live cached Windows Start Menu + Store/UWP + Registry app dictionary
+        matched_app = find_installed_app(key)
+        if matched_app is not None:
+            app_label, app_target = matched_app
+            if app_target.startswith("shell:AppsFolder\\") or app_target.lower().endswith(".lnk"):
+                os.startfile(app_target)
+                return f"Opened {app_label}."
+            if app_target.lower().endswith(".exe") and os.path.isfile(app_target):
+                subprocess.Popen([app_target], shell=False)
+                return f"Opened {app_label}."
         # Search Start Menu shortcuts for installed Windows apps
         shortcut = _find_start_menu_shortcut(key)
         if shortcut is not None:
@@ -514,6 +526,89 @@ class Win32Input:
 
 _SHORTCUT_CACHE: list[tuple[str, Path]] | None = None
 _OS_APP_INDEX: dict[str, str] | None = None
+_START_APPS_CACHE: dict[str, tuple[str, str]] | None = None
+
+
+def _get_start_apps_index(force_refresh: bool = False) -> dict[str, tuple[str, str]]:
+    """Query Windows Start Menu + Microsoft Store/UWP apps once (zero console flash) via Get-StartApps."""
+    global _START_APPS_CACHE
+    if _START_APPS_CACHE is not None and not force_refresh:
+        return _START_APPS_CACHE
+    apps: dict[str, tuple[str, str]] = {}
+    if os.name == "nt":
+        try:
+            import json
+
+            from .subprocess_util import no_window_kwargs
+
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=6.0,
+                **no_window_kwargs(),
+            )
+            raw = (proc.stdout or "").strip()
+            if raw:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    data = [data]
+                for item in data:
+                    name = str(item.get("Name") or "").strip()
+                    app_id = str(item.get("AppID") or "").strip()
+                    if name and app_id:
+                        apps.setdefault(name.lower(), (name, f"shell:AppsFolder\\{app_id}"))
+        except Exception:
+            pass
+    _START_APPS_CACHE = apps
+    return apps
+
+
+def list_installed_apps(force_refresh: bool = False) -> dict[str, str]:
+    """Return a cached dictionary mapping lowercase app name -> launch target (shell:AppsFolder, .exe, or .lnk)."""
+    global _OS_APP_INDEX, _SHORTCUT_CACHE
+    if force_refresh:
+        _OS_APP_INDEX = None
+        _SHORTCUT_CACHE = None
+    merged: dict[str, str] = {}
+    for k, (_, target) in _get_start_apps_index(force_refresh=force_refresh).items():
+        merged[k] = target
+    for k, exe in _get_os_app_index().items():
+        merged.setdefault(k, exe)
+    if _SHORTCUT_CACHE is None:
+        _find_start_menu_shortcut("")
+    for stem, lnk in (_SHORTCUT_CACHE or []):
+        merged.setdefault(stem, str(lnk))
+    return merged
+
+
+def find_installed_app(query: str, force_refresh: bool = False) -> tuple[str, str] | None:
+    """Look up an installed Windows/UWP/Registry app by name (exact first, then best partial match)."""
+    q = (query or "").strip().lower()
+    if not q:
+        return None
+    start_apps = _get_start_apps_index(force_refresh=force_refresh)
+    if q in start_apps:
+        return start_apps[q]
+    all_apps = list_installed_apps(force_refresh=False)
+    if q in all_apps:
+        return (query.strip(), all_apps[q])
+    best: tuple[int, str, str] | None = None
+    for name_low, target in all_apps.items():
+        if q in name_low:
+            score = (0 if name_low.startswith(q) else 100) + (len(name_low) - len(q))
+            if best is None or score < best[0]:
+                label = start_apps[name_low][0] if name_low in start_apps else name_low.title()
+                best = (score, label, target)
+    return (best[1], best[2]) if best else None
 
 
 def _clean_reg_exe(raw_val: str) -> str | None:

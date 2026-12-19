@@ -948,3 +948,47 @@ def test_non_visual_chat_skips_screenshot_capture():
     assert res2.reply == "Doing great!"
     assert captures == 1
     assert prov.seen_shots[1].jpeg_bytes == b"FAKEJPEG"
+
+
+def test_whatsapp_desktop_first_has_sdk_safe_and_input_re(monkeypatch):
+    import importlib.util
+
+    from veil.connectors import antigravity
+    from veil.connectors.local_commands import match_local_command
+    from veil.win32.input import Win32Input
+
+    # 1. Missing `google` parent package must return False, never crash
+    def raise_no_google(name):
+        raise ModuleNotFoundError("No module named 'google'")
+
+    monkeypatch.setattr(importlib.util, "find_spec", raise_no_google)
+    assert antigravity.has_antigravity_sdk() is False
+
+    # 2. "open whatsapp" and "open whatsapp app inside my laptop" launch desktop app first
+    r1 = match_local_command("open whatsapp")
+    assert r1.handled and r1.actions and r1.actions[0].action == "open"
+    assert r1.actions[0].target.lower() == "whatsapp"
+
+    r2 = match_local_command("open whatsapp app inside my laptop")
+    assert r2.handled and r2.actions and r2.actions[0].action == "open"
+    assert r2.actions[0].target.lower() == "whatsapp"
+
+    # Explicit browser request still opens WhatsApp Web in browser
+    r3 = match_local_command("open whatsapp in chrome")
+    assert r3.handled and r3.actions and r3.actions[0].action == "open_in_browser"
+    assert r3.actions[0].target == "https://web.whatsapp.com"
+
+    # When browser is ALREADY open/active, plain "open whatsapp" opens in browser
+    r4 = match_local_command("open whatsapp", active_window="New Tab - Google Chrome")
+    assert r4.handled and r4.actions and r4.actions[0].action == "open_in_browser"
+    assert r4.actions[0].target == "https://web.whatsapp.com"
+
+    # Explicit "app inside my laptop" ALWAYS opens native desktop app even while Chrome is active
+    r5 = match_local_command("open whatsapp app inside my laptop", active_window="New Tab - Google Chrome")
+    assert r5.handled and r5.actions and r5.actions[0].action == "open"
+    assert r5.actions[0].target.lower() == "whatsapp"
+
+    # 3. veil.win32.input imports `re` so regex stripping never raises NameError('re')
+    import veil.win32.input as win_input
+
+    assert hasattr(win_input, "re")
