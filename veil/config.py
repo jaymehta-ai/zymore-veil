@@ -61,6 +61,7 @@ class VeilConfig:
     # Vision, Screenshot Quality, Meeting audio & context
     screenshot_quality: str = "balanced"  # eco (960px/65) | balanced (1280px/80) | sharp (1600px/88)
     use_som_overlay: bool = True
+    continuous_screen_stream: bool = False  # Background 1 FPS ring buffer for instant visual context
     delta_uia_trees: bool = True  # Send changed UIA elements between consecutive steps
     listen_meeting_audio: bool = False
     allow_internal_browser: bool = False  # User toggle allowing Veil to act inside its built-in browser

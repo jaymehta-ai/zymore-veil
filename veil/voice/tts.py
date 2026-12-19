@@ -71,18 +71,36 @@ VOICE_PRESETS: dict[str, VoicePreset] = {
 
 
 def clean_speech_text(text: str) -> str:
-    """Strip markdown symbols and URLs so TTS sounds fluent and conversational."""
-    cleaned = re.sub(r"```[\s\S]*?```", " code snippet ", text)
+    """Strip markdown, URLs, file paths, slashes, and code symbols so TTS sounds fluent and natural."""
+    cleaned = text or ""
+    cleaned = re.sub(r"```[\s\S]*?```", " code snippet ", cleaned)
     cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    # Replace markdown links [Label](url) with just Label
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    # Strip URLs (http/https/www)
     cleaned = re.sub(r"https?://\S+", "", cleaned)
-    cleaned = re.sub(r"[*_#>~]", " ", cleaned)
+    cleaned = re.sub(r"\bwww\.\S+", "", cleaned)
+    # Strip Windows drive paths like C:\Users\foo\bar.exe -> bar.exe (or drop long path prefixes)
+    cleaned = re.sub(
+        r"\b[A-Za-z]:\\(?:[^\s\\/:*?\"<>|]+\\)+([^\s\\/:*?\"<>|]+)",
+        r"\1",
+        cleaned,
+    )
+    # Strip remaining backslashes, forward slashes, pipes, HTML tags, arrows, and brackets
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = cleaned.replace("->", " to ").replace("=>", " ").replace("→", " to ")
+    cleaned = re.sub(r"[/\\|{}\[\]<>^~*_#`]+", " ", cleaned)
+    # Strip bullet markers at start of lines
+    cleaned = re.sub(r"(?:^|\s)[•\-–—]+\s+", " ", cleaned)
+    # Clean repeated punctuation and collapse whitespace
+    cleaned = re.sub(r"([.!?,:;])\1+", r"\1", cleaned)
+    cleaned = re.sub(r"\s+([.!?,:;])", r"\1", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 
 
-def split_speech_clauses(text: str, min_chars: int = 26) -> list[str]:
-    """Split text into natural spoken clauses so clause 1 starts playing immediately."""
+def split_speech_clauses(text: str, min_chars: int = 18) -> list[str]:
+    """Split text into short spoken clauses so the first word starts playing with minimal latency."""
     cleaned = (text or "").strip()
     if not cleaned:
         return []
@@ -93,12 +111,18 @@ def split_speech_clauses(text: str, min_chars: int = 26) -> list[str]:
         p = part.strip()
         if not p:
             continue
+        # For the very first clause, allow breaking on a comma so audio starts almost immediately.
+        if not clauses and len(p) > 48 and ", " in p:
+            first, rest = p.split(", ", 1)
+            if len(first.strip()) >= min_chars:
+                clauses.append(first.strip())
+                p = rest.strip()
         buf = f"{buf} {p}".strip() if buf else p
         if len(buf) >= min_chars:
             clauses.append(buf)
             buf = ""
     if buf:
-        if clauses and len(buf) < 16:
+        if clauses and len(buf) < 14:
             clauses[-1] = f"{clauses[-1]} {buf}".strip()
         else:
             clauses.append(buf)
@@ -149,14 +173,14 @@ def _decode_mp3_pcm(mp3_bytes: bytes):
     return np.concatenate(pcm_parts), sample_rate
 
 
-def synthesize_soft_breath(sample_rate: int = 24000, duration_ms: int = 190, peak: float = 0.022):
+def synthesize_soft_breath(sample_rate: int = 24000, duration_ms: int = 130, peak: float = 0.020):
     """Synthesize a very soft, natural inhale breath + room pause for human-like cadence."""
     import numpy as np
 
     sr = max(8000, int(sample_rate or 24000))
     n_breath = max(128, int(sr * duration_ms / 1000.0))
-    n_pre = int(sr * 0.055)
-    n_post = int(sr * 0.075)
+    n_pre = int(sr * 0.030)
+    n_post = int(sr * 0.040)
     rng = np.random.default_rng()
     raw = rng.normal(0.0, 1.0, size=n_breath).astype(np.float32)
     # 2-pass smoothing approximates soft vocal-tract filtered air without harsh white hiss.
@@ -315,7 +339,7 @@ class TextToSpeech:
             stream = sd.get_stream()
             if stream is None or not stream.active:
                 break
-            sd.sleep(25)
+            sd.sleep(10)
         if self._is_stale(seq):
             sd.stop()
 
@@ -514,7 +538,10 @@ class TextToSpeech:
                         pcm, sr = _decode_mp3_pcm(mp3_bytes)
                         if pcm is not None and len(pcm) > 0:
                             if idx > 0 and self.natural_breathing:
-                                self._play_pcm(synthesize_soft_breath(sr), sr, seq)
+                                import numpy as np
+
+                                breath = synthesize_soft_breath(sr)
+                                pcm = np.concatenate([breath, pcm])
                             self._play_pcm(pcm, sr, seq)
                             played_memory = True
                     except Exception:

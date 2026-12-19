@@ -222,6 +222,7 @@ class SettingsDialog(QWidget):
         sq = str(d.get("screenshot_quality") or "balanced").lower()
         self._config.screenshot_quality = sq if sq in {"eco", "balanced", "sharp"} else "balanced"
         self._config.use_som_overlay = bool(d.get("use_som_overlay", True))
+        self._config.continuous_screen_stream = bool(d.get("continuous_screen_stream", False))
         self._config.stt_engine = str(d.get("stt_engine") or "faster-whisper")
         self._config.whisper_model = str(d.get("whisper_model") or "base")
         self._config.whisper_device = str(d.get("whisper_device") or "auto")

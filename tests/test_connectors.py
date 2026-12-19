@@ -992,3 +992,64 @@ def test_whatsapp_desktop_first_has_sdk_safe_and_input_re(monkeypatch):
     import veil.win32.input as win_input
 
     assert hasattr(win_input, "re")
+
+
+def test_multistep_workflow_prevents_premature_done():
+    from veil.connectors.base import AgentAction, AgentTurn
+    from veil.win32.screen import ScreenShot
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Instagram"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Instagram"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Instagram", []
+
+    class StubScreen:
+        def capture(self, **kwargs):
+            return ScreenShot(1920, 1080, 0, 0, b"", b"FAKEJPEG", image_width=1280, image_height=720)
+
+    seen_ctx: list[str] = []
+
+    class LazyThenCompleteProvider:
+        id = "lazy_cli"
+        name = "Lazy CLI"
+        calls = 0
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history):
+            self.calls += 1
+            seen_ctx.append(controls_text)
+            if self.calls == 1:
+                # Prematurely says done=True after just opening Instagram!
+                return AgentTurn(
+                    reply="Opened Instagram and sent message.",
+                    actions=[AgentAction(action="open", target="instagram")],
+                    done=True,
+                )
+            return AgentTurn(
+                reply="Opened inbox, found Yash, and sent the message.",
+                actions=[AgentAction(action="type", text="hi how are you")],
+                done=True,
+            )
+
+    router = AgentRouter(VeilConfig(), uia=StubUIA(), screen=StubScreen())
+    router._execute_action = lambda act, **kw: "ok"
+    prov = LazyThenCompleteProvider()
+    router._candidate_providers = lambda: [prov]
+
+    res = router.run_command(
+        "open instagram in insta open my inbox search for yash and send him a message hi how are you"
+    )
+    assert prov.calls == 2
+    assert "ACTIVE MULTI-STEP GOAL" in seen_ctx[0]
+    assert "does NOT complete the full multi-step goal" in seen_ctx[1]
+    assert "yash" in res.reply.lower() or "sent" in res.reply.lower()

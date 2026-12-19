@@ -54,14 +54,11 @@ def build_whisper_prompt(
     custom_vocabulary: str = "",
     active_window: str = "",
 ) -> str:
-    who = (agent_name or "").strip() or "Veil"
-    parts = [
-        f"{who} Windows voice assistant. Open Chrome, YouTube, Gmail, GitHub, VS Code, Terminal, "
-        f"Notepad, Explorer, scroll down, click, show numbers, stealth mode, meeting audio. Hey {who}."
-    ]
+    # Keep prompt concise so Whisper doesn't hallucinate unused app names on short/quiet audio.
     vocab = ", ".join(t.strip() for t in (custom_vocabulary or "").split(",") if t.strip())
-    if vocab:
-        parts.append(f"Vocabulary: {vocab}.")
+    if not vocab:
+        return ""
+    parts = [f"Commands for {agent_name or 'Veil'}: {vocab}."]
     if active_window:
         parts.append(f"Window: {active_window[:48]}.")
     return " ".join(parts)
@@ -231,7 +228,7 @@ class SpeechToText:
             if initial_prompt is not None
             else build_whisper_prompt(self.agent_name, self.custom_vocabulary, self.active_window)
         )
-        return self._transcribe_array(audio_np, language, initial_prompt=prompt)
+        return self._transcribe_array(audio_np, language, initial_prompt=prompt, final=urgent)
 
     def transcribe(
         self,
@@ -266,14 +263,21 @@ class SpeechToText:
         audio_np: np.ndarray,
         language: str | None = None,
         initial_prompt: str | None = None,
+        final: bool = True,
     ) -> str:
         if audio_np.size == 0:
             return ""
 
         model = self._get_whisper_model()
+        # Default to English for speed & accuracy (skips slow per-clip language auto-detect).
+        resolved_lang = None if language == "auto" else (language or "en")
+        use_beam = 3 if (final and self._loaded_device == "cuda") else 1
         kwargs: dict[str, Any] = {
-            "language": language or None,
-            "beam_size": 1,
+            "language": resolved_lang,
+            "beam_size": use_beam,
+            "temperature": 0.0,
+            "no_speech_threshold": 0.6,
+            "log_prob_threshold": -1.0,
             "vad_filter": False,
             "condition_on_previous_text": False,
             "without_timestamps": True,

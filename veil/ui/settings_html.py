@@ -372,6 +372,13 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
           </div>
           <label class="switch"><input id="use_som_overlay" type="checkbox" /><span class="slider"></span></label>
         </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Continuous screen stream (live 1 FPS)</div>
+            <div class="row-sub">Keep a rolling live frame buffer ready during visual &amp; multi-step tasks</div>
+          </div>
+          <label class="switch"><input id="continuous_screen_stream" type="checkbox" /><span class="slider"></span></label>
+        </div>
       </div>
     </div>
 
@@ -617,7 +624,7 @@ function hydrate(payload) {
     const ct = document.getElementById("conversation_timeout_sec");
     if (ct) ct.value = String(c.conversation_timeout_sec);
   }
-  for (const id of ["wake_word_enabled","conversation_mode","low_token_mode","use_som_overlay","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["wake_word_enabled","conversation_mode","low_token_mode","use_som_overlay","continuous_screen_stream","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -674,7 +681,7 @@ function collect() {
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 900);
   data.conversation_timeout_sec = Number(document.getElementById("conversation_timeout_sec").value || 300);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["wake_word_enabled","conversation_mode","low_token_mode","use_som_overlay","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["wake_word_enabled","conversation_mode","low_token_mode","use_som_overlay","continuous_screen_stream","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     data[id] = document.getElementById(id).checked;
   }
   return data;

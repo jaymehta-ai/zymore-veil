@@ -218,7 +218,7 @@ class AntigravityConnector:
     ) -> AgentTurn:
         backend = self._choose_backend()
         sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
-        hist_slice = history[-6:] if self.low_token else history[-20:]
+        hist_slice = history[-12:] if self.low_token else history[-24:]
         hist_text = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
         screen_line = (
             f"Screen: {screenshot.width}x{screenshot.height}\n"

@@ -41,9 +41,21 @@ _AUTO_REF_RE = re.compile(
 _ACTION_VERB_RE = re.compile(
     r"\b(?:open|launch|start|close|search|find|click|tap|double[\s-]click|right[\s-]click|"
     r"type|write|press|hit|scroll|go\s+to|navigate|play|pause|switch|minimize|maximize|"
-    r"select|copy|paste|download|move)\b",
+    r"select|copy|paste|download|move|send|message|reply|dm)\b",
     flags=re.IGNORECASE,
 )
+_MULTI_STEP_SPLIT_RE = re.compile(
+    r"\b(?:and\s+then|then|after\s+that|and\s+(?:open|search|find|click|type|write|send|message|go|navigate|play|scroll|press)|in\s+[a-z]+\s+open)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_multi_step_task(text: str) -> bool:
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    verbs = _ACTION_VERB_RE.findall(clean)
+    return len(verbs) >= 2 or bool(_MULTI_STEP_SPLIT_RE.search(clean))
 _QUESTION_PREFIX_RE = re.compile(
     r"^(?:what|who|why|how|when|where|explain|summarize|describe|tell\s+me|is\s+there|are\s+there)\b",
     flags=re.IGNORECASE,
@@ -465,6 +477,22 @@ class AgentRouter:
             if hasattr(self.config, "screenshot_profile")
             else (1280, 78)
         )
+        stream_on = bool(getattr(self.config, "continuous_screen_stream", False))
+        buf = getattr(self, "_frame_stream", None)
+        if stream_on:
+            from ..win32.screen import FrameStreamBuffer
+
+            if buf is None:
+                buf = FrameStreamBuffer(self.screen, fps=1.0, max_frames=4)
+                self._frame_stream = buf
+            buf.configure(monitor_index=mon_idx, max_dim=max_edge, jpeg_quality=jpeg_q)
+            if not buf.running:
+                buf.start()
+            cached = buf.latest(max_age_sec=1.5)
+            if cached is not None:
+                return cached
+        elif buf is not None and buf.running:
+            buf.stop()
         try:
             return self.screen.capture(monitor_index=mon_idx, max_edge=max_edge, jpeg_quality=jpeg_q)
         except TypeError:
@@ -1032,6 +1060,8 @@ class AgentRouter:
         max_ctrl = 25 if self.config.low_token_mode else 45
         if getattr(self.config, "agent_mode", False) or self.pin_ref_mode:
             steps = max(25, int(self.config.max_agent_steps))
+        elif _is_multi_step_task(cmd_text):
+            steps = max(12, int(self.config.max_agent_steps))
         else:
             steps = (
                 min(6, int(self.config.max_agent_steps))
@@ -1080,6 +1110,8 @@ class AgentRouter:
         pending_zoom_shot: ScreenShot | None = None
         step_feedback: str = ""
         needs_action = _looks_like_action_request(cmd_text)
+        multi_step = _is_multi_step_task(cmd_text)
+        multi_step_retries = 0
         empty_action_retries = 0
         prev_uia_win = ""
         prev_uia_ctrls: list[UIAControl] | None = None
@@ -1166,6 +1198,15 @@ class AgentRouter:
             if step_feedback:
                 ctx = f"SELF-VERIFICATION: {step_feedback}\n\n{ctx}"
                 step_feedback = ""
+            if multi_step:
+                done_txt = ", ".join(executed_labels[-8:]) if executed_labels else "none yet"
+                ctx = (
+                    f"[ACTIVE MULTI-STEP GOAL — DO NOT STOP EARLY]\n"
+                    f"Full user request: {cmd_text}\n"
+                    f"Actions executed so far ({len(executed_labels)}): {done_txt}\n"
+                    f"Complete EVERY remaining step (navigate, search, type, send) before returning done=true. "
+                    f"NEVER say a message was sent or task finished if you only opened the app.\n\n{ctx}"
+                )
 
             if isinstance(provider, CodexConnector):
                 codex_did_act = False
@@ -1307,6 +1348,28 @@ class AgentRouter:
             if step_errors:
                 step_feedback = "; ".join(step_errors) + " (try click(x,y) or shortcut fallback)"
                 self._emit_step(task_id, task_title, "running", step_idx + 1, steps, f"Retrying after: {step_errors[0]}", task_started)
+                continue
+
+            # Guard against premature done=True on compound 3+ step workflows (e.g. "open X, go to inbox, search Y, send hi")
+            only_opened = bool(executed_labels) and all(
+                lbl.startswith(("open(", "open_in_browser(", "new_tab(")) for lbl in executed_labels
+            )
+            if (
+                multi_step
+                and len(_ACTION_VERB_RE.findall(cmd_text)) >= 3
+                and only_opened
+                and turn.done
+                and multi_step_retries < 2
+                and step_idx + 1 < steps
+            ):
+                multi_step_retries += 1
+                step_feedback = (
+                    f"You returned done=true after only {executed_labels or ['no actions']}, "
+                    f"which does NOT complete the full multi-step goal: '{cmd_text}'. "
+                    f"Inspect this fresh screenshot and execute the NEXT step now."
+                )
+                self._emit_step(task_id, task_title, "running", step_idx + 1, steps, "Continuing multi-step task…", task_started)
+                time.sleep(0.35)
                 continue
 
             if (turn.done and pending_zoom_shot is None) or (not turn.actions and pending_zoom_shot is None):

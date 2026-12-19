@@ -179,3 +179,36 @@ def test_tts_natural_breathing_waveform():
     assert breath.dtype == np.float32
     assert len(breath) > 5000
     assert 0.0 < float(np.max(np.abs(breath))) <= 0.025
+
+
+def test_tts_strips_slashes_paths_and_stt_defaults_english():
+    from veil.voice.stt import SpeechToText
+
+    raw = r"Opened C:\Users\mjay8\Downloads\report.pdf -> ready | {ok: true} / check www.example.com"
+    cleaned = clean_speech_text(raw)
+    assert "\\" not in cleaned
+    assert "/" not in cleaned
+    assert "|" not in cleaned
+    assert "{" not in cleaned and "}" not in cleaned
+    assert "->" not in cleaned
+    assert "www.example.com" not in cleaned
+    assert "report.pdf" in cleaned
+
+    seen_kwargs: list[dict] = []
+
+    class FakeModel:
+        def transcribe(self, audio_np, **kwargs):
+            seen_kwargs.append(kwargs)
+            return [], None
+
+    stt = SpeechToText(engine="faster-whisper", model_size="base")
+    stt._model = FakeModel()
+    stt._loaded_device = "cuda"
+
+    audio = np.zeros(16000, dtype=np.float32)
+    stt._transcribe_array(audio, final=True)
+    stt._transcribe_array(audio, final=False)
+    assert seen_kwargs[0]["language"] == "en"
+    assert seen_kwargs[0]["beam_size"] == 3
+    assert seen_kwargs[0]["temperature"] == 0.0
+    assert seen_kwargs[1]["beam_size"] == 1

@@ -113,9 +113,9 @@ Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 6`) via
 
 | Artifact / Check | Observed Specification |
 |---|---|
-| Automated Test Suite (`tests/`) | `53 passed in 40.51s` (`python -m pytest -v`) covering Win32 DPI/display specs, live OS installed-apps dictionary, delta UIA trees, CDP fallback, connectors (`codex`, `claude_cli`, `opencode_cli`, `antigravity`), no-screenshot chat fast-path, smart app-vs-browser routing, Pin-Reference mode, Tier-1/Tier-2 escalation, macros, universal plugins, built-in browser gating, updater hydration fix, Conversation Mode 5-minute countdown/warning, continuous Chat Dictate, and UI controls |
-| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,223,596` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
-| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`176.797 sec`) into `VeilSetup-0.2.3.exe` (`1,552,131,634` bytes, SHA-256 `0739E6BCE856AB6A6E06DBAA209EE7424F022A914C51B69D25D4362EC5A5E0F5`) with silent upgrade relaunch and bundled `LICENSE` |
+| Automated Test Suite (`tests/`) | `56 passed in 40.51s` (`python -m pytest -v`) covering Win32 DPI/display specs, live OS app dictionary, smart app-vs-browser routing, delta UIA trees, CDP fallback, connectors (`codex`, `claude_cli`, `opencode_cli`, `antigravity`), no-screenshot chat fast-path, multi-step goal guard, TTS slash/path stripping, English-default two-pass STT, patch updater gate, and UI controls |
+| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,230,749` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
+| Standalone Installer & Patch (`installer/veil.iss`) | Compiled via Inno Setup (`396.062 sec`) into `VeilSetup-0.2.4.exe` (`1,552,132,470` bytes, SHA-256 `B11C9F400CDEAB3EB35E35C110A8B13542A520EB3A9A66CB2F437020F609BBF3`) plus lightweight app-only `VeilPatch-0.2.4.zip` (`14,241,971` bytes, SHA-256 `5FE31A0A6CFB8A3024231A77C16387C5A20116632D668744E5227EBCA5396209`) |
 
 ---
 

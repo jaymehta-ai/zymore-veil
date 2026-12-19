@@ -15,6 +15,30 @@ Write-Host "[2/3] Bundling standalone Veil.exe with CUDA 12 & WebEngine..."
 # Also copy veil.ico into dist\Veil for Start Menu icon reference
 Copy-Item (Join-Path $Root "veil\assets\veil.ico") (Join-Path $Root "dist\Veil\veil.ico") -Force
 
+$InstallerDir = Join-Path $Root "dist\installer"
+New-Item -ItemType Directory -Force -Path $InstallerDir | Out-Null
+
+# [2.5/3] Package lightweight app-only patch zip (~15 MB) for delta updates
+$AppVersion = (& $Py -c "import veil; print(veil.__version__)").Trim()
+$PatchStage = Join-Path $env:TEMP "veil-patch-stage"
+if (Test-Path $PatchStage) { Remove-Item $PatchStage -Recurse -Force }
+New-Item -ItemType Directory -Force -Path (Join-Path $PatchStage "_internal") | Out-Null
+Copy-Item (Join-Path $Root "dist\Veil\Veil.exe") (Join-Path $PatchStage "Veil.exe") -Force
+Copy-Item (Join-Path $Root "dist\Veil\veil.ico") (Join-Path $PatchStage "veil.ico") -Force
+$InternalVeil = Join-Path $Root "dist\Veil\_internal\veil"
+if (Test-Path $InternalVeil) {
+    Copy-Item $InternalVeil (Join-Path $PatchStage "_internal\veil") -Recurse -Force
+}
+foreach ($md in @("AGENT.md", "MEET_AGENT.md", "PIN_REF_AGENT.md", "LICENSE")) {
+    $srcMd = Join-Path $Root "dist\Veil\_internal\$md"
+    if (Test-Path $srcMd) { Copy-Item $srcMd (Join-Path $PatchStage "_internal\$md") -Force }
+}
+$PatchZip = Join-Path $InstallerDir "VeilPatch-$AppVersion.zip"
+if (Test-Path $PatchZip) { Remove-Item $PatchZip -Force }
+Compress-Archive -Path (Join-Path $PatchStage "*") -DestinationPath $PatchZip -CompressionLevel Optimal
+Remove-Item $PatchStage -Recurse -Force
+Write-Host "[2.5/3] Created lightweight app patch: $PatchZip"
+
 $IsccCandidates = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
@@ -33,8 +57,6 @@ New-Item -ItemType Directory -Force -Path $StageOut | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC.exe failed with exit code $LASTEXITCODE."
 }
-$InstallerDir = Join-Path $Root "dist\installer"
-New-Item -ItemType Directory -Force -Path $InstallerDir | Out-Null
 Move-Item (Join-Path $StageOut "VeilSetup-*.exe") $InstallerDir -Force
 
 Write-Host "Build complete! Outputs in $Root\dist\"

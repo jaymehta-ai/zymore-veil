@@ -22,9 +22,12 @@ from ..plugins import PluginStore
 from ..resources import find_brand_icon
 from ..updater import (
     DEFAULT_UPDATE_MANIFEST_URL,
+    can_use_patch,
     check_for_update,
     download_installer,
+    download_patch,
     launch_installer_detached,
+    launch_patch_updater_detached,
 )
 from ..voice.audio import LoopbackRecorder, MicRecorder
 from ..voice.stt import SpeechToText, StreamingDictationStabilizer, cleanup_dictation
@@ -1171,6 +1174,13 @@ class VeilApplication:
 
         def _dl() -> None:
             try:
+                if can_use_patch(info):
+                    try:
+                        path = download_patch(info, progress_cb=_on_progress)
+                        self._safe_emit(self.bridge.update_downloaded, path, "")
+                        return
+                    except Exception:
+                        pass
                 path = download_installer(info, progress_cb=_on_progress)
                 self._safe_emit(self.bridge.update_downloaded, path, "")
             except Exception as exc:
@@ -1189,8 +1199,12 @@ class VeilApplication:
                 pct=None,
             )
             return
-        self.settings_win.set_update_status("Launching installer and restarting Veil…", False, pct=100)
-        launch_installer_detached(path, silent=True)
+        if str(path).lower().endswith(".zip"):
+            self.settings_win.set_update_status("Applying lightweight app patch and restarting Veil…", False, pct=100)
+            launch_patch_updater_detached(path)
+        else:
+            self.settings_win.set_update_status("Launching installer and restarting Veil…", False, pct=100)
+            launch_installer_detached(path, silent=True)
         self.quit_completely()
 
     def quit_completely(self) -> None:

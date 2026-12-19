@@ -255,3 +255,78 @@ class ScreenCapture:
             dpi_scale_pct=get_monitor_dpi_scale(left, top, orig_w, orig_h),
             _pil_image=send_img,
         )
+
+
+class FrameStreamBuffer:
+    """Optional background ring buffer capturing ~1 FPS so visual turns get an instant fresh frame."""
+
+    def __init__(
+        self,
+        capturer: ScreenCapture | None = None,
+        fps: float = 1.0,
+        max_frames: int = 4,
+    ) -> None:
+        import collections
+        import threading
+        import time
+
+        self._capturer = capturer or ScreenCapture()
+        self._interval = 1.0 / max(0.2, min(4.0, float(fps)))
+        self._buf: collections.deque[tuple[float, ScreenShot]] = collections.deque(maxlen=max(1, max_frames))
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._monitor_index = 1
+        self._max_dim = 1280
+        self._jpeg_quality = 72
+        self._time = time
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def configure(self, monitor_index: int = 1, max_dim: int = 1280, jpeg_quality: int = 72) -> None:
+        self._monitor_index = max(1, int(monitor_index or 1))
+        self._max_dim = max(640, int(max_dim or 1280))
+        self._jpeg_quality = max(45, min(95, int(jpeg_quality or 72)))
+
+    def start(self) -> None:
+        import threading
+
+        if self.running:
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="VeilFrameStream", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
+    def latest(self, max_age_sec: float = 1.5) -> ScreenShot | None:
+        with self._lock:
+            if not self._buf:
+                return None
+            ts, shot = self._buf[-1]
+        if (self._time.monotonic() - ts) <= max_age_sec:
+            return shot
+        return None
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            started = self._time.monotonic()
+            try:
+                shot = self._capturer.capture(
+                    max_dim=self._max_dim,
+                    jpeg_quality=self._jpeg_quality,
+                    monitor_index=self._monitor_index,
+                )
+                with self._lock:
+                    self._buf.append((self._time.monotonic(), shot))
+            except Exception:
+                pass
+            elapsed = self._time.monotonic() - started
+            wait_s = max(0.05, self._interval - elapsed)
+            self._stop.wait(wait_s)

@@ -108,3 +108,37 @@ def test_streamed_update_download_progress_and_detached_launch(tmp_path, monkeyp
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_patch_update_detection_and_runtime_gate():
+    from veil.updater import RUNTIME_VERSION, can_use_patch
+
+    gh = parse_update_payload(
+        {
+            "tag_name": "v0.2.5",
+            "assets": [
+                {"name": "VeilSetup-0.2.5.exe", "browser_download_url": "https://example.com/VeilSetup-0.2.5.exe"},
+                {"name": "VeilPatch-0.2.5.zip", "browser_download_url": "https://example.com/VeilPatch-0.2.5.zip"},
+            ],
+        },
+        current_version="0.2.4",
+    )
+    assert gh is not None
+    assert gh.patch_url.endswith("VeilPatch-0.2.5.zip")
+    assert can_use_patch(gh, is_frozen=True) is True
+    assert can_use_patch(gh, is_frozen=False) is False
+
+    mismatch = UpdateInfo(
+        version="0.3.0",
+        download_url="https://example.com/VeilSetup-0.3.0.exe",
+        patch_url="https://example.com/VeilPatch-0.3.0.zip",
+        runtime_version="cuda13-different",
+    )
+    assert can_use_patch(mismatch, is_frozen=True) is False
+    match = UpdateInfo(
+        version="0.2.5",
+        download_url="https://example.com/VeilSetup-0.2.5.exe",
+        patch_url="https://example.com/VeilPatch-0.2.5.zip",
+        runtime_version=RUNTIME_VERSION,
+    )
+    assert can_use_patch(match, is_frozen=True) is True
