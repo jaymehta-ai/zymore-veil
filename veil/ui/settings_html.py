@@ -311,8 +311,10 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div class="row-label">Provider</div>
           <select id="provider">
-            <option value="auto">Auto (Codex → Antigravity → API → Ollama)</option>
+            <option value="auto">Auto (Codex → Claude → OpenCode → Antigravity → API → Ollama)</option>
             <option value="codex">ChatGPT (Codex CLI)</option>
+            <option value="claude_cli">Claude CLI</option>
+            <option value="opencode_cli">OpenCode CLI</option>
             <option value="antigravity">Google Antigravity</option>
             <option value="gemini">Google Gemini API</option>
             <option value="openai">OpenAI API</option>
@@ -553,7 +555,7 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div>
             <div class="row-label">Auto-check for updates on launch</div>
-            <div class="row-sub" id="updateStatusLine">Current version v0.2.0</div>
+            <div class="row-sub" id="updateStatusLine">Checking version…</div>
             <div id="updateProgressWrap" style="display:none; margin-top:6px; width:260px; height:6px; border-radius:999px; background:rgba(255,255,255,0.1); overflow:hidden;">
               <div id="updateProgressBar" style="width:0%; height:100%; background:linear-gradient(90deg,#38BDF8,#818CF8); transition:width 140ms linear;"></div>
             </div>

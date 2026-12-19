@@ -103,6 +103,28 @@ def match_local_command(
         return LocalCommandResult(handled=True, reply="Started a new task session. Memory cleared.", ui_command="new_task")
     if low in {"show numbers", "number controls", "numbers"}:
         return LocalCommandResult(handled=True, reply="Numbered controls shown.", ui_command="show_numbers")
+    if low in {
+        "pin reference",
+        "pin this reference",
+        "take reference",
+        "take a reference",
+        "save reference",
+        "save this reference",
+        "save this as a reference",
+        "take reference screenshot",
+        "take this reference screenshot",
+        "take a screenshot of this",
+        "take screenshot of this",
+        "look at this and take this as a reference",
+        "take this as a reference",
+        "reference mode on",
+        "enable reference mode",
+        "capture reference",
+        "add reference",
+    }:
+        return LocalCommandResult(handled=True, reply="Reference Mode ON — pinned screenshot.", ui_command="pin_reference")
+    if low in {"clear references", "clear reference", "forget references", "remove references", "reference mode off", "disable reference mode"}:
+        return LocalCommandResult(handled=True, reply="Cleared pinned references.", ui_command="clear_references")
     if low in {"settings", "open settings"}:
         return LocalCommandResult(handled=True, reply="Opening settings.", ui_command="settings")
     if low in {

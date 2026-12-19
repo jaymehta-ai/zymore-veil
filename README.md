@@ -2,11 +2,11 @@
 
 **Veil** is an open-source, Windows-native, meeting-stealth voice and vision desktop AI agent built from scratch in Python 3.12 + PySide6 + Win32.
 
-- **Direct Windows Installer (`v0.2.1`):** [Download `VeilSetup-0.2.1.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.1/VeilSetup-0.2.1.exe)
+- **Direct Windows Installer (`v0.2.2`):** [Download `VeilSetup-0.2.2.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.2/VeilSetup-0.2.2.exe)
 - **Technical Specification:** Read [`SPEC.md`](SPEC.md) for the full architecture, subsystems, configuration schema, and verification summary.
 
 ## Key Features
-- **Antigravity-Style Veil Workspace (`v0.2.1`):** Full workspace shell with minimize/maximize/resize controls, inline Model Switcher popover & Safety Mode picker right in the composer, Running/Idle threads with collapsible step progress, Automations (Macros), Full-Page Plugins Hub (`Marketplace` + `Installed`), persistent Chat Dictation, and docked stealth Veil Browser (`Veil Control` toggle).
+- **Smart No-Screenshot Filter & OpenCode CLI (`v0.2.2`):** Skips screen capture, UIA walking, and temp JPEG uploads for casual chat and non-visual questions (huge speedup for CLI backends like Antigravity), adds **OpenCode CLI (`opencode`)** with live `opencode models` discovery, **Claude CLI**, **Agent Mode** auto-run, **Pin-Reference Mode** (`PIN_REF_AGENT.md`), console-flash suppression (`no_window_kwargs`), expressive neural breathing TTS, minimal single-row pill icons, and fixes the Settings auto-update hydration race condition.
 - **Zero-Hallucination Grounding & CDP (`v0.2.1`):** Exact physical Display Spec + DPI scale injection on every vision turn, Delta-Encoded UIA trees, optional Chrome/Edge CDP DOM fast-path (`:9222`), 3-tier latency routing (`Tier 0 / Tier 1 / Tier 2`), and physical mouse / double-`Esc` kill switch.
 - **Universal CLI Plugins (`v0.2.0`):** Create prompt skills or executable `/plugin` CLI tools in the Workspace **Plugins** tab that work seamlessly across Codex CLI, Google Antigravity, Gemini, OpenAI, OpenRouter, and Ollama.
 - **Built-In Stealth Veil Browser (`v0.2.0`):** Docked Chromium pane side-by-side inside Veil Workspace with an explicit **`Veil Control: Allowed / Off`** permission toggle so Veil only automates pages inside its built-in browser when you explicitly allow it.

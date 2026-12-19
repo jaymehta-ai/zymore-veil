@@ -102,7 +102,7 @@ Screen (mss) + UIA COM (IUIAutomation) ──▶ AgentRouter (connectors/router.
 
 Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 6`) via `VeilConfig` (`veil/config.py`). Key configuration groups:
 - **Identity & Wake:** `agent_name`, `wake_word_enabled`, `wake_word`, `wake_grace_sec`, `conversation_mode`, `conversation_timeout_sec`, `conversation_warning_sec`
-- **Provider:** `provider` (`auto` | `codex` | `antigravity` | `gemini` | `openai` | `openrouter` | `ollama`), `model`, `api_key`, `ollama_url`, `ollama_model`, `antigravity_mode`
+- **Provider:** `provider` (`auto` | `codex` | `claude_cli` | `opencode_cli` | `antigravity` | `gemini` | `openai` | `openrouter` | `ollama`), `model`, `api_key`, `ollama_url`, `ollama_model`, `antigravity_mode`
 - **Voice:** `stt_engine`, `whisper_model`, `whisper_device`, `streaming_stt`, `dictation_mode`, `vad_engine`, `vad_silence_ms`, `barge_in_enabled`, `tts_engine`, `tts_preset`, `tts_voice`, `kokoro_voice`
 - **Vision & Privacy:** `screenshot_quality`, `use_som_overlay`, `listen_meeting_audio`, `low_token_mode`, `save_screenshots_in_history`, `redact_pii_in_history`
 - **Window, Plugins, Browser & Safety:** `target_monitor`, `hotkey`, `stealth_capture`, `start_hidden`, `allow_internal_browser`, `show_browser_pane`, `update_manifest_url`, `auto_check_updates`, `permission_mode`, `confirm_risky_actions`, `max_agent_steps` (`plugins.json` stored alongside `config.json`)
@@ -113,9 +113,9 @@ Veil persists settings in `%APPDATA%\Veil\config.json` (`config_version: 6`) via
 
 | Artifact / Check | Observed Specification |
 |---|---|
-| Automated Test Suite (`tests/`) | `43 passed in 33.62s` (`python -m pytest -v`) covering Win32 DPI/display specs, delta UIA trees, CDP fallback, connectors, Tier-1/Tier-2 escalation, macros, universal plugins, built-in browser gating, streamed updater downloads, Conversation Mode 5-minute countdown/warning, continuous Chat Dictate, and UI controls |
-| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,191,825` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
-| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`215.375 sec`) into `VeilSetup-0.2.1.exe` (`1,552,093,532` bytes, SHA-256 `041DD9680873EF9485E715C9C6C8CFB09B8ED4EDEED633922A6C64A1F991C0B2`) with silent upgrade relaunch and bundled `LICENSE` |
+| Automated Test Suite (`tests/`) | `50 passed in 40.60s` + `test_non_visual_chat_skips_screenshot_capture` (`1 passed in 1.34s`, `51` total passing) covering Win32 DPI/display specs, delta UIA trees, CDP fallback, connectors (`codex`, `claude_cli`, `opencode_cli`, `antigravity`), no-screenshot chat fast-path, Pin-Reference mode, Tier-1/Tier-2 escalation, macros, universal plugins, built-in browser gating, updater hydration fix, Conversation Mode 5-minute countdown/warning, continuous Chat Dictate, and UI controls |
+| Frozen Binary (`Veil.spec`) | Built with PyInstaller `6.22.3` (Python `3.12.6`, `PySide6.QtWebEngineWidgets` + `QtWebChannel` + CUDA 12 DLLs); `dist\Veil\Veil.exe` (`14,220,962` bytes), verified clean startup under Windows 11 (`ProcessAlive=True`, `MainWindowTitle=Veil`) |
+| Standalone Installer (`installer/veil.iss`) | Compiled via Inno Setup (`162.641 sec`) into `VeilSetup-0.2.2.exe` (`1,552,128,098` bytes, SHA-256 `04542A5D8D0291FEB7BBEC91FD50F80759148A250414E861D8CEE42257E3A2BF`) with silent upgrade relaunch and bundled `LICENSE` |
 
 ---
 

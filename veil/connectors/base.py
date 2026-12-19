@@ -100,6 +100,19 @@ def build_meet_prompt(agent_name: str = "Veil") -> str:
     )
 
 
+def build_pin_ref_prompt(agent_name: str = "Veil") -> str:
+    """Build the dedicated continuous build-and-verify system prompt from PIN_REF_AGENT.md."""
+    who = (agent_name or "").strip() or "Veil"
+    pin_md = load_agent_markdown("PIN_REF_AGENT.md")
+    if pin_md:
+        return f"Your name is {who}.\n\n{pin_md}"
+    return (
+        f"You are {who} in Pin-Reference Mode. Preserve and use EVERY screenshot in "
+        "[Pinned Design References]. Do NOT stop or sleep early—build the full task, "
+        "run test case scenarios to verify it works, and notify the user clearly when complete."
+    )
+
+
 def build_system_prompt(compact: bool = False, agent_name: str = "Veil") -> str:
     agent_md = load_agent_markdown()
     identity = f"Your name is {agent_name}. " if agent_name else ""

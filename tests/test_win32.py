@@ -146,3 +146,16 @@ def test_display_spec_delta_uia_trees_and_cdp_fallback():
 
     # Unreachable debug port fails closed cleanly without blocking
     assert CDPClient(port=59991).is_available() is False
+
+
+def test_no_window_kwargs_suppresses_console_flashes():
+    import subprocess
+    import sys
+
+    from veil.win32.subprocess_util import no_window_kwargs
+
+    kw = no_window_kwargs()
+    if sys.platform == "win32":
+        assert kw["creationflags"] == subprocess.CREATE_NO_WINDOW
+        assert kw["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW
+        assert kw["startupinfo"].wShowWindow == 0

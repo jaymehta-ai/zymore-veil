@@ -109,7 +109,7 @@ def check_for_update(
 def download_installer(
     update: UpdateInfo,
     progress_cb: Callable[[int, int], None] | None = None,
-    timeout: float = 180.0,
+    timeout: float = 300.0,
 ) -> Path:
     """Stream installer to %TEMP%/VeilUpdates and verify SHA-256 checksum if provided."""
     dl_dir = Path(tempfile.gettempdir()) / "VeilUpdates"
@@ -154,6 +154,8 @@ def download_installer(
 
 def launch_installer_detached(installer_path: Path, silent: bool = True) -> None:
     """Launch the downloaded Windows Setup executable detached so Veil can exit for upgrade."""
+    import os
+
     args = [str(installer_path)]
     if silent:
         args.extend(["/SP-", "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
@@ -161,4 +163,11 @@ def launch_installer_detached(installer_path: Path, silent: bool = True) -> None
         getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     )
-    subprocess.Popen(args, creationflags=flags, close_fds=True)
+    try:
+        subprocess.Popen(args, creationflags=flags, close_fds=True)
+    except OSError:
+        startfile = getattr(os, "startfile", None)
+        if callable(startfile):
+            startfile(str(installer_path))
+        else:
+            raise

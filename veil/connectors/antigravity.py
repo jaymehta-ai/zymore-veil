@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from ..win32.screen import ScreenShot
+from ..win32.subprocess_util import no_window_kwargs
 from .base import SYSTEM_PROMPT, AgentTurn, ProviderStatus, build_meet_prompt, build_system_prompt, parse_agent_turn
 
 _AGY_MODELS_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
@@ -32,7 +33,6 @@ def list_agy_models(force_refresh: bool = False, timeout: float = 8.0) -> list[d
     cli = find_agy_cli()
     if not cli:
         return []
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         proc = subprocess.run(
             [cli, "models"],
@@ -41,7 +41,7 @@ def list_agy_models(force_refresh: bool = False, timeout: float = 8.0) -> list[d
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
-            creationflags=flags,
+            **no_window_kwargs(),
         )
         raw = (proc.stdout or "") + "\n" + (proc.stderr or "")
     except Exception:
@@ -217,11 +217,16 @@ class AntigravityConnector:
         sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
         hist_slice = history[-6:] if self.low_token else history[-20:]
         hist_text = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
+        screen_line = (
+            f"Screen: {screenshot.width}x{screenshot.height}\n"
+            if screenshot is not None and screenshot.width > 0 and screenshot.height > 0
+            else ""
+        )
         base_prompt = (
             f"{sys_text}\n\n"
             + (f"Recent context:\n{hist_text}\n\n" if hist_text else "")
             + f"{controls_text}\n"
-            + f"Screen: {screenshot.width}x{screenshot.height}\n"
+            + screen_line
             + f"User request: {prompt}"
         )
 
@@ -364,7 +369,7 @@ class AntigravityConnector:
                 text=True,
                 encoding="utf-8",
                 timeout=90,
-                creationflags=flags,
+                **no_window_kwargs(),
             )
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "").strip()

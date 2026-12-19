@@ -312,3 +312,23 @@ def test_workspace_plugins_browser_toggle_and_continuous_chat_dictation(tmp_path
         veil_app.bar.close()
         veil_app.overlay.close()
         veil_app.tray.hide()
+
+
+def test_settings_hydrate_preserves_update_available_state():
+    app = QApplication.instance() or QApplication(sys.argv)
+    settings = SettingsDialog(VeilConfig(stealth_capture=True), [])
+    try:
+        settings._page_ready = True
+        js_calls: list[str] = []
+        settings.view.page().runJavaScript = lambda script, *a, **kw: js_calls.append(script)
+
+        settings.set_update_status("Update available: v0.2.2", True, None)
+        assert settings._last_update_state == ("Update available: v0.2.2", True, None)
+
+        js_calls.clear()
+        settings._hydrate_ui()
+        assert len(js_calls) >= 2
+        assert js_calls[0].startswith("hydrate(")
+        assert 'setUpdateStatus("Update available: v0.2.2", true, null)' in js_calls[-1]
+    finally:
+        settings.close()

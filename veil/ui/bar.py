@@ -26,6 +26,8 @@ class _JsBridge(QObject):
     toggle_meeting = Signal()
     toggle_stealth = Signal()
     toggle_tts = Signal()
+    pin_reference_requested = Signal()
+    toggle_agent_requested = Signal()
     open_dashboard = Signal()
     open_settings = Signal()
     hide_requested = Signal()
@@ -69,6 +71,14 @@ class _JsBridge(QObject):
     @Slot()
     def on_toggle_tts(self) -> None:
         self.toggle_tts.emit()
+
+    @Slot()
+    def on_pin_reference(self) -> None:
+        self.pin_reference_requested.emit()
+
+    @Slot()
+    def on_toggle_agent(self) -> None:
+        self.toggle_agent_requested.emit()
 
     @Slot()
     def on_settings(self) -> None:
@@ -125,6 +135,8 @@ class FloatingBar(QWidget):
     toggle_meeting_audio = Signal()
     toggle_stealth = Signal()
     toggle_tts = Signal()
+    pin_reference_requested = Signal()
+    toggle_agent_requested = Signal()
     open_dashboard = Signal()
     open_settings = Signal()
     hide_to_background = Signal()
@@ -149,6 +161,8 @@ class FloatingBar(QWidget):
         self._meeting_audio = meeting_audio_enabled
         self._dictation = dictation_enabled
         self._conversation = conversation_enabled
+        self._agent_mode = False
+        self._ref_count = 0
         self._idle_remaining_sec: int | None = None
         self._idle_warning = False
         self._mic_on = False
@@ -200,6 +214,8 @@ class FloatingBar(QWidget):
         self._bridge.toggle_meeting.connect(self.toggle_meeting_audio.emit)
         self._bridge.toggle_stealth.connect(self.toggle_stealth.emit)
         self._bridge.toggle_tts.connect(self.toggle_tts.emit)
+        self._bridge.pin_reference_requested.connect(self.pin_reference_requested.emit)
+        self._bridge.toggle_agent_requested.connect(self.toggle_agent_requested.emit)
         self._bridge.open_dashboard.connect(self.open_dashboard.emit)
         self._bridge.open_settings.connect(self.open_settings.emit)
         self._bridge.hide_requested.connect(self.hide_to_background.emit)
@@ -236,6 +252,8 @@ class FloatingBar(QWidget):
                 "meeting": self._meeting_audio,
                 "dictation": self._dictation,
                 "conversation": self._conversation,
+                "agent_mode": self._agent_mode,
+                "ref_count": self._ref_count,
                 "idle_remaining_sec": self._idle_remaining_sec,
                 "idle_warning": self._idle_warning,
                 "mic_on": self._mic_on,
@@ -258,8 +276,8 @@ class FloatingBar(QWidget):
         elif mode == "thinking":
             w, h = (356 if self._speaking else 306), 44 + slot_h
         else:
-            w = 376
-            h = max(210, min(560, height_hint or 240))
+            w = 456
+            h = max(192, min(560, height_hint or 212))
 
         self.setFixedSize(w, h)
         if recenter and prev_center_x is not None:
@@ -303,6 +321,14 @@ class FloatingBar(QWidget):
 
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"
+        self._sync_flags()
+
+    def set_agent_mode(self, active: bool) -> None:
+        self._agent_mode = bool(active)
+        self._sync_flags()
+
+    def set_ref_count(self, count: int) -> None:
+        self._ref_count = max(0, int(count or 0))
         self._sync_flags()
 
     def set_mic_active(self, active: bool) -> None:

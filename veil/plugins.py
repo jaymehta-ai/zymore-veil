@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .config import default_config_dir
+from .win32.subprocess_util import no_window_kwargs
 
 
 MARKETPLACE_CATALOG: list[dict[str, str]] = [
@@ -232,6 +233,7 @@ class PluginStore:
             timeout=timeout,
             encoding="utf-8",
             errors="replace",
+            **no_window_kwargs(),
         )
         out = ((res.stdout or "") + ("\n" + res.stderr if res.stderr else "")).strip()
         if res.returncode != 0:

@@ -25,7 +25,7 @@ class VeilConfig:
     conversation_timeout_sec: int = 300  # 5-minute idle countdown before returning to wake-word standby
     conversation_warning_sec: int = 30  # Warn user before shutting down continuous listening
 
-    provider: str = "auto"  # auto | codex | claude_cli | antigravity | gemini | openai | openrouter | ollama
+    provider: str = "auto"  # auto | codex | claude_cli | opencode_cli | antigravity | gemini | openai | openrouter | ollama
     model: str = ""
     fast_model: str = ""  # Optional Tier-1 lightweight model (e.g. gemini-2.5-flash) for routine steps
     thinking_effort: str = "medium"  # low | medium | high | extra_high

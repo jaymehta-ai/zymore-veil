@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from ..win32.screen import ScreenShot
+from ..win32.subprocess_util import no_window_kwargs
 from .base import AgentTurn, ProviderStatus, build_meet_prompt, build_system_prompt, parse_agent_turn
 
 
@@ -135,7 +136,7 @@ class ClaudeCLIConnector:
                 text=True,
                 encoding="utf-8",
                 timeout=90,
-                creationflags=flags,
+                **no_window_kwargs(),
             )
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "").strip()

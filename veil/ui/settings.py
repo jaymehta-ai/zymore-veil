@@ -78,6 +78,7 @@ class SettingsDialog(QWidget):
         self._windows: list[dict] = []
         self._saved_data: dict | None = None
         self._page_ready = False
+        self._last_update_state: tuple[str, bool, int | None] | None = None
 
         self.setWindowTitle("Veil Settings")
         self.setWindowFlags(
@@ -169,8 +170,14 @@ class SettingsDialog(QWidget):
             "windows": self._windows,
         }
         self.view.page().runJavaScript(f"hydrate({json.dumps(payload)})")
+        if self._last_update_state is not None:
+            text, can_install, pct = self._last_update_state
+            self.view.page().runJavaScript(
+                f"setUpdateStatus({json.dumps(text)}, {json.dumps(can_install)}, {json.dumps(pct)})"
+            )
 
     def set_update_status(self, text: str, can_install: bool = False, pct: int | None = None) -> None:
+        self._last_update_state = (text, can_install, pct)
         if self._page_ready:
             self.view.page().runJavaScript(
                 f"setUpdateStatus({json.dumps(text)}, {json.dumps(can_install)}, {json.dumps(pct)})"

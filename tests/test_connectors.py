@@ -789,3 +789,162 @@ def test_agy_cli_discovers_real_models_and_omits_conflicting_effort(monkeypatch)
     assert any(m["provider"] == "antigravity" and m["model"] == "gemini-helium-high" for m in disc)
     assert any(m["provider"] == "claude_cli" for m in disc)
     assert any(m["provider"] == "codex" for m in disc)
+
+
+def test_pin_reference_gallery_persists_in_context_and_clears(tmp_path, monkeypatch):
+    from veil.connectors.local_commands import match_local_command
+    from veil.win32.screen import ScreenShot
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    assert match_local_command("pin reference").ui_command == "pin_reference"
+    assert match_local_command("save this as a reference").ui_command == "pin_reference"
+    assert match_local_command("clear references").ui_command == "clear_references"
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Stripe Pricing - Chrome"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Stripe Pricing - Chrome"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Stripe Pricing - Chrome", []
+
+    class StubScreen:
+        def capture(self, **kwargs):
+            return ScreenShot(1920, 1080, 0, 0, b"", b"FAKEJPEGDATA", image_width=1280, image_height=720)
+
+    router = AgentRouter(VeilConfig(), uia=StubUIA(), screen=StubScreen())
+    entry = router.pin_reference(label="Pricing layout inspo")
+    assert entry["label"] == "Pricing layout inspo"
+    assert (tmp_path / "Veil" / "references").exists()
+    ctx = router._context_history()
+    assert any("[Pinned Design References" in m["content"] and "Pricing layout inspo" in m["content"] for m in ctx)
+
+    router.clear_references()
+    assert router.pinned_references == []
+    assert router.pin_ref_mode is False
+    assert not any("[Pinned Design References" in m["content"] for m in router._context_history())
+
+    # Mid-sentence voice trigger auto-captures reference & activates PIN_REF_AGENT.md with no button click
+    from veil.connectors.base import AgentTurn
+
+    seen_ctx = []
+
+    class RefAwareProvider:
+        id = "ref_ai"
+        name = "Ref AI"
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history):
+            seen_ctx.append(history)
+            return AgentTurn(reply="Built from reference and verified tests.", actions=[], done=True)
+
+    router._candidate_providers = lambda: [RefAwareProvider()]
+    router.run_command("build the landing page header and take this as a reference")
+    assert router.pin_ref_mode is True
+    assert len(router.pinned_references) == 1
+    assert any("Pin-Reference" in m["content"] for m in seen_ctx[0])
+    assert any("[Pinned Design References" in m["content"] for m in seen_ctx[0])
+
+
+def test_opencode_cli_connector_and_model_discovery(monkeypatch):
+    import subprocess
+
+    from veil.connectors import opencode_cli
+
+    monkeypatch.setattr(opencode_cli, "find_opencode_cli", lambda: "C:\\bin\\opencode.exe")
+    monkeypatch.setattr(opencode_cli, "_OPENCODE_MODELS_CACHE", (0.0, []))
+
+    def fake_run(cmd, **kwargs):
+        if cmd[1:] == ["models"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout="anthropic/claude-sonnet-4\nopenai/gpt-5\n",
+                stderr="",
+            )
+        if cmd[1] == "run":
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout='{"reply":"Done with OpenCode.","actions":[],"done":true}',
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    models = opencode_cli.list_opencode_models(force_refresh=True)
+    assert len(models) == 2
+    assert models[0]["provider"] == "opencode_cli"
+    assert models[0]["model"] == "anthropic/claude-sonnet-4"
+
+    conn = opencode_cli.OpenCodeCLIConnector(model="openai/gpt-5", permission_mode="auto")
+    st = conn.status()
+    assert st.available is True
+    assert "opencode" in st.detail.lower()
+
+    from veil.win32.screen import ScreenShot
+
+    turn = conn.plan_step("check screen", ScreenShot(1280, 720, 0, 0, b"", b""), "Window: Test", [])
+    assert turn.reply == "Done with OpenCode."
+    assert turn.done is True
+    assert turn.actions == []
+
+
+def test_non_visual_chat_skips_screenshot_capture():
+    from veil.connectors.base import AgentTurn
+    from veil.win32.screen import ScreenShot
+
+    captures = 0
+
+    class CountingScreen:
+        def capture(self, **kwargs):
+            nonlocal captures
+            captures += 1
+            return ScreenShot(1920, 1080, 0, 0, b"", b"FAKEJPEG", image_width=1280, image_height=720)
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Desktop"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Desktop"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Desktop", []
+
+    class FastChatProvider:
+        id = "fast_chat"
+        name = "Fast Chat"
+        seen_shots: list[ScreenShot] = []
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history):
+            self.seen_shots.append(screenshot)
+            return AgentTurn(reply="Doing great!", actions=[], done=True)
+
+    router = AgentRouter(VeilConfig(), uia=StubUIA(), screen=CountingScreen())
+    prov = FastChatProvider()
+    router._candidate_providers = lambda: [prov]
+
+    res = router.run_command("How are you?")
+    assert res.reply == "Doing great!"
+    assert captures == 0
+    assert prov.seen_shots[0].jpeg_bytes == b""
+
+    res2 = router.run_command("What is on my screen right now?")
+    assert res2.reply == "Doing great!"
+    assert captures == 1
+    assert prov.seen_shots[1].jpeg_bytes == b"FAKEJPEG"

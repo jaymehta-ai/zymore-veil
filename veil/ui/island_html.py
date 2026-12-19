@@ -428,36 +428,92 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   .reply-body::-webkit-scrollbar { width: 4px; }
   .reply-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 4px; }
 
+  /* ── Minimal Single-Row Apple Control Strip (All Icons Visible) ──────── */
   .controls-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 2px;
+    padding: 4px 2px 2px;
+    overflow: visible;
   }
 
   .pill-toggle {
-    height: 48px;
-    border-radius: 14px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.055);
-    color: #CBD5E1;
+    flex: 1 1 0;
+    min-width: 0;
+    height: auto;
+    padding: 2px 0;
+    border-radius: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+    color: #94A3B8;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 5px;
     cursor: pointer;
-    font-size: 11px;
-    font-weight: 600;
-    transition: all 160ms ease;
+    font-size: 9.5px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    transition: color 140ms ease, transform 110ms ease;
+    position: relative;
   }
   .pill-toggle:hover {
-    background: rgba(255, 255, 255, 0.12);
-    border-color: rgba(255, 255, 255, 0.22);
-    transform: translateY(-1px);
+    color: #F8FAFC;
+    background: transparent;
+    border-color: transparent;
   }
-  .pill-toggle.active-blue { background: rgba(56, 189, 248, 0.22); border-color: rgba(56, 189, 248, 0.55); color: #E0F2FE; }
-  .pill-toggle.active-indigo { background: rgba(99, 102, 241, 0.26); border-color: rgba(129, 140, 248, 0.6); color: #E0E7FF; }
-  .pill-toggle.active-emerald { background: rgba(16, 185, 129, 0.22); border-color: rgba(52, 211, 153, 0.55); color: #D1FAE5; }
+  .pill-toggle:active { transform: scale(0.92); }
+
+  .tile-disc {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+    color: #E2E8F0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 160ms ease, border-color 160ms ease, color 160ms ease, transform 130ms ease;
+  }
+  .pill-toggle:hover .tile-disc {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+  .pill-toggle.active-blue { background: transparent; border-color: transparent; color: #E0F2FE; }
+  .pill-toggle.active-blue .tile-disc { background: #0EA5E9; border-color: rgba(125, 211, 252, 0.6); color: #FFFFFF; }
+  .pill-toggle.active-indigo { background: transparent; border-color: transparent; color: #E0E7FF; }
+  .pill-toggle.active-indigo .tile-disc { background: #6366F1; border-color: rgba(165, 180, 252, 0.6); color: #FFFFFF; }
+  .pill-toggle.active-emerald { background: transparent; border-color: transparent; color: #D1FAE5; }
+  .pill-toggle.active-emerald .tile-disc { background: #10B981; border-color: rgba(110, 231, 183, 0.6); color: #FFFFFF; }
+  .pill-toggle.active-amber { background: transparent; border-color: transparent; color: #FEF3C7; }
+  .pill-toggle.active-amber .tile-disc { background: #F59E0B; border-color: rgba(253, 224, 71, 0.6); color: #0B1020; }
+
+  .ref-count-pill {
+    position: absolute;
+    top: -2px;
+    right: 8px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: #F59E0B;
+    color: #090D18;
+    font-size: 9px;
+    font-weight: 800;
+    border: 2px solid #0E1320;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 2;
+  }
+  .ref-count-pill.show { display: flex; }
 
   .input-wrap {
     display: flex;
@@ -601,41 +657,70 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     <div class="reply-body" id="replyBody"></div>
 
     <div class="controls-grid" id="controlsGrid">
-      <button class="pill-toggle" id="btnMic">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/>
-        </svg>
-        <span>Mic</span>
-      </button>
-      <button class="pill-toggle" id="btnConvo" title="Continuous listening conversation mode (5-minute idle countdown)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-        </svg>
-        <span>Convo</span>
-      </button>
       <button class="pill-toggle" id="btnDictate" title="Real-time live dictation at cursor">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
-        </svg>
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+          </svg>
+        </span>
         <span>Dictate</span>
       </button>
-      <button class="pill-toggle" id="btnMeet">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
-        </svg>
+      <button class="pill-toggle" id="btnMeet" title="Hear Meeting / Interview Audio">
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
+          </svg>
+        </span>
         <span>Meet</span>
       </button>
-      <button class="pill-toggle active-emerald" id="btnStealth">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>
-        </svg>
+      <button class="pill-toggle active-emerald" id="btnStealth" title="Hide Veil from Discord, Zoom, Meet &amp; OBS">
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>
+          </svg>
+        </span>
         <span>Stealth</span>
       </button>
-      <button class="pill-toggle active-blue" id="btnTts">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
-        </svg>
+      <button class="pill-toggle" id="btnMic" title="Microphone / Wake Word">
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/>
+          </svg>
+        </span>
+        <span>Mic</span>
+      </button>
+      <button class="pill-toggle active-blue" id="btnTts" title="Natural Spoken Voice Replies">
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+        </span>
         <span>Voice</span>
+      </button>
+      <button class="pill-toggle" id="btnConvo" title="Continuous listening conversation mode (5-minute idle countdown)">
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+          </svg>
+        </span>
+        <span>Convo</span>
+      </button>
+      <button class="pill-toggle" id="btnPinRef" title="Pin current screen silently as a design reference">
+        <span class="ref-count-pill" id="refBadge">0</span>
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>
+          </svg>
+        </span>
+        <span>Pin Ref</span>
+      </button>
+      <button class="pill-toggle" id="btnAgentMode" title="Autonomous Agent Mode: keeps running until done">
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+        </span>
+        <span>Agent</span>
       </button>
     </div>
 
@@ -657,6 +742,8 @@ let state = {
   meeting: false,
   dictation: false,
   conversation: true,
+  agent_mode: false,
+  ref_count: 0,
   idle_remaining_sec: null,
   idle_warning: false,
   listening: false,
@@ -798,23 +885,37 @@ function updateFlags(flags) {
   const btnMic = document.getElementById("btnMic");
   const micActive = !!(state.listening || state.mic_on);
   btnMic.classList.toggle("active-blue", micActive);
-  btnMic.querySelector("span").textContent = state.listening ? "Mic Live" : (state.mic_on ? "Standby" : "Mic");
+  btnMic.querySelector("span:last-child").textContent = state.listening ? "Live" : (state.mic_on ? "Standby" : "Mic");
   const btnConvo = document.getElementById("btnConvo");
   if (btnConvo) {
     btnConvo.classList.toggle("active-blue", !!state.conversation);
-    btnConvo.querySelector("span").textContent =
+    btnConvo.querySelector("span:last-child").textContent =
       (state.conversation && state.listening && state.idle_remaining_sec > 0)
-        ? `Convo ${formatCountdown(state.idle_remaining_sec)}`
-        : (state.conversation ? "Convo On" : "Convo Off");
+        ? `${formatCountdown(state.idle_remaining_sec)}`
+        : (state.conversation ? "Convo" : "Convo Off");
   }
   const btnDictate = document.getElementById("btnDictate");
   if (btnDictate) {
     btnDictate.classList.toggle("active-blue", !!state.dictation);
-    btnDictate.querySelector("span").textContent = state.dictation ? "Live Type" : "Dictate";
+    btnDictate.querySelector("span:last-child").textContent = state.dictation ? "Typing" : "Dictate";
   }
   document.getElementById("btnMeet").classList.toggle("active-indigo", !!state.meeting);
   document.getElementById("btnStealth").classList.toggle("active-emerald", !!state.stealth);
   document.getElementById("btnTts").classList.toggle("active-blue", !!state.tts);
+
+  const btnPinRef = document.getElementById("btnPinRef");
+  const refBadge = document.getElementById("refBadge");
+  const rc = Number(state.ref_count || 0);
+  if (btnPinRef) btnPinRef.classList.toggle("active-amber", rc > 0);
+  if (refBadge) {
+    refBadge.textContent = String(rc);
+    refBadge.classList.toggle("show", rc > 0);
+  }
+  const btnAgentMode = document.getElementById("btnAgentMode");
+  if (btnAgentMode) {
+    btnAgentMode.classList.toggle("active-indigo", !!state.agent_mode);
+    btnAgentMode.querySelector("span:last-child").textContent = state.agent_mode ? "Agent On" : "Agent";
+  }
 
   if (!state.thinking) {
     setCardStatus(false, !!state.listening, "");
@@ -949,6 +1050,22 @@ document.getElementById("btnDictate").addEventListener("click", () => bridge && 
 document.getElementById("btnMeet").addEventListener("click", () => bridge && bridge.on_toggle_meeting());
 document.getElementById("btnStealth").addEventListener("click", () => bridge && bridge.on_toggle_stealth());
 document.getElementById("btnTts").addEventListener("click", () => bridge && bridge.on_toggle_tts());
+document.getElementById("btnPinRef").addEventListener("click", () => bridge && bridge.on_pin_reference());
+document.getElementById("btnAgentMode").addEventListener("click", () => bridge && bridge.on_toggle_agent());
+
+// Smooth horizontal scroll using mouse wheel (up/down) OR trackpad (left/right & up/down)
+document.getElementById("controlsGrid").addEventListener(
+  "wheel",
+  (e) => {
+    const grid = e.currentTarget;
+    const dominant = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (dominant !== 0) {
+      e.preventDefault();
+      grid.scrollLeft += dominant;
+    }
+  },
+  { passive: false }
+);
 
 function submitInput() {
   const val = cmdInput.value.trim();

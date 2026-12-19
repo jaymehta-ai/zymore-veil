@@ -19,6 +19,7 @@ import httpx
 
 from ..config import default_config_dir
 from ..win32.screen import ScreenShot
+from ..win32.subprocess_util import no_window_kwargs
 from .base import (
     SYSTEM_PROMPT,
     AgentAction,
@@ -294,7 +295,6 @@ class CodexConnector:
 
         self._eof = False
         self._stderr_lines.clear()
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self._proc = subprocess.Popen(
             [
                 *cmd,
@@ -315,7 +315,7 @@ class CodexConnector:
             cwd=tempfile.gettempdir(),
             text=True,
             encoding="utf-8",
-            creationflags=flags,
+            **no_window_kwargs(),
         )
         self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._reader_thread.start()

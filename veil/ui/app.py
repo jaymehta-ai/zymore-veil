@@ -90,6 +90,25 @@ class _Bridge(QObject):
 
 
 def _create_tray_icon() -> QIcon:
+    from ..resources import find_resource
+
+    # Build a crisp multi-resolution QIcon from the official Veil PNG mark first (avoids blurry ICO frames)
+    for rel in ("veil/assets/logo_mark.png", "veil/assets/logo.png", "assets/logo_mark.png", "assets/logo.png"):
+        png_path = find_resource(rel)
+        if png_path is not None:
+            base = QPixmap(str(png_path))
+            if not base.isNull():
+                ic = QIcon()
+                for sz in (16, 24, 32, 48, 64, 128, 256):
+                    ic.addPixmap(
+                        base.scaled(
+                            sz,
+                            sz,
+                            Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+                    )
+                return ic
     brand = find_brand_icon()
     if brand is not None:
         ic = QIcon(str(brand))
@@ -114,6 +133,12 @@ class VeilApplication:
 
     def __init__(self, argv: list[str] | None = None, warmup: bool = True) -> None:
         ensure_dpi_aware()
+        shell32 = getattr(getattr(ctypes, "windll", None), "shell32", None)
+        if shell32 is not None:
+            try:
+                shell32.SetCurrentProcessExplicitAppUserModelID("Zymore.Veil.Desktop")
+            except Exception:
+                pass
         self.qt_app = QApplication.instance() or QApplication(argv or sys.argv)
         self.qt_app.setQuitOnLastWindowClosed(False)
         self.qt_app.setApplicationName("Veil")
@@ -254,6 +279,7 @@ class VeilApplication:
                 self.meet_win.show()
         if not self.config.start_hidden:
             self.bar.show()
+            self.open_dashboard()
         # Pre-warm Whisper and Codex concurrently in background so the first command has zero cold-start lag.
         if warmup:
             self._warmup_background()
@@ -283,6 +309,8 @@ class VeilApplication:
         self.bar.toggle_meeting_audio.connect(self.toggle_meeting_audio)
         self.bar.toggle_stealth.connect(self.toggle_stealth)
         self.bar.toggle_tts.connect(self.toggle_tts)
+        self.bar.pin_reference_requested.connect(self.pin_reference_screenshot)
+        self.bar.toggle_agent_requested.connect(self._on_workspace_agent_mode_toggled)
         self.bar.open_dashboard.connect(self.open_dashboard)
         self.bar.open_settings.connect(self.open_settings)
         self.bar.hide_to_background.connect(self.hide_bar)
@@ -562,11 +590,26 @@ class VeilApplication:
             effort=self.config.thinking_effort,
             agent_mode=self.config.agent_mode,
         )
+        self.bar.set_agent_mode(self.config.agent_mode)
         self.bar.show_reply(
             "Autonomous Agent Mode ON — continuous screen capture loop active."
             if self.config.agent_mode
             else "Autonomous Agent Mode OFF."
         )
+
+    def pin_reference_screenshot(self, label: str = "") -> None:
+        try:
+            entry = self.router.pin_reference(label=label)
+            count = len(self.router.pinned_references)
+            self.bar.set_ref_count(count)
+            self.bar.show_reply(f"Pinned {entry['label']} ({count} active reference{'s' if count != 1 else ''}).")
+        except Exception as exc:
+            self.bar.show_reply(f"Could not pin reference: {exc}")
+
+    def clear_references(self) -> None:
+        self.router.clear_references()
+        self.bar.set_ref_count(0)
+        self.bar.show_reply("Cleared all pinned design references.")
 
     def _refresh_workspace_models(self) -> None:
         def _bg():
@@ -1277,6 +1320,7 @@ class VeilApplication:
         if self.dashboard.isVisible():
             self.dashboard.refresh()
             self.dashboard.refresh_macros()
+        self.bar.set_ref_count(len(self.router.pinned_references))
         if error:
             self.bar.show_reply(f"Error: {error}")
             self.tts.speak(error)
@@ -1358,6 +1402,14 @@ class VeilApplication:
             self.router.cancel_active()
         elif result.ui_command == "settings":
             self.open_settings()
+        elif result.ui_command == "new_task":
+            self.bar.set_ref_count(0)
+        elif result.ui_command == "pin_reference":
+            self.pin_reference_screenshot()
+            return
+        elif result.ui_command == "clear_references":
+            self.clear_references()
+            return
         elif result.ui_command == "show_numbers" and result.overlay_controls is not None:
             self.overlay.show_numbers(result.overlay_controls)
 

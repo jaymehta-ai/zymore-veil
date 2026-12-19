@@ -21,14 +21,21 @@ from ..win32.input import Win32Input
 from ..win32.screen import ScreenCapture, ScreenShot, format_display_spec
 from ..win32.uia import UIAControl, WindowsUIA
 from .antigravity import AntigravityConnector, list_agy_models
-from .base import AgentAction, ProviderStatus, format_controls_context
+from .base import AgentAction, ProviderStatus, build_pin_ref_prompt, format_controls_context
 from .claude_cli import ClaudeCLIConnector
 from .codex import CodexConnector
 from .local_commands import BROWSER_NAMES, match_local_command, resolve_web_url
 from .openai_compat import OpenAICompatConnector
+from .opencode_cli import OpenCodeCLIConnector, list_opencode_models
 
 _NEW_TASK_PREFIX = re.compile(
     r"^(?:start\s+(?:a\s+)?)?new\s+task\b[\s,.:;-]*(.+)$",
+    flags=re.IGNORECASE,
+)
+_AUTO_REF_RE = re.compile(
+    r"\b(?:take\s+(?:a\s+)?(?:this\s+)?(?:as\s+(?:a\s+)?)?reference|take\s+a\s+screenshot\s+of\s+this|"
+    r"use\s+this\s+as\s+(?:a\s+)?reference|save\s+this\s+as\s+(?:a\s+)?reference|"
+    r"look\s+at\s+this\s+and\s+take\s+(?:it|this)\s+as\s+(?:a\s+)?reference|pin\s+(?:this\s+)?reference)\b",
     flags=re.IGNORECASE,
 )
 _ACTION_VERB_RE = re.compile(
@@ -41,6 +48,24 @@ _QUESTION_PREFIX_RE = re.compile(
     r"^(?:what|who|why|how|when|where|explain|summarize|describe|tell\s+me|is\s+there|are\s+there)\b",
     flags=re.IGNORECASE,
 )
+_VISUAL_CUE_RE = re.compile(
+    r"\b(?:screen|screenshot|capture|see|look(?:ing)?|watch|view|visible|on\s+screen|on\s+my\s+screen|"
+    r"click|tap|double[\s-]click|right[\s-]click|hover|drag|drop|scroll|zoom|highlight|"
+    r"button|icon|link|field|input|box|menu|toolbar|sidebar|dialog|popup|modal|window|tab|page|"
+    r"image|photo|picture|layout|design|ui|ux|color|font|error|warning|red|blue|green|"
+    r"reference|this|here|there|that|badge|number)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _needs_visual_context(text: str, *, agent_mode: bool = False, pin_ref_mode: bool = False) -> bool:
+    """Skip expensive screenshot + UIA + SoM capture for casual chat and non-visual questions."""
+    if agent_mode or pin_ref_mode:
+        return True
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    return bool(_VISUAL_CUE_RE.search(clean))
 
 
 def _looks_like_action_request(text: str) -> bool:
@@ -137,6 +162,8 @@ class AgentRouter:
         self.history: list[dict[str, str]] = []
         self._session_tasks: collections.deque[str] = collections.deque(maxlen=8)
         self._carried_steps: collections.deque[str] = collections.deque(maxlen=12)
+        self.pinned_references: list[dict[str, str]] = []
+        self.pin_ref_mode: bool = False
         self._last_recorded_actions: list[dict[str, Any]] = []
         self._active_task_seq = 0
         self.meeting_notes: collections.deque[str] = collections.deque(maxlen=30)
@@ -157,16 +184,48 @@ class AgentRouter:
             self._codex.model = config.model
 
     def reset_session(self) -> None:
-        """Erase all in-session conversation memory, browser/app links, carried plan steps, and Codex thread state."""
+        """Erase all in-session conversation memory, browser/app links, carried plan steps, pinned refs, and Codex thread state."""
         self.history.clear()
         self._session_tasks.clear()
         self._carried_steps.clear()
+        self.pinned_references.clear()
+        self.pin_ref_mode = False
         self._last_recorded_actions.clear()
         self._last_browser = ""
         self._last_target = ""
         self.clear_numbered_controls()
         if self._codex is not None:
             self._codex.reset_session()
+
+    def pin_reference(self, label: str = "") -> dict[str, str]:
+        """Silently capture the active display (Veil hidden via WDA stealth) and pin it for ongoing project turns."""
+        from ..config import default_config_dir
+
+        shot = self._capture_shot()
+        win_title = self._active_title() or "Screen"
+        ref_dir = default_config_dir() / "references"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        idx = len(self.pinned_references) + 1
+        ts_slug = time.strftime("%Y%m%d_%H%M%S")
+        ref_path = ref_dir / f"ref_{ts_slug}_{idx}.jpg"
+        if shot.jpeg_bytes:
+            ref_path.write_bytes(shot.jpeg_bytes)
+        entry = {
+            "id": f"ref-{ts_slug}-{idx}",
+            "label": (label or "").strip() or f"Ref {idx}: {win_title[:36]}",
+            "window_title": win_title[:80],
+            "path": str(ref_path),
+            "timestamp": time.strftime("%H:%M:%S"),
+        }
+        self.pinned_references.append(entry)
+        self.pin_ref_mode = True
+        if len(self.pinned_references) > 8:
+            self.pinned_references = self.pinned_references[-8:]
+        return entry
+
+    def clear_references(self) -> None:
+        self.pinned_references.clear()
+        self.pin_ref_mode = False
 
     def _find_browser_hwnd(self) -> int:
         for b in ("chrome", "edge", "firefox", "brave", "opera"):
@@ -321,6 +380,27 @@ class AgentRouter:
                     ),
                 }
             )
+        if self.pin_ref_mode or self.pinned_references:
+            ctx.append(
+                {
+                    "role": "system",
+                    "content": build_pin_ref_prompt(self.config.agent_name),
+                }
+            )
+        if self.pinned_references:
+            lines = [
+                f"- {r['label']} (captured {r['timestamp']}, window={r['window_title']!r}, file={r['path']})"
+                for r in self.pinned_references[-8:]
+            ]
+            ctx.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "[Pinned Design References — keep all of these in context while building/editing]\n"
+                        + "\n".join(lines)
+                    ),
+                }
+            )
         if self.plugin_store is not None:
             plugin_ctx = self.plugin_store.build_prompt_context()
             if plugin_ctx:
@@ -439,6 +519,11 @@ class AgentRouter:
                 permission_mode=self._effective_permission_mode(),
                 agent_name=self.config.agent_name,
             ).status(),
+            OpenCodeCLIConnector(
+                model=self.config.model,
+                permission_mode=self._effective_permission_mode(),
+                agent_name=self.config.agent_name,
+            ).status(),
             AntigravityConnector(
                 mode=self.config.antigravity_mode,
                 model=self.config.model,
@@ -546,6 +631,35 @@ class AgentRouter:
             }
         )
 
+        # OpenCode CLI (real `opencode models` discovery when installed)
+        opencode_st = st_map.get("opencode_cli")
+        if opencode_st and opencode_st.available:
+            oc_models = list_opencode_models(force_refresh=force_refresh)
+            if oc_models:
+                models.extend(oc_models)
+            else:
+                models.append(
+                    {
+                        "provider": "opencode_cli",
+                        "model": "",
+                        "title": "OpenCode CLI (Default)",
+                        "sub": opencode_st.detail,
+                        "available": True,
+                        "supports_effort": False,
+                    }
+                )
+        else:
+            models.append(
+                {
+                    "provider": "opencode_cli",
+                    "model": "",
+                    "title": "OpenCode CLI",
+                    "sub": "Not detected",
+                    "available": False,
+                    "supports_effort": False,
+                }
+            )
+
         # Live Ollama models via /api/tags
         ollama_st = st_map.get("ollama")
         if ollama_st and ollama_st.available:
@@ -618,12 +732,12 @@ class AgentRouter:
         pref = self.config.provider.lower().strip()
         if pref != "auto":
             return self._build_provider(pref)
-        for candidate in ("codex", "claude_cli", "antigravity", "gemini", "openai", "openrouter", "ollama"):
+        for candidate in ("codex", "claude_cli", "opencode_cli", "antigravity", "gemini", "openai", "openrouter", "ollama"):
             prov = self._build_provider(candidate)
             if prov.status().available:
                 return prov
         raise RuntimeError(
-            "No AI backend is active yet. Sign into Codex CLI, Claude CLI, Antigravity, start Ollama, or add an API key."
+            "No AI backend is active yet. Sign into Codex CLI, Claude CLI, OpenCode CLI, Antigravity, start Ollama, or add an API key."
         )
 
     def _candidate_providers(self) -> list:
@@ -633,7 +747,7 @@ class AgentRouter:
         pref_id = getattr(first, "id", "")
         # 3-Tier routing: if fast_model is configured and distinct, try Tier-1 fast model first,
         # then escalate automatically to Tier-2 primary model on ambiguity/error.
-        if fast_m and fast_m != getattr(first, "model", "") and pref_id in {"gemini", "openai", "openrouter", "codex", "claude_cli", "antigravity"}:
+        if fast_m and fast_m != getattr(first, "model", "") and pref_id in {"gemini", "openai", "openrouter", "codex", "claude_cli", "opencode_cli", "antigravity"}:
             try:
                 tier1 = self._build_provider(pref_id, model_override=fast_m)
                 cands.append(tier1)
@@ -641,7 +755,7 @@ class AgentRouter:
                 pass
         cands.append(first)
         if self.config.provider.lower().strip() == "auto":
-            for candidate in ("codex", "claude_cli", "antigravity", "gemini", "openai", "openrouter", "ollama"):
+            for candidate in ("codex", "claude_cli", "opencode_cli", "antigravity", "gemini", "openai", "openrouter", "ollama"):
                 if candidate == pref_id:
                     continue
                 prov = self._build_provider(candidate)
@@ -664,6 +778,13 @@ class AgentRouter:
             return ClaudeCLIConnector(
                 model=chosen_model,
                 effort=eff,
+                low_token=self.config.low_token_mode,
+                permission_mode=self._effective_permission_mode(),
+                agent_name=self.config.agent_name,
+            )
+        if name == "opencode_cli":
+            return OpenCodeCLIConnector(
+                model=chosen_model,
                 low_token=self.config.low_token_mode,
                 permission_mode=self._effective_permission_mode(),
                 agent_name=self.config.agent_name,
@@ -801,6 +922,14 @@ class AgentRouter:
             if not cmd_text:
                 return ExecutionResult(reply="Started a new task session. Memory cleared.", ui_command="new_task")
 
+        # Voice/text auto-capture: if the user mentions taking this as a reference mid-prompt,
+        # silently capture & pin it right now so zero button click is ever needed.
+        if _AUTO_REF_RE.search(cmd_text) and len(cmd_text.split()) > 6:
+            try:
+                self.pin_reference(label=cmd_text[:48])
+            except Exception:
+                pass
+
         # Built-in Veil Browser explicit refusal guard when user has NOT toggled Veil Control ON
         low_cmd = cmd_text.lower()
         if (
@@ -901,7 +1030,7 @@ class AgentRouter:
         candidates = self._candidate_providers()
         ctx_history = self._context_history()
         max_ctrl = 25 if self.config.low_token_mode else 45
-        if getattr(self.config, "agent_mode", False):
+        if getattr(self.config, "agent_mode", False) or self.pin_ref_mode:
             steps = max(25, int(self.config.max_agent_steps))
         else:
             steps = (
@@ -1000,23 +1129,40 @@ class AgentRouter:
                 task_started,
             )
 
-            shot = pending_zoom_shot if pending_zoom_shot is not None else self._capture_shot()
-            pending_zoom_shot = None
-            win_title, controls = self._inspect_controls(max_ctrl=max_ctrl, shot=shot, timeout_sec=0.28)
-            model_shot = self._prepare_model_shot(shot, controls)
-            last_shot_b64 = model_shot.jpeg_base64
-            disp_spec = format_display_spec(shot, quality=getattr(self.config, "screenshot_quality", "balanced"))
-            ctx = format_controls_context(
-                win_title,
-                controls,
-                max_items=max_ctrl,
-                display_spec=disp_spec,
-                shot=shot,
-                prev_window=prev_uia_win if use_delta else "",
-                prev_controls=prev_uia_ctrls if use_delta else None,
+            use_visual = (
+                step_idx > 0
+                or bool(step_feedback)
+                or pending_zoom_shot is not None
+                or _needs_visual_context(
+                    cmd_text,
+                    agent_mode=bool(getattr(self.config, "agent_mode", False)),
+                    pin_ref_mode=bool(self.pin_ref_mode),
+                )
             )
-            prev_uia_win = win_title
-            prev_uia_ctrls = list(controls)
+            if use_visual:
+                shot = pending_zoom_shot if pending_zoom_shot is not None else self._capture_shot()
+                pending_zoom_shot = None
+                win_title, controls = self._inspect_controls(max_ctrl=max_ctrl, shot=shot, timeout_sec=0.28)
+                model_shot = self._prepare_model_shot(shot, controls)
+                last_shot_b64 = model_shot.jpeg_base64
+                disp_spec = format_display_spec(shot, quality=getattr(self.config, "screenshot_quality", "balanced"))
+                ctx = format_controls_context(
+                    win_title,
+                    controls,
+                    max_items=max_ctrl,
+                    display_spec=disp_spec,
+                    shot=shot,
+                    prev_window=prev_uia_win if use_delta else "",
+                    prev_controls=prev_uia_ctrls if use_delta else None,
+                )
+                prev_uia_win = win_title
+                prev_uia_ctrls = list(controls)
+            else:
+                shot = ScreenShot(0, 0, 0, 0, b"", b"")
+                model_shot = shot
+                win_title = self._active_title()
+                controls = []
+                ctx = "Text-only fast turn (no screenshot attached; answer directly in JSON reply with actions=[] unless an OS action is strictly required)."
             if step_feedback:
                 ctx = f"SELF-VERIFICATION: {step_feedback}\n\n{ctx}"
                 step_feedback = ""
