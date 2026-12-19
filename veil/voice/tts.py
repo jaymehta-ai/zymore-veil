@@ -44,28 +44,28 @@ VOICE_PRESETS: dict[str, VoicePreset] = {
         id="female",
         label="Ava — Expressive Natural Female",
         edge_voice="en-US-AvaMultilingualNeural",
-        edge_rate="+2%",
+        edge_rate="+6%",
         edge_pitch="+0Hz",
         kokoro_voice="af_heart",
-        kokoro_speed=1.0,
+        kokoro_speed=1.06,
     ),
     "male": VoicePreset(
         id="male",
         label="Andrew — Expressive Natural Male",
         edge_voice="en-US-AndrewMultilingualNeural",
-        edge_rate="+3%",
+        edge_rate="+7%",
         edge_pitch="-1Hz",
         kokoro_voice="am_adam",
-        kokoro_speed=1.0,
+        kokoro_speed=1.06,
     ),
     "jarvis": VoicePreset(
         id="jarvis",
         label="Jarvis — Warm British AI",
         edge_voice="en-GB-RyanNeural",
-        edge_rate="+4%",
-        edge_pitch="-4Hz",
+        edge_rate="+8%",
+        edge_pitch="-3Hz",
         kokoro_voice="bm_george",
-        kokoro_speed=1.02,
+        kokoro_speed=1.08,
     ),
 }
 
@@ -99,11 +99,13 @@ def clean_speech_text(text: str) -> str:
     return cleaned
 
 
-def split_speech_clauses(text: str, min_chars: int = 18) -> list[str]:
-    """Split text into short spoken clauses so the first word starts playing with minimal latency."""
+def split_speech_clauses(text: str, min_chars: int = 85) -> list[str]:
+    """Keep short/medium replies in a single call for zero gap; split only long replies."""
     cleaned = (text or "").strip()
     if not cleaned:
         return []
+    if min_chars >= 40 and len(cleaned) <= 130:
+        return [cleaned]
     parts = re.split(r"(?<=[.!?;])\s+", cleaned)
     clauses: list[str] = []
     buf = ""
@@ -111,10 +113,10 @@ def split_speech_clauses(text: str, min_chars: int = 18) -> list[str]:
         p = part.strip()
         if not p:
             continue
-        # For the very first clause, allow breaking on a comma so audio starts almost immediately.
-        if not clauses and len(p) > 48 and ", " in p:
+        # For the very first clause, allow breaking on a comma only if long so audio starts fast without choppiness.
+        if not clauses and len(p) > 64 and ", " in p:
             first, rest = p.split(", ", 1)
-            if len(first.strip()) >= min_chars:
+            if len(first.strip()) >= 24:
                 clauses.append(first.strip())
                 p = rest.strip()
         buf = f"{buf} {p}".strip() if buf else p
@@ -122,7 +124,7 @@ def split_speech_clauses(text: str, min_chars: int = 18) -> list[str]:
             clauses.append(buf)
             buf = ""
     if buf:
-        if clauses and len(buf) < 14:
+        if clauses and len(buf) < 20:
             clauses[-1] = f"{clauses[-1]} {buf}".strip()
         else:
             clauses.append(buf)
@@ -173,14 +175,29 @@ def _decode_mp3_pcm(mp3_bytes: bytes):
     return np.concatenate(pcm_parts), sample_rate
 
 
-def synthesize_soft_breath(sample_rate: int = 24000, duration_ms: int = 130, peak: float = 0.020):
-    """Synthesize a very soft, natural inhale breath + room pause for human-like cadence."""
+def _trim_pcm_silence(samples, sample_rate: int, threshold: float = 0.006, keep_ms: int = 14):
+    """Strip leading and trailing MP3/neural dead air so consecutive sentences flow like human speech."""
+    import numpy as np
+
+    if samples is None or len(samples) == 0:
+        return samples
+    active = np.flatnonzero(np.abs(samples) >= float(threshold))
+    if active.size == 0:
+        return samples
+    pad = max(0, int((sample_rate or 24000) * keep_ms / 1000.0))
+    start = max(0, int(active[0]) - pad)
+    end = min(len(samples), int(active[-1]) + pad + 1)
+    return samples[start:end]
+
+
+def synthesize_soft_breath(sample_rate: int = 24000, duration_ms: int = 42, peak: float = 0.012):
+    """Synthesize a quick, subtle human inhale breath (~50ms total) for natural long-turn cadence."""
     import numpy as np
 
     sr = max(8000, int(sample_rate or 24000))
-    n_breath = max(128, int(sr * duration_ms / 1000.0))
-    n_pre = int(sr * 0.030)
-    n_post = int(sr * 0.040)
+    n_breath = max(96, int(sr * duration_ms / 1000.0))
+    n_pre = int(sr * 0.005)
+    n_post = int(sr * 0.006)
     rng = np.random.default_rng()
     raw = rng.normal(0.0, 1.0, size=n_breath).astype(np.float32)
     # 2-pass smoothing approximates soft vocal-tract filtered air without harsh white hiss.
@@ -381,6 +398,8 @@ class TextToSpeech:
                 elif self.engine == "edge":
                     if not self._speak_edge_with_fallback(text, seq):
                         self._speak_sapi(text, seq)
+                elif self.engine == "fast":
+                    self._speak_sapi(text, seq, fast=True)
                 else:
                     self._speak_sapi(text, seq)
             finally:
@@ -462,18 +481,20 @@ class TextToSpeech:
                     speed=k_speed,
                     lang=lang,
                 )
-                if idx > 0 and self.natural_breathing:
+                samples = _trim_pcm_silence(samples, sample_rate, keep_ms=14)
+                if idx > 0 and self.natural_breathing and len(clause) >= 65:
                     self._play_pcm(synthesize_soft_breath(sample_rate), sample_rate, seq)
                 self._play_pcm(samples, sample_rate, seq)
             return True
         except Exception:
             return False
 
-    def _speak_sapi(self, text: str, seq: int) -> None:
+    def _speak_sapi(self, text: str, seq: int, fast: bool = False) -> None:
         if self._sapi_voice is None or self._is_stale(seq):
             return
         try:
-            self._sapi_voice.Rate = max(-10, min(10, int(self.rate)))
+            target_rate = max(3, int(self.rate) + 2) if fast else int(self.rate)
+            self._sapi_voice.Rate = max(-10, min(10, target_rate))
             voices = self._sapi_voice.GetVoices()
             want_female = self.preset == "female"
             want_male = self.preset in {"male", "jarvis"}
@@ -513,6 +534,18 @@ class TextToSpeech:
 
         return asyncio.run(_fetch())
 
+    def _fetch_and_decode_edge(self, clause: str, voice: str, rate: str, pitch: str, seq: int):
+        mp3_bytes = self._fetch_edge_mp3(clause, voice, rate, pitch, seq)
+        if not mp3_bytes or self._is_stale(seq):
+            return b"", None, 24000
+        try:
+            pcm, sr = _decode_mp3_pcm(mp3_bytes)
+            if pcm is not None and len(pcm) > 0:
+                pcm = _trim_pcm_silence(pcm, sr, keep_ms=14)
+            return mp3_bytes, pcm, sr
+        except Exception:
+            return mp3_bytes, None, 24000
+
     def _speak_edge_with_fallback(self, text: str, seq: int) -> bool:
         try:
             voice, rate, pitch = self._resolved_edge_params()
@@ -520,36 +553,27 @@ class TextToSpeech:
             if not clauses:
                 return True
 
-            # Prefetch the next clause in parallel while the current clause is playing.
+            # Prefetch & decode the next clause in parallel while the current clause plays.
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                pending = pool.submit(self._fetch_edge_mp3, clauses[0], voice, rate, pitch, seq)
+                pending = pool.submit(self._fetch_and_decode_edge, clauses[0], voice, rate, pitch, seq)
                 for idx in range(len(clauses)):
                     if self._is_stale(seq):
                         return True
-                    mp3_bytes = pending.result()
+                    mp3_bytes, pcm, sr = pending.result()
                     if idx + 1 < len(clauses) and not self._is_stale(seq):
-                        pending = pool.submit(self._fetch_edge_mp3, clauses[idx + 1], voice, rate, pitch, seq)
+                        pending = pool.submit(self._fetch_and_decode_edge, clauses[idx + 1], voice, rate, pitch, seq)
                     if not mp3_bytes or self._is_stale(seq):
                         return False
 
-                    # Fast path: in-memory MP3 decode with PyAV -> sounddevice (zero temp files)
-                    played_memory = False
-                    try:
-                        pcm, sr = _decode_mp3_pcm(mp3_bytes)
-                        if pcm is not None and len(pcm) > 0:
-                            if idx > 0 and self.natural_breathing:
-                                import numpy as np
+                    if pcm is not None and len(pcm) > 0:
+                        if idx > 0 and self.natural_breathing and len(clauses[idx]) >= 65:
+                            import numpy as np
 
-                                breath = synthesize_soft_breath(sr)
-                                pcm = np.concatenate([breath, pcm])
-                            self._play_pcm(pcm, sr, seq)
-                            played_memory = True
-                    except Exception:
-                        played_memory = False
-
-                    if not played_memory:
-                        if not self._play_mp3_mci(mp3_bytes, seq):
-                            return False
+                            breath = synthesize_soft_breath(sr)
+                            pcm = np.concatenate([breath, pcm])
+                        self._play_pcm(pcm, sr, seq)
+                    elif not self._play_mp3_mci(mp3_bytes, seq):
+                        return False
             return True
         except Exception:
             return False

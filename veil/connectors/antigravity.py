@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -128,6 +131,7 @@ class AntigravityConnector:
         permission_mode: str = "auto",
         agent_name: str = "Veil",
         effort: str = "medium",
+        speech_mode: str = "all",
     ) -> None:
         self.mode = mode  # auto | agy_cli | sdk | conversation_service
         self.model = model
@@ -136,7 +140,29 @@ class AntigravityConnector:
         self.permission_mode = permission_mode
         self.agent_name = agent_name
         self.effort = (effort or "medium").lower().strip()
+        self.speech_mode = speech_mode
         self._http: httpx.Client | None = None
+        self._stream_session: _PersistentAgySession | None = None
+        self.on_progress: Callable[[str], None] | None = None
+        self.last_backend: str = ""
+        self.last_model: str = ""
+        self.last_flags: list[str] = []
+        self.last_first_event_ms: float | None = None
+        self.last_stream_error: str = ""
+
+    def reset_session(self) -> None:
+        """Reset conversation context for a new task while keeping connector state clean."""
+        if self._stream_session is not None:
+            self._stream_session.close()
+            self._stream_session = None
+
+    def close(self) -> None:
+        self.reset_session()
+        if self._http is not None and not self._http.is_closed:
+            try:
+                self._http.close()
+            except Exception:
+                pass
 
     def _client(self) -> httpx.Client:
         if self._http is None or self._http.is_closed:
@@ -217,7 +243,7 @@ class AntigravityConnector:
         history: list[dict[str, str]],
     ) -> AgentTurn:
         backend = self._choose_backend()
-        sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
+        sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
         hist_slice = history[-12:] if self.low_token else history[-24:]
         hist_text = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
         screen_line = (
@@ -234,8 +260,14 @@ class AntigravityConnector:
         )
 
         if backend == "conversation_service":
+            self.last_backend = "conversation_service"
+            self.last_model = self.model or "flash"
+            self.last_flags = []
             return self._run_conversation_service(base_prompt)
         if backend == "sdk":
+            self.last_backend = "sdk"
+            self.last_model = self.model or ""
+            self.last_flags = []
             return self._run_sdk(base_prompt, screenshot)
         if backend == "agy_cli":
             return self._run_agy_cli(base_prompt, screenshot)
@@ -310,28 +342,13 @@ class AntigravityConnector:
         raw = asyncio.run(_ask())
         return parse_agent_turn(raw)
 
-    def _run_agy_cli(self, prompt_text: str, screenshot: ScreenShot | None = None) -> AgentTurn:
-        cli = find_agy_cli()
-        if not cli:
-            raise RuntimeError("agy CLI is not installed on PATH.")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        tmp_img: str | None = None
-        full_prompt = prompt_text
-        if screenshot is not None and screenshot.jpeg_bytes:
-            try:
-                fd, tmp_img = tempfile.mkstemp(prefix="veil_screen_", suffix=".jpg")
-                with os.fdopen(fd, "wb") as f:
-                    f.write(screenshot.jpeg_bytes)
-                full_prompt = f"{prompt_text}\n[Current screenshot image file for inspection: {tmp_img}]"
-            except OSError:
-                tmp_img = None
-        args = [cli, "-p", full_prompt, "--disable-slash-commands", "--output-format", "text"]
+    def _build_agy_flags(self) -> list[str]:
+        flags: list[str] = []
         model_arg = (self.model or "").strip()
         # Validate against live `agy models` so legacy aliases ("flash"/"pro") never crash agy CLI.
         if model_arg:
             discovered = list_agy_models(force_refresh=False)
             if discovered and all(m["model"] != model_arg for m in discovered):
-                # Prefer matching family + requested effort if present
                 want_low = model_arg.lower()
                 eff_low = (self.effort or "medium").lower().replace("extra_high", "xhigh")
                 matched = next(
@@ -347,25 +364,77 @@ class AntigravityConnector:
                 )
                 model_arg = matched or ""
 
+        effort_map = {"low": "low", "medium": "medium", "high": "high", "extra_high": "xhigh", "xhigh": "xhigh"}
+        cli_effort = effort_map.get(self.effort, "low" if self.low_token else "medium")
         if model_arg:
-            args.extend(["--model", model_arg])
+            flags.extend(["--model", model_arg])
             # CRITICAL: agy rejects --effort when the chosen model ID already encodes effort (e.g. -high/-medium/-low/-xhigh).
             if not _EFFORT_SUFFIX_RE.search(model_arg):
-                effort_map = {"low": "low", "medium": "medium", "high": "high", "extra_high": "xhigh", "xhigh": "xhigh"}
-                cli_effort = effort_map.get(self.effort, "low" if self.low_token else "medium")
-                args.extend(["--effort", cli_effort])
+                flags.extend(["--effort", cli_effort])
         else:
-            effort_map = {"low": "low", "medium": "medium", "high": "high", "extra_high": "xhigh", "xhigh": "xhigh"}
-            cli_effort = effort_map.get(self.effort, "low" if self.low_token else "medium")
-            args.extend(["--effort", cli_effort])
+            flags.extend(["--effort", cli_effort])
 
         if self.permission_mode == "turbo":
-            args.append("--dangerously-skip-permissions")
+            flags.append("--dangerously-skip-permissions")
         elif self.permission_mode == "request_review":
-            args.extend(["--mode", "plan"])
+            flags.extend(["--mode", "plan"])
         else:
-            args.extend(["--mode", "auto"])
+            flags.extend(["--mode", "auto"])
+        return flags
+
+    def _run_agy_cli(self, prompt_text: str, screenshot: ScreenShot | None = None) -> AgentTurn:
+        cli = find_agy_cli()
+        if not cli:
+            raise RuntimeError("agy CLI is not installed on PATH.")
+        tmp_img: str | None = None
+        full_prompt = prompt_text
+        if screenshot is not None and screenshot.jpeg_bytes:
+            try:
+                fd, tmp_img = tempfile.mkstemp(prefix="veil_screen_", suffix=".jpg")
+                with os.fdopen(fd, "wb") as f:
+                    f.write(screenshot.jpeg_bytes)
+                full_prompt = f"{prompt_text}\n[Current screenshot image file for inspection: {tmp_img}]"
+            except OSError:
+                tmp_img = None
+
+        extra_flags = self._build_agy_flags()
+        self.last_flags = list(extra_flags)
+        self.last_model = (
+            extra_flags[extra_flags.index("--model") + 1]
+            if "--model" in extra_flags and extra_flags.index("--model") + 1 < len(extra_flags)
+            else ""
+        )
+        self.last_first_event_ms = None
+        self.last_stream_error = ""
         try:
+            # Prefer persistent stream-json session so agy keeps full conversation context across turns.
+            sig = (cli, tuple(extra_flags))
+            if self._stream_session is None or self._stream_session.signature != sig:
+                if self._stream_session is not None:
+                    self._stream_session.close()
+                self._stream_session = _PersistentAgySession(cli, extra_flags)
+            try:
+                raw_reply, first_ev_ms = self._stream_session.send_turn(
+                    full_prompt,
+                    timeout=90.0,
+                    on_event=self.on_progress,
+                )
+                self.last_first_event_ms = first_ev_ms
+                if raw_reply.strip():
+                    self.last_backend = "agy_cli_stream"
+                    return parse_agent_turn(raw_reply)
+                self.last_stream_error = "Persistent agy stream-json returned an empty response."
+            except Exception as exc:
+                self.last_stream_error = str(exc)
+                if self.on_progress:
+                    self.on_progress(f"Antigravity stream fallback ({type(exc).__name__}): {str(exc)[:100]}")
+                if self._stream_session is not None:
+                    self._stream_session.close()
+                    self._stream_session = None
+
+            self.last_backend = "agy_cli_oneshot"
+            t0 = time.monotonic()
+            args = [cli, "-p", full_prompt, "--disable-slash-commands", "--output-format", "text", *extra_flags]
             proc = subprocess.run(
                 args,
                 capture_output=True,
@@ -374,6 +443,7 @@ class AntigravityConnector:
                 timeout=90,
                 **no_window_kwargs(),
             )
+            self.last_first_event_ms = round((time.monotonic() - t0) * 1000.0, 1)
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "").strip()
                 raise RuntimeError(f"agy CLI returned {proc.returncode}: {err[:240]}")
@@ -383,4 +453,155 @@ class AntigravityConnector:
                 try:
                     os.remove(tmp_img)
                 except OSError:
+                    pass
+
+
+class _PersistentAgySession:
+    """Long-lived `agy --input-format stream-json --output-format stream-json` process."""
+
+    def __init__(self, cli_path: str, extra_flags: list[str]) -> None:
+        self.cli_path = cli_path
+        self.extra_flags = list(extra_flags)
+        self.signature = (cli_path, tuple(extra_flags))
+        self._proc: subprocess.Popen[str] | None = None
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._lock = threading.Lock()
+        self._reader_thread: threading.Thread | None = None
+
+    def _ensure_started(self) -> subprocess.Popen[str]:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self._lines = queue.Queue()
+        cmd = [
+            self.cli_path,
+            "-p",
+            "",
+            "--disable-slash-commands",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            *self.extra_flags,
+        ]
+        self._proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            **no_window_kwargs(),
+        )
+        proc = self._proc
+
+        def _read_stdout() -> None:
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    self._lines.put(line)
+            finally:
+                self._lines.put(None)
+
+        self._reader_thread = threading.Thread(target=_read_stdout, daemon=True)
+        self._reader_thread.start()
+        return self._proc
+
+    @staticmethod
+    def _extract_assistant_text(event: dict[str, Any]) -> str:
+        msg = event.get("message")
+        if isinstance(msg, dict):
+            content = msg.get("content")
+            if isinstance(content, list):
+                parts: list[str] = []
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                        parts.append(str(item["text"]))
+                if parts:
+                    return "\n".join(parts)
+            elif isinstance(content, str) and content.strip():
+                return content
+        if isinstance(event.get("result"), str):
+            return str(event["result"])
+        return ""
+
+    def send_turn(
+        self,
+        prompt_text: str,
+        timeout: float = 90.0,
+        on_event: Callable[[str], None] | None = None,
+    ) -> tuple[str, float | None]:
+        with self._lock:
+            proc = self._ensure_started()
+            assert proc.stdin is not None
+            t0 = time.monotonic()
+            first_event_ms: float | None = None
+            payload = json.dumps({"type": "user", "message": {"role": "user", "content": prompt_text}})
+            proc.stdin.write(payload + "\n")
+            proc.stdin.flush()
+
+            deadline = time.monotonic() + timeout
+            chunks: list[str] = []
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out waiting for persistent agy stream-json turn.")
+                try:
+                    raw_line = self._lines.get(timeout=min(remaining, 1.0))
+                except queue.Empty:
+                    if proc.poll() is not None:
+                        break
+                    continue
+                if raw_line is None:
+                    break
+                s = raw_line.strip()
+                if not s:
+                    continue
+                if first_event_ms is None:
+                    first_event_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                try:
+                    ev = json.loads(s)
+                except json.JSONDecodeError:
+                    chunks.append(s)
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                ev_type = str(ev.get("type") or "").lower()
+                if ev_type == "error":
+                    raise RuntimeError(str(ev.get("error") or ev.get("message") or "agy stream-json error"))
+                if ev_type == "assistant":
+                    txt = self._extract_assistant_text(ev)
+                    if txt:
+                        chunks.append(txt)
+                        if on_event:
+                            try:
+                                on_event(f"Antigravity: {txt.splitlines()[0][:96]}")
+                            except Exception:
+                                pass
+                elif ev_type == "result":
+                    if ev.get("is_error"):
+                        raise RuntimeError(str(ev.get("result") or "agy stream-json result error"))
+                    res_txt = self._extract_assistant_text(ev)
+                    if res_txt:
+                        return res_txt, first_event_ms
+                    return "\n".join(chunks), first_event_ms
+            return "\n".join(chunks), first_event_ms
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
                     pass

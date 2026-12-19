@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import collections
 import ctypes
+import json
 import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
 import numpy as np
@@ -137,6 +138,7 @@ class ExecutionResult:
     overlay_controls: list[UIAControl] | None = None
     highlight_box: tuple[int, int, int, int, str] | None = None
     verified: bool = True
+    perf: dict[str, Any] = field(default_factory=dict)
 
 
 class AgentRouter:
@@ -186,6 +188,7 @@ class AgentRouter:
         self._preferred_hwnd: int = 0
         self._cancel_requested = False
         self._codex: CodexConnector | None = None
+        self._antigravity: AntigravityConnector | None = None
 
     def update_config(self, config: VeilConfig) -> None:
         self.config = config
@@ -196,7 +199,7 @@ class AgentRouter:
             self._codex.model = config.model
 
     def reset_session(self) -> None:
-        """Erase all in-session conversation memory, browser/app links, carried plan steps, pinned refs, and Codex thread state."""
+        """Erase all in-session conversation memory, browser/app links, carried plan steps, pinned refs, and CLI sessions."""
         self.history.clear()
         self._session_tasks.clear()
         self._carried_steps.clear()
@@ -208,6 +211,8 @@ class AgentRouter:
         self.clear_numbered_controls()
         if self._codex is not None:
             self._codex.reset_session()
+        if self._antigravity is not None:
+            self._antigravity.reset_session()
 
     def pin_reference(self, label: str = "") -> dict[str, str]:
         """Silently capture the active display (Veil hidden via WDA stealth) and pin it for ongoing project turns."""
@@ -418,9 +423,9 @@ class AgentRouter:
             if plugin_ctx:
                 ctx.append({"role": "system", "content": plugin_ctx})
         if getattr(self.config, "enable_cdp", True) and not self._is_browser_control_allowed():
-            cdp_dom = self.cdp.dom_summary(max_items=16)
+            cdp_dom = self.cdp.dom_summary(max_items=32)
             if cdp_dom:
-                dom_items = ", ".join((cdp_dom.get("items") or [])[:12])
+                dom_items = ", ".join((cdp_dom.get("items") or [])[:24])
                 ctx.append(
                     {
                         "role": "system",
@@ -477,13 +482,17 @@ class AgentRouter:
             if hasattr(self.config, "screenshot_profile")
             else (1280, 78)
         )
-        stream_on = bool(getattr(self.config, "continuous_screen_stream", False))
+        stream_on = bool(
+            getattr(self.config, "continuous_screen_stream", False)
+            or getattr(self.config, "agent_mode", False)
+        )
         buf = getattr(self, "_frame_stream", None)
         if stream_on:
             from ..win32.screen import FrameStreamBuffer
 
+            stream_fps = float(getattr(self.config, "screen_stream_fps", 2.5) or 2.5)
             if buf is None:
-                buf = FrameStreamBuffer(self.screen, fps=1.0, max_frames=4)
+                buf = FrameStreamBuffer(self.screen, fps=stream_fps, max_frames=6)
                 self._frame_stream = buf
             buf.configure(monitor_index=mon_idx, max_dim=max_edge, jpeg_quality=jpeg_q)
             if not buf.running:
@@ -744,16 +753,19 @@ class AgentRouter:
         return models
 
     def _get_codex(self) -> CodexConnector:
+        sm = getattr(self.config, "speech_mode", "all")
         if self._codex is None:
             self._codex = CodexConnector(
                 model=self.config.model,
                 low_token=self.config.low_token_mode,
                 agent_name=self.config.agent_name,
+                speech_mode=sm,
             )
         else:
             self._codex.low_token = self.config.low_token_mode
             self._codex.agent_name = self.config.agent_name
             self._codex.model = self.config.model
+            self._codex.speech_mode = sm
         return self._codex
 
     def select_provider(self):
@@ -791,6 +803,39 @@ class AgentRouter:
                     cands.append(prov)
         return cands
 
+    def prewarm_visual_context(self) -> None:
+        """Read-only preparation during partial speech: track window and keep local frame cache warm."""
+        self.note_foreground_window()
+        if getattr(self.config, "continuous_screen_stream", False) or getattr(self.config, "agent_mode", False):
+            try:
+                self._capture_shot()
+            except Exception:
+                pass
+
+    def _get_antigravity(self) -> AntigravityConnector:
+        sm = getattr(self.config, "speech_mode", "all")
+        if self._antigravity is None:
+            self._antigravity = AntigravityConnector(
+                mode=self.config.antigravity_mode,
+                model=self.config.model,
+                api_key=self.config.resolve_api_key("gemini"),
+                low_token=self.config.low_token_mode,
+                permission_mode=self._effective_permission_mode(),
+                agent_name=self.config.agent_name,
+                effort=getattr(self.config, "thinking_effort", "medium"),
+                speech_mode=sm,
+            )
+        else:
+            self._antigravity.mode = self.config.antigravity_mode
+            self._antigravity.model = self.config.model
+            self._antigravity.api_key = self.config.resolve_api_key("gemini")
+            self._antigravity.low_token = self.config.low_token_mode
+            self._antigravity.permission_mode = self._effective_permission_mode()
+            self._antigravity.agent_name = self.config.agent_name
+            self._antigravity.effort = getattr(self.config, "thinking_effort", "medium")
+            self._antigravity.speech_mode = sm
+        return self._antigravity
+
     def _build_provider(self, name: str, model_override: str | None = None):
         chosen_model = self.config.model if model_override is None else model_override
         eff = getattr(self.config, "thinking_effort", "medium")
@@ -818,15 +863,17 @@ class AgentRouter:
                 agent_name=self.config.agent_name,
             )
         if name == "antigravity":
-            return AntigravityConnector(
-                mode=self.config.antigravity_mode,
-                model=chosen_model,
-                api_key=self.config.resolve_api_key("gemini"),
-                low_token=self.config.low_token_mode,
-                permission_mode=self._effective_permission_mode(),
-                agent_name=self.config.agent_name,
-                effort=eff,
-            )
+            if model_override is not None:
+                return AntigravityConnector(
+                    mode=self.config.antigravity_mode,
+                    model=chosen_model,
+                    api_key=self.config.resolve_api_key("gemini"),
+                    low_token=self.config.low_token_mode,
+                    permission_mode=self._effective_permission_mode(),
+                    agent_name=self.config.agent_name,
+                    effort=eff,
+                )
+            return self._get_antigravity()
         if name in ("gemini", "openai", "openrouter"):
             return OpenAICompatConnector(
                 name,
@@ -1059,7 +1106,7 @@ class AgentRouter:
         ctx_history = self._context_history()
         max_ctrl = 25 if self.config.low_token_mode else 45
         if getattr(self.config, "agent_mode", False) or self.pin_ref_mode:
-            steps = max(25, int(self.config.max_agent_steps))
+            steps = max(300, int(self.config.max_agent_steps))
         elif _is_multi_step_task(cmd_text):
             steps = max(12, int(self.config.max_agent_steps))
         else:
@@ -1120,14 +1167,136 @@ class AgentRouter:
         task_id = f"task-{self._active_task_seq}"
         task_title = cmd_text.strip().splitlines()[0][:52]
         task_started = time.time()
+        max_secs = max(60, int(getattr(self.config, "max_agent_minutes", 60) or 60) * 60)
+        override_px = 220 if (getattr(self.config, "agent_mode", False) or self.pin_ref_mode) else 75
         last_veil_cursor = _get_cursor_pos()
+
+        # Zero-PII task & turn latency instrumentation
+        perf: dict[str, Any] = {
+            "provider": getattr(provider, "id", ""),
+            "provider_name": getattr(provider, "name", ""),
+            "backend": "",
+            "model": getattr(provider, "model", "") or "",
+            "flags": [],
+            "capture_ms": 0.0,
+            "uia_ms": 0.0,
+            "first_event_ms": None,
+            "model_ms": 0.0,
+            "turns": 0,
+            "actions": 0,
+            "total_ms": 0.0,
+            "stream_error": "",
+        }
+        prev_turn_sig: tuple[str, ...] | None = None
+        stagnant_turns = 0
+        had_on_progress = hasattr(provider, "on_progress")
+        prev_on_progress = getattr(provider, "on_progress", None)
+        if had_on_progress and self.status_callback is not None:
+            provider.on_progress = self.status_callback
+
+        def _finalize_perf(action_count: int = 0) -> dict[str, Any]:
+            perf["total_ms"] = round((time.time() - task_started) * 1000.0, 1)
+            perf["actions"] = int(action_count)
+            if not perf["backend"]:
+                perf["backend"] = getattr(provider, "last_backend", "") or getattr(provider, "id", "")
+            if getattr(provider, "last_model", ""):
+                perf["model"] = getattr(provider, "last_model", "")
+            if getattr(provider, "last_flags", None):
+                perf["flags"] = list(getattr(provider, "last_flags", []))
+            if getattr(provider, "last_stream_error", ""):
+                perf["stream_error"] = str(getattr(provider, "last_stream_error", ""))
+            try:
+                from ..config import default_config_dir
+
+                perf_path = default_config_dir() / "perf.jsonl"
+                perf_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(perf_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), **perf}) + "\n")
+            except Exception:
+                pass
+            return perf
 
         self._emit_step(task_id, task_title, "running", 1, steps, f"Starting with {provider.name}", task_started)
 
+        try:
+            return self._run_with_provider_loop(
+                provider,
+                cmd_text,
+                source,
+                ctx_history,
+                max_ctrl,
+                steps,
+                task_id,
+                task_title,
+                task_started,
+                max_secs,
+                override_px,
+                last_veil_cursor,
+                needs_action,
+                multi_step,
+                use_delta,
+                perf,
+                _finalize_perf,
+            )
+        finally:
+            if had_on_progress:
+                provider.on_progress = prev_on_progress
+
+    def _run_with_provider_loop(
+        self,
+        provider,
+        cmd_text: str,
+        source: str,
+        ctx_history: list[dict[str, str]],
+        max_ctrl: int,
+        steps: int,
+        task_id: str,
+        task_title: str,
+        task_started: float,
+        max_secs: int,
+        override_px: int,
+        last_veil_cursor: tuple[int, int] | None,
+        needs_action: bool,
+        multi_step: bool,
+        use_delta: bool,
+        perf: dict[str, Any],
+        _finalize_perf: Callable[[], dict[str, Any]],
+    ) -> ExecutionResult:
+        last_reply = ""
+        last_shot_b64 = ""
+        executed_labels: list[str] = []
+        recorded_dicts: list[dict[str, Any]] = []
+        highlight: tuple[int, int, int, int, str] | None = None
+        pending_zoom_shot: ScreenShot | None = None
+        step_feedback: str = ""
+        multi_step_retries = 0
+        empty_action_retries = 0
+        prev_uia_win = ""
+        prev_uia_ctrls: list[UIAControl] | None = None
+        prev_turn_sig: tuple[str, ...] | None = None
+        stagnant_turns = 0
+
         for step_idx in range(steps):
+            actions_before_turn = len(executed_labels)
             if self._cancel_requested:
                 self._emit_step(task_id, task_title, "cancelled", step_idx + 1, steps, "Stopped by user", task_started)
-                return ExecutionResult(reply="Stopped.")
+                return ExecutionResult(reply="Stopped.", perf=_finalize_perf(len(executed_labels)))
+            if (time.time() - task_started) > max_secs:
+                self._emit_step(
+                    task_id,
+                    task_title,
+                    "done",
+                    step_idx + 1,
+                    steps,
+                    "Reached autonomous time budget",
+                    task_started,
+                )
+                return ExecutionResult(
+                    reply=last_reply or "Paused after reaching autonomous time budget.",
+                    highlight_box=highlight,
+                    verified=bool(executed_labels),
+                    perf=_finalize_perf(len(executed_labels)),
+                )
             if (
                 step_idx > 0
                 and getattr(self.config, "hardware_override_pause", True)
@@ -1137,7 +1306,7 @@ class AgentRouter:
                 if now_cursor is not None:
                     dx = abs(now_cursor[0] - last_veil_cursor[0])
                     dy = abs(now_cursor[1] - last_veil_cursor[1])
-                    if dx > 75 or dy > 75:
+                    if dx > override_px or dy > override_px:
                         self._emit_step(
                             task_id,
                             task_title,
@@ -1172,9 +1341,13 @@ class AgentRouter:
                 )
             )
             if use_visual:
+                t_cap = time.monotonic()
                 shot = pending_zoom_shot if pending_zoom_shot is not None else self._capture_shot()
+                perf["capture_ms"] = round(perf["capture_ms"] + (time.monotonic() - t_cap) * 1000.0, 1)
                 pending_zoom_shot = None
+                t_uia = time.monotonic()
                 win_title, controls = self._inspect_controls(max_ctrl=max_ctrl, shot=shot, timeout_sec=0.28)
+                perf["uia_ms"] = round(perf["uia_ms"] + (time.monotonic() - t_uia) * 1000.0, 1)
                 model_shot = self._prepare_model_shot(shot, controls)
                 last_shot_b64 = model_shot.jpeg_base64
                 disp_spec = format_display_spec(shot, quality=getattr(self.config, "screenshot_quality", "balanced"))
@@ -1198,6 +1371,10 @@ class AgentRouter:
             if step_feedback:
                 ctx = f"SELF-VERIFICATION: {step_feedback}\n\n{ctx}"
                 step_feedback = ""
+            if hasattr(self.config, "format_personal_context"):
+                personal_ctx = self.config.format_personal_context()
+                if personal_ctx:
+                    ctx = f"{personal_ctx}\n\n{ctx}"
             if multi_step:
                 done_txt = ", ".join(executed_labels[-8:]) if executed_labels else "none yet"
                 ctx = (
@@ -1218,6 +1395,9 @@ class AgentRouter:
                     cur_shot = shot
                     cur_controls = controls
                     cur_title = win_title
+                    need_fresh_visual = False
+                    paused_reason = ""
+                    batch_cap = 4 if getattr(self.config, "agent_mode", False) else 8
                     try:
                         zoom_result_shot: ScreenShot | None = None
                         for a_idx, act in enumerate(actions):
@@ -1247,7 +1427,25 @@ class AgentRouter:
                                 )
                                 last_veil_cursor = _get_cursor_pos()
                                 summaries.append(msg or f"Executed {act.action}.")
-                                if a_idx + 1 < len(actions) and act.action in {"click", "click_control", "click_number", "open"}:
+                                # CRITICAL: Stop blind batching right after launching/opening an app or tab so the AI
+                                # receives a fresh post-launch screenshot + UIA tree before clicking/typing inside it!
+                                has_more = a_idx + 1 < len(actions)
+                                if act.action in {"open", "open_in_browser", "new_tab"} and (has_more or multi_step or getattr(self.config, "agent_mode", False)):
+                                    need_fresh_visual = True
+                                    paused_reason = (
+                                        f"Stopped batch right after {label} so you see the newly opened window. "
+                                        f"Inspect this fresh screenshot & UIA controls, then execute the next step."
+                                    )
+                                    time.sleep(0.55)
+                                    break
+                                if has_more and len(summaries) >= batch_cap:
+                                    need_fresh_visual = True
+                                    paused_reason = (
+                                        f"Executed {len(summaries)} steps; inspect this fresh screenshot before continuing."
+                                    )
+                                    time.sleep(0.25)
+                                    break
+                                if has_more and act.action in {"click", "click_control", "click_number"}:
                                     time.sleep(0.08)
                                     cur_title, cur_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=cur_shot, timeout_sec=0.18)
 
@@ -1266,11 +1464,31 @@ class AgentRouter:
                                 ),
                             )
 
+                        if need_fresh_visual:
+                            fresh_shot = self._capture_shot()
+                            fresh_title, fresh_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=fresh_shot, timeout_sec=0.28)
+                            fresh_model_shot = self._prepare_model_shot(fresh_shot, fresh_controls)
+                            last_shot_b64 = fresh_model_shot.jpeg_base64
+                            unchanged_note = (
+                                "\n[Screen unchanged — verify target coordinates or use UIA/CDP controls.]"
+                                if not _visual_changed(_shot_signature(shot), _shot_signature(fresh_shot))
+                                else ""
+                            )
+                            fresh_ctx = format_controls_context(
+                                fresh_title,
+                                fresh_controls,
+                                max_items=max_ctrl,
+                                display_spec=format_display_spec(fresh_shot, quality=getattr(self.config, "screenshot_quality", "balanced")),
+                                shot=fresh_shot,
+                            ) + unchanged_note
+                            return True, f"{' '.join(summaries)} [{paused_reason}]", fresh_model_shot, fresh_ctx
+
                         return True, " ".join(summaries), None, ""
                     except Exception as exc:
                         codex_all_ok = False
                         return False, f"Action error: {exc}", None, ""
 
+                t_mod = time.monotonic()
                 turn = provider.plan_step(
                     cmd_text,
                     model_shot,
@@ -1279,6 +1497,10 @@ class AgentRouter:
                     tool_executor=_codex_exec,
                     effort=getattr(self.config, "thinking_effort", "medium"),
                 )
+                perf["model_ms"] = round(perf["model_ms"] + (time.monotonic() - t_mod) * 1000.0, 1)
+                perf["turns"] += 1
+                if perf["first_event_ms"] is None and getattr(provider, "last_first_event_ms", None) is not None:
+                    perf["first_event_ms"] = provider.last_first_event_ms
                 if turn.reply:
                     last_reply = turn.reply
                 if needs_action and (not codex_did_act or not codex_all_ok):
@@ -1295,9 +1517,38 @@ class AgentRouter:
                         )
                         continue
                     last_reply = f"Couldn't complete '{cmd_text}' cleanly."
+
+                turn_sig = tuple(executed_labels[actions_before_turn:])
+                if not turn_sig or turn_sig == prev_turn_sig:
+                    stagnant_turns += 1
+                else:
+                    stagnant_turns = 0
+                    prev_turn_sig = turn_sig
+
+                should_continue = (
+                    (multi_step or getattr(self.config, "agent_mode", False) or self.pin_ref_mode)
+                    and not getattr(turn, "done", True)
+                    and not self._cancel_requested
+                    and step_idx + 1 < steps
+                )
+                if should_continue:
+                    if stagnant_turns >= 2:
+                        last_reply = last_reply or "Stopped because consecutive turns made no new progress."
+                        break
+                    recent_progress = ", ".join(executed_labels[-4:]) if executed_labels else "none yet"
+                    step_feedback = (
+                        f"Progress so far ({len(executed_labels)} actions: {recent_progress}). "
+                        f"Continue working from this fresh screenshot and UIA state until '{cmd_text}' is verified complete."
+                    )
+                    continue
                 break
 
+            t_mod = time.monotonic()
             turn = provider.plan_step(cmd_text, model_shot, ctx, ctx_history)
+            perf["model_ms"] = round(perf["model_ms"] + (time.monotonic() - t_mod) * 1000.0, 1)
+            perf["turns"] += 1
+            if perf["first_event_ms"] is None and getattr(provider, "last_first_event_ms", None) is not None:
+                perf["first_event_ms"] = provider.last_first_event_ms
             if turn.reply:
                 last_reply = turn.reply
 
@@ -1394,7 +1645,7 @@ class AgentRouter:
         )
         self._record_history(cmd_text, final_reply)
         self._save_activity(source, provider.name, cmd_text, final_reply, executed_labels, last_shot_b64)
-        return ExecutionResult(reply=final_reply, highlight_box=highlight, verified=verified_ok)
+        return ExecutionResult(reply=final_reply, highlight_box=highlight, verified=verified_ok, perf=_finalize_perf(len(executed_labels)))
 
     def _execute_action(
         self,
@@ -1550,6 +1801,11 @@ class AgentRouter:
         if kind == "press" and (act.shortcut or act.text):
             if browser_allowed and browser_visible and in_veil_workspace:
                 return self.internal_browser.press_key(act.shortcut or act.text)
+            if use_cdp:
+                try:
+                    return self.cdp.press_key(act.shortcut or act.text)
+                except Exception:
+                    pass
             if self._preferred_hwnd and hasattr(self.input, "focus_window"):
                 self.input.focus_window(self._preferred_hwnd)
                 time.sleep(0.03)
@@ -1610,3 +1866,12 @@ class AgentRouter:
         self.reset_session()
         if self._codex is not None:
             self._codex.close()
+        if self._antigravity is not None:
+            self._antigravity.close()
+        buf = getattr(self, "_frame_stream", None)
+        if buf is not None:
+            try:
+                buf.stop()
+            except Exception:
+                pass
+            self._frame_stream = None

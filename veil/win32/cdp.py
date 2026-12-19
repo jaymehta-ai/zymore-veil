@@ -77,13 +77,20 @@ class CDPClient:
             pages = r.json()
             if not isinstance(pages, list):
                 return None
+            fallback: tuple[str, str, str] | None = None
             for item in pages:
                 if item.get("type") == "page" and item.get("webSocketDebuggerUrl"):
-                    return (
+                    cand = (
                         str(item["webSocketDebuggerUrl"]),
                         str(item.get("url") or ""),
                         str(item.get("title") or ""),
                     )
+                    if fallback is None:
+                        fallback = cand
+                    low_url = cand[1].lower()
+                    if low_url.startswith(("http://", "https://")):
+                        return cand
+            return fallback
         except Exception:
             return None
         return None
@@ -159,12 +166,18 @@ class CDPClient:
         hit = self.eval_js(
             f"""(() => {{
               const want = {want};
-              const els = Array.from(document.querySelectorAll('a, button, input, textarea, [role="button"], [role="link"]'));
-              const el = els.find(e => ((e.innerText || e.value || e.placeholder || e.getAttribute('aria-label') || '').toLowerCase().includes(want)));
+              const sel = 'a, button, input, textarea, [role="button"], [role="link"], [role="listitem"], [role="textbox"], [contenteditable="true"], [aria-label], [tabindex="0"]';
+              const els = Array.from(document.querySelectorAll(sel));
+              const visible = els.filter(e => {{
+                const r = e.getBoundingClientRect();
+                return r.width >= 4 && r.height >= 4;
+              }});
+              const el = visible.find(e => ((e.innerText || e.value || e.placeholder || e.getAttribute('aria-label') || '').toLowerCase().includes(want)));
               if (!el) return '';
+              el.scrollIntoView({{ block: 'center', inline: 'center' }});
               el.focus();
               el.click();
-              return (el.innerText || el.getAttribute('aria-label') || want).trim();
+              return (el.innerText || el.getAttribute('aria-label') || want).trim().slice(0, 60);
             }})()"""
         )
         if not hit:
@@ -172,42 +185,84 @@ class CDPClient:
         return f"Clicked '{hit}' via Chrome CDP."
 
     def type_text(self, text: str, submit: bool = False) -> str:
-        payload = json.dumps(text)
-        submit_js = "if (el.form) el.form.submit();" if submit else ""
-        ok = self.eval_js(
-            f"""(() => {{
+        focus_kind = self.eval_js(
+            """(() => {
               let el = document.activeElement;
-              if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !el.isContentEditable)) {{
-                el = document.querySelector('input[type="search"], input[name="q"], input[name="search_query"], textarea, input[type="text"], input:not([type])');
-              }}
-              if (!el) return false;
+              const isEditable = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || el.getAttribute('role') === 'textbox');
+              if (!isEditable) {
+                el = document.querySelector('[contenteditable="true"][role="textbox"], [contenteditable="true"], input[type="search"], input[name="q"], input[name="search_query"], input[placeholder*="Search" i], input[aria-label*="Search" i], textarea, input[type="text"], input:not([type])');
+              }
+              if (!el) return 'none';
               el.focus();
-              if (el.isContentEditable) el.textContent = {payload};
-              else el.value = {payload};
-              el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-              el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-              {submit_js}
-              return true;
-            }})()"""
+              el.click();
+              return (el.isContentEditable || el.getAttribute('role') === 'textbox') ? 'editable' : 'input';
+            })()"""
         )
-        if not ok:
-            self.send_cdp("Input.insertText", {"text": text})
+        if focus_kind == "none":
+            raise RuntimeError("No editable input found via CDP.")
+        # Always use Chromium Input.insertText so React / Lexical SPAs (Instagram, WhatsApp) update state.
+        self.send_cdp("Input.insertText", {"text": text})
+        if submit:
+            self.press_key("Enter")
         return ""
+
+    def press_key(self, key: str) -> str:
+        norm = (key or "").strip().lower()
+        key_map = {
+            "enter": ("Enter", 13),
+            "return": ("Enter", 13),
+            "escape": ("Escape", 27),
+            "esc": ("Escape", 27),
+            "tab": ("Tab", 9),
+            "backspace": ("Backspace", 8),
+        }
+        if norm not in key_map:
+            raise RuntimeError(f"CDP press_key unsupported for '{key}'.")
+        k_name, vk = key_map[norm]
+        for ev_type in ("keyDown", "keyUp"):
+            self.send_cdp(
+                "Input.dispatchKeyEvent",
+                {
+                    "type": ev_type,
+                    "key": k_name,
+                    "code": k_name,
+                    "windowsVirtualKeyCode": vk,
+                    "nativeVirtualKeyCode": vk,
+                },
+            )
+        return f"Pressed {k_name} via Chrome CDP."
 
     def scroll(self, delta: int) -> str:
         dy = -int((delta or 3) * 140)
         self.eval_js(f"window.scrollBy({{top: {dy}, behavior: 'smooth'}}); true;")
         return "Scrolled via Chrome CDP."
 
-    def dom_summary(self, max_items: int = 24) -> dict[str, Any] | None:
+    def dom_summary(self, max_items: int = 36) -> dict[str, Any] | None:
         page = self.active_page_ws()
         if page is None:
             return None
         try:
             items = self.eval_js(
-                f"""(() => Array.from(document.querySelectorAll('a, button, input, textarea, [role="button"]'))
-                  .slice(0, {int(max_items)})
-                  .map((el, i) => `[${{i+1}}] ${{el.tagName.toLowerCase()}}: ${{(el.innerText || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 48)}}`))()"""
+                f"""(() => {{
+                  const sel = 'a, button, input, textarea, [role="button"], [role="link"], [role="listitem"], [role="textbox"], [contenteditable="true"], [aria-label], [tabindex="0"]';
+                  const out = [];
+                  const seen = new Set();
+                  for (const el of document.querySelectorAll(sel)) {{
+                    if (out.length >= {int(max_items)}) break;
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight) continue;
+                    const label = (el.innerText || el.placeholder || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 48);
+                    if (!label && !el.isContentEditable && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') continue;
+                    const cx = Math.round(r.left + r.width / 2);
+                    const cy = Math.round(r.top + r.height / 2);
+                    const key = label + '@' + Math.round(cx / 10) + ',' + Math.round(cy / 10);
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    const role = el.getAttribute('role') || el.tagName.toLowerCase();
+                    out.push(`[${{out.length + 1}}] ${{role}}: ${{label || 'input'}} @(${{cx}},${{cy}})`);
+                  }}
+                  return out;
+                }})()"""
             )
             return {"url": page[1], "title": page[2], "items": items or []}
         except Exception:

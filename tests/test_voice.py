@@ -177,7 +177,7 @@ def test_tts_natural_breathing_waveform():
 
     breath = synthesize_soft_breath(sample_rate=24000, duration_ms=190, peak=0.022)
     assert breath.dtype == np.float32
-    assert len(breath) > 5000
+    assert 4500 <= len(breath) <= 5200
     assert 0.0 < float(np.max(np.abs(breath))) <= 0.025
 
 

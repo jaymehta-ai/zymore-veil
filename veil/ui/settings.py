@@ -238,10 +238,17 @@ class SettingsDialog(QWidget):
         except (TypeError, ValueError):
             self._config.target_monitor = 1
         self._config.tts_enabled = bool(d.get("tts_enabled", True))
+        sm = str(d.get("speech_mode") or "all").strip().lower()
+        self._config.speech_mode = sm if sm in {"all", "questions_only", "silent"} else "all"
         self._config.tts_preset = str(d.get("tts_preset") or "jarvis")
         self._config.tts_engine = str(d.get("tts_engine") or "edge")
         self._config.tts_voice = str(d.get("tts_voice") or "en-GB-OliverNeural").strip()
         self._config.kokoro_voice = str(d.get("kokoro_voice") or "bm_george").strip()
+        self._config.profile_first_name = str(d.get("profile_first_name") or "").strip()
+        self._config.profile_last_name = str(d.get("profile_last_name") or "").strip()
+        self._config.profile_email = str(d.get("profile_email") or "").strip()
+        self._config.profile_phone = str(d.get("profile_phone") or "").strip()
+        self._config.personal_context = str(d.get("personal_context") or "").strip()
         self._config.listen_meeting_audio = bool(d.get("listen_meeting_audio", False))
         self._config.stealth_capture = bool(d.get("stealth_capture", True))
         self._config.start_hidden = bool(d.get("start_hidden", False))

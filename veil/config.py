@@ -37,7 +37,7 @@ class VeilConfig:
 
     # Voice (STT & TTS)
     stt_engine: str = "faster-whisper"  # faster-whisper | openai | gemini
-    whisper_model: str = "base"  # tiny | base | base.en | small | medium | distil-large-v3
+    whisper_model: str = "base"  # tiny | base | base.en | small | medium | distil-large-v3 | large-v3-turbo
     whisper_device: str = "auto"  # auto | cpu | cuda
     custom_vocabulary: str = ""  # Comma-separated custom glossary terms for Whisper STT
     streaming_stt: bool = True
@@ -46,10 +46,11 @@ class VeilConfig:
     clipboard_paste_dictation: bool = True  # Fast save->paste->restore for longer chunks
     vad_engine: str = "silero"  # silero | rms
     vad_rms_threshold: float = 0.012
-    vad_silence_ms: int = 650
+    vad_silence_ms: int = 1150
     barge_in_enabled: bool = True
     tts_enabled: bool = True
-    tts_engine: str = "edge"  # elevenlabs | chatterbox | edge | kokoro | sapi | off
+    speech_mode: str = "all"  # all (Full Convo) | questions_only (Quiet actions, speak only if asking) | silent (Complete mute)
+    tts_engine: str = "edge"  # elevenlabs | chatterbox | edge | kokoro | sapi | fast | off
     tts_preset: str = "jarvis"  # female | male | jarvis | custom
     tts_voice: str = "en-GB-RyanNeural"
     kokoro_voice: str = "bm_george"
@@ -58,10 +59,18 @@ class VeilConfig:
     tts_rate: int = 1  # -10..10 for SAPI
     tts_natural_breathing: bool = True  # Soft intake breaths & natural pauses between sentences
 
+    # Personal Context & Autofill Profile (shared with attached CLIs)
+    profile_first_name: str = ""
+    profile_last_name: str = ""
+    profile_email: str = ""
+    profile_phone: str = ""
+    personal_context: str = ""
+
     # Vision, Screenshot Quality, Meeting audio & context
     screenshot_quality: str = "balanced"  # eco (960px/65) | balanced (1280px/80) | sharp (1600px/88)
     use_som_overlay: bool = True
-    continuous_screen_stream: bool = False  # Background 1 FPS ring buffer for instant visual context
+    continuous_screen_stream: bool = False  # Background 2.5 FPS ring buffer for instant live visual context
+    screen_stream_fps: float = 2.5  # 2-3 FPS default live capture rate when streaming screen to CLI
     delta_uia_trees: bool = True  # Send changed UIA elements between consecutive steps
     listen_meeting_audio: bool = False
     allow_internal_browser: bool = False  # User toggle allowing Veil to act inside its built-in browser
@@ -82,6 +91,7 @@ class VeilConfig:
     confirm_risky_actions: bool = True
     hardware_override_pause: bool = True  # Abort loop immediately if physical mouse/double-Esc intervenes
     max_agent_steps: int = 12
+    max_agent_minutes: int = 60  # Up to 60-minute continuous autonomous missions in Agent Mode
     bar_x: int | None = None
     bar_y: int | None = None
     update_manifest_url: str = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
@@ -145,6 +155,32 @@ class VeilConfig:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
         return target
+
+    def format_personal_context(self) -> str:
+        """Build a concise user profile & personal context block for attached CLIs and autofill."""
+        parts: list[str] = []
+        full_name = " ".join(
+            x.strip() for x in (self.profile_first_name, self.profile_last_name) if (x or "").strip()
+        ).strip()
+        if self.profile_first_name.strip():
+            parts.append(f"First Name: {self.profile_first_name.strip()}")
+        if self.profile_last_name.strip():
+            parts.append(f"Last Name: {self.profile_last_name.strip()}")
+        if full_name:
+            parts.append(f"Full Name: {full_name}")
+        if self.profile_email.strip():
+            parts.append(f"Email: {self.profile_email.strip()}")
+        if self.profile_phone.strip():
+            parts.append(f"Phone: {self.profile_phone.strip()}")
+        notes = (self.personal_context or "").strip()
+        if not parts and not notes:
+            return ""
+        lines = ["[User Personal Profile & Context — autofill forms with these details when relevant]"]
+        if parts:
+            lines.append(" | ".join(parts))
+        if notes:
+            lines.append(f"Personal Context: {notes}")
+        return "\n".join(lines)
 
     def resolve_api_key(self, provider: str) -> str:
         if self.api_key.strip():

@@ -537,7 +537,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     background: #141926;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
     padding: 8px;
-    z-index: 40;
+    z-index: 200;
   }
   .popover.open { display: block; }
   .popover.left { left: 0; width: 328px; overflow: visible; max-height: none; }
@@ -793,6 +793,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <span class="side-item-l"><span class="side-ic">⌘</span>Plugins</span>
           <span class="side-badge" id="plugCount">0</span>
         </button>
+        <button class="side-item" id="navContext" onclick="switchView('context')">
+          <span class="side-item-l"><span class="side-ic">🪪</span>Personal Context</span>
+        </button>
       </div>
 
       <input class="search" id="searchInput" placeholder="Search conversations…" oninput="renderChat()" />
@@ -840,7 +843,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <button class="pop-item" id="eff-extra_high" onclick="selectEffort('extra_high')"><span>Extra High</span><span class="pop-meta" id="effchk-extra_high"></span></button>
             </div>
             <!-- Permission Mode Popover -->
-            <div class="popover right" id="permPopover">
+            <div class="popover right" id="permPopover" onclick="event.stopPropagation()">
               <div class="pop-title"><span>Execution Safety Mode</span></div>
               <button class="pop-item" onclick="selectPermission('turbo')"><span>⚡ Turbo (Instant)</span><span class="pop-meta">No prompts</span></button>
               <button class="pop-item" onclick="selectPermission('auto')"><span>🛡 Auto (Balanced)</span><span class="pop-meta">Risky gate</span></button>
@@ -865,6 +868,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                   </button>
                 </div>
                 <div class="comp-right">
+                  <button class="agent-pill" id="speechBtn" title="Cycle Speech Mode: Speak All / Ask Only / Complete Mute" onclick="cycleSpeechMode()">🔊 Speak All</button>
                   <button class="agent-pill" id="agentModeBtn" title="Toggle Agent Mode: dictated tasks run autonomously until done" onclick="dashBridge.on_toggle_agent_mode()">⚡ Agent</button>
                   <button class="sel-pill" id="permBtn" onclick="togglePopover('permPopover', event)">
                     <span id="permLabel">🛡 Auto</span>
@@ -953,6 +957,38 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
       </section>
+
+      <!-- ── PERSONAL CONTEXT & AUTOFILL PROFILE VIEW ─────────────────────── -->
+      <section class="view-panel" id="viewContext">
+        <div class="hub-page">
+          <div class="hub-inner">
+            <div class="hub-hdr">
+              <h1>Personal Context &amp; Autofill Profile</h1>
+              <button class="btn btn-primary" onclick="savePersonalContext()">Save Context</button>
+            </div>
+            <p style="margin:0 0 12px 0;color:var(--muted);font-size:12.5px;">Shared across every attached CLI (Codex, Antigravity, Claude, OpenCode, Gemini) so forms autofill automatically without asking you for every detail.</p>
+            <div class="custom-plug-form" style="display:flex;">
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                <input id="ctxFirstName" placeholder="First Name (e.g. Jay)" />
+                <input id="ctxLastName" placeholder="Last Name (e.g. Mehta)" />
+                <input id="ctxEmail" placeholder="Email Address" />
+                <input id="ctxPhone" placeholder="Phone Number" />
+              </div>
+              <textarea id="ctxNotes" rows="5" placeholder="Personal context window (role, company, preferences, addresses, bio, etc.)"></textarea>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <label style="font-size:12px;color:var(--muted);">Voice Narration Mode:
+                  <select id="ctxSpeechMode" onchange="selectSpeechMode(this.value)" style="margin-left:6px;background:#0F172A;color:#F8FAFC;border:1px solid var(--line-strong);border-radius:8px;padding:4px 8px;">
+                    <option value="all">Full Conversation (Speak all actions)</option>
+                    <option value="questions_only">Ask Only (Silent actions, speak questions)</option>
+                    <option value="silent">Complete Mute (Silent execution)</option>
+                  </select>
+                </label>
+                <span id="ctxSavedHint" style="font-size:12px;color:#34D399;"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 </div>
@@ -1008,14 +1044,75 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   function switchView(view) {
     currentView = view;
-    ['chat', 'plugins', 'automations'].forEach(v => {
+    ['chat', 'plugins', 'automations', 'context'].forEach(v => {
       document.getElementById('view' + v.charAt(0).toUpperCase() + v.slice(1)).classList.toggle('active', v === view);
     });
     document.getElementById('navChat').classList.toggle('active', view === 'chat');
     document.getElementById('navPlugins').classList.toggle('active', view === 'plugins');
     document.getElementById('navAutomations').classList.toggle('active', view === 'automations');
-    const labels = { chat: 'Workspace Chat', plugins: 'Plugins', automations: 'Automations & Macros' };
+    document.getElementById('navContext').classList.toggle('active', view === 'context');
+    const labels = { chat: 'Workspace Chat', plugins: 'Plugins', automations: 'Automations & Macros', context: 'Personal Context' };
     document.getElementById('crumbView').textContent = labels[view] || 'Workspace';
+  }
+
+  let currentSpeechMode = 'all';
+  const SPEECH_MODE_META = {
+    all: '🔊 Speak All',
+    questions_only: '💬 Ask Only',
+    silent: '🔇 Mute'
+  };
+
+  function setSpeechModeUI(mode) {
+    currentSpeechMode = (mode && SPEECH_MODE_META[mode]) ? mode : 'all';
+    const btn = document.getElementById('speechBtn');
+    if (btn) {
+      btn.textContent = SPEECH_MODE_META[currentSpeechMode];
+      btn.classList.toggle('active', currentSpeechMode !== 'all');
+    }
+    const sel = document.getElementById('ctxSpeechMode');
+    if (sel) sel.value = currentSpeechMode;
+  }
+
+  function selectSpeechMode(mode) {
+    setSpeechModeUI(mode);
+    if (dashBridge && dashBridge.on_select_speech_mode) {
+      dashBridge.on_select_speech_mode(currentSpeechMode);
+    }
+  }
+
+  function cycleSpeechMode() {
+    const order = ['all', 'questions_only', 'silent'];
+    const next = order[(order.indexOf(currentSpeechMode) + 1) % order.length];
+    selectSpeechMode(next);
+  }
+
+  function setContextState(ctx) {
+    if (!ctx) return;
+    document.getElementById('ctxFirstName').value = ctx.first_name || '';
+    document.getElementById('ctxLastName').value = ctx.last_name || '';
+    document.getElementById('ctxEmail').value = ctx.email || '';
+    document.getElementById('ctxPhone').value = ctx.phone || '';
+    document.getElementById('ctxNotes').value = ctx.personal_context || '';
+    setSpeechModeUI(ctx.speech_mode || 'all');
+  }
+
+  function savePersonalContext() {
+    const payload = {
+      first_name: (document.getElementById('ctxFirstName').value || '').trim(),
+      last_name: (document.getElementById('ctxLastName').value || '').trim(),
+      email: (document.getElementById('ctxEmail').value || '').trim(),
+      phone: (document.getElementById('ctxPhone').value || '').trim(),
+      personal_context: (document.getElementById('ctxNotes').value || '').trim(),
+      speech_mode: currentSpeechMode,
+    };
+    if (dashBridge && dashBridge.on_save_context) {
+      dashBridge.on_save_context(JSON.stringify(payload));
+    }
+    const hint = document.getElementById('ctxSavedHint');
+    if (hint) {
+      hint.textContent = 'Saved & synced to all CLIs';
+      setTimeout(() => { hint.textContent = ''; }, 2500);
+    }
   }
 
   function startNewChat() {
@@ -1038,6 +1135,28 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     isBusy = !!busy;
     document.getElementById('busyDot').classList.toggle('active', isBusy);
     document.getElementById('sendBtn').disabled = isBusy;
+    if (!isBusy) {
+      clearRunningTasks();
+    }
+  }
+
+  function clearRunningTasks() {
+    const hadRunning = activeTasks.some(t => t.status === 'running');
+    if (hadRunning) {
+      activeTasks = activeTasks.filter(t => t.status !== 'running');
+      renderThreads();
+      renderChat();
+    }
+  }
+
+  function killTask(taskId, ev) {
+    if (ev) ev.stopPropagation();
+    activeTasks = activeTasks.filter(t => t.task_id !== taskId);
+    renderThreads();
+    renderChat();
+    if (dashBridge && dashBridge.on_kill_task) {
+      dashBridge.on_kill_task(taskId || '');
+    }
   }
 
   function setModelState(provider, model, fastModel, permMode, statuses, effort, agentMode) {
@@ -1076,16 +1195,22 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   function renderModelPopover() {
     const host = document.getElementById('modelList');
-    host.innerHTML = discoveredModels.map(p => {
+    host.innerHTML = discoveredModels.map((p, idx) => {
       const active = p.provider === modelState.provider && p.model === modelState.model;
       const badgeHtml = active
         ? `<span style="color:#38BDF8;font-weight:700;">${p.supports_effort === false ? '✓' : '› ✓'}</span>`
         : `<span class="cli-dot ${p.available ? 'on' : 'off'}">${p.available ? 'Ready' : 'Off'}</span>`;
-      return `<button class="pop-item ${active ? 'selected' : ''}" onmouseenter="openEffortSub(${p.supports_effort !== false})" onclick='selectModel(${JSON.stringify(p.provider)}, ${JSON.stringify(p.model)})'>
+      return `<button class="pop-item ${active ? 'selected' : ''}" onmouseenter="openEffortSub(${p.supports_effort !== false})" onclick="selectModelByIdx(${idx})">
         <div><div style="font-weight:600;">${esc(p.title)}</div><div class="pop-meta">${esc(p.sub || '')}</div></div>
         <span>${badgeHtml}</span>
       </button>`;
     }).join('');
+  }
+
+  function selectModelByIdx(idx) {
+    const p = discoveredModels[idx];
+    if (!p) return;
+    selectModel(p.provider, p.model);
   }
 
   function toggleModelPopover(ev) {
@@ -1133,7 +1258,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   function selectPermission(mode) {
     document.getElementById('permPopover').classList.remove('open');
-    dashBridge.on_select_permission(mode);
+    modelState.permission_mode = mode || 'auto';
+    const permNames = { turbo: '⚡ Turbo', auto: '🛡 Auto', request_review: '🔒 Review' };
+    document.getElementById('permLabel').textContent = permNames[modelState.permission_mode] || '🛡 Auto';
+    if (dashBridge && dashBridge.on_select_permission) {
+      dashBridge.on_select_permission(mode);
+    }
   }
 
   function onStepEvent(evt) {
@@ -1164,6 +1294,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="thread-row running" onclick="switchView('chat')">
           <span class="thread-title">${esc(t.title)}</span>
           <span class="run-dots">• ${t.step}/${t.total}</span>
+          <button class="btn" style="height:20px;padding:0 6px;font-size:10px;border-color:rgba(248,113,113,0.45);color:#FCA5A5;" title="Stop task" onclick="killTask('${esc(t.task_id)}', event)">✕</button>
         </div>
       `).join('');
     } else {
@@ -1194,7 +1325,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="step-accordion open">
           <button class="step-acc-hdr" onclick="this.parentElement.classList.toggle('open')">
             <span>Worked for ${t.elapsed_sec || 0}s · ○ ${t.step}/${t.total} steps</span>
-            <span>▾</span>
+            <span style="display:flex;align-items:center;gap:8px;">
+              <span style="color:#FCA5A5;font-size:11px;font-weight:600;cursor:pointer;" onclick="killTask('${esc(t.task_id)}', event)">Stop ✕</span>
+              <span>▾</span>
+            </span>
           </button>
           <div class="step-acc-body" style="display:block;">${esc(t.detail || 'Planning next step…')}</div>
         </div>

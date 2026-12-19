@@ -54,11 +54,12 @@ def build_whisper_prompt(
     custom_vocabulary: str = "",
     active_window: str = "",
 ) -> str:
-    # Keep prompt concise so Whisper doesn't hallucinate unused app names on short/quiet audio.
+    # Keep prompt ultra-concise so Whisper spells Veil/wake-word accurately without hallucinating unused apps.
+    who = (agent_name or "").strip() or "Veil"
     vocab = ", ".join(t.strip() for t in (custom_vocabulary or "").split(",") if t.strip())
     if not vocab:
-        return ""
-    parts = [f"Commands for {agent_name or 'Veil'}: {vocab}."]
+        return f"{who}."
+    parts = [f"Commands for {who}: {vocab}."]
     if active_window:
         parts.append(f"Window: {active_window[:48]}.")
     return " ".join(parts)
@@ -271,7 +272,8 @@ class SpeechToText:
         model = self._get_whisper_model()
         # Default to English for speed & accuracy (skips slow per-clip language auto-detect).
         resolved_lang = None if language == "auto" else (language or "en")
-        use_beam = 3 if (final and self._loaded_device == "cuda") else 1
+        fast_turbo = "turbo" in (self.model_size or "").lower() or "distil" in (self.model_size or "").lower()
+        use_beam = 1 if (not final or fast_turbo) else (3 if self._loaded_device == "cuda" else 1)
         kwargs: dict[str, Any] = {
             "language": resolved_lang,
             "beam_size": use_beam,

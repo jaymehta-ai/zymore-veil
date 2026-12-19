@@ -1053,3 +1053,397 @@ def test_multistep_workflow_prevents_premature_done():
     assert "ACTIVE MULTI-STEP GOAL" in seen_ctx[0]
     assert "does NOT complete the full multi-step goal" in seen_ctx[1]
     assert "yash" in res.reply.lower() or "sent" in res.reply.lower()
+
+
+def test_codex_post_open_batch_barrier_and_maximize_veil(monkeypatch):
+    from veil.connectors.base import AgentAction, AgentTurn
+    from veil.connectors.codex import CodexConnector
+    from veil.connectors.local_commands import match_local_command
+    from veil.voice.stt import build_whisper_prompt
+    from veil.win32.screen import ScreenShot
+
+    # 1. Maximize / minimize Veil hits 0ms local fast-path
+    m_max = match_local_command("Okay, maximize veil")
+    assert m_max.handled and m_max.ui_command == "maximize_veil"
+    m_self = match_local_command("maximize yourself")
+    assert m_self.handled and m_self.ui_command == "maximize_veil"
+    m_min = match_local_command("minimize veil")
+    assert m_min.handled and m_min.ui_command == "minimize_veil"
+
+    # 2. Whisper prompt keeps agent name without bloated app list
+    assert build_whisper_prompt("Veil") == "Veil."
+
+    # 3. Codex batching stops right after open(WhatsApp) & returns fresh post-launch screenshot
+    captures = {"n": 0}
+    executed: list[str] = []
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "WhatsApp" if captures["n"] >= 2 else "Desktop"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "WhatsApp" if captures["n"] >= 2 else "Desktop"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return ("WhatsApp" if captures["n"] >= 2 else "Desktop"), []
+
+    class StubScreen:
+        def capture(self, **kwargs):
+            captures["n"] += 1
+            return ScreenShot(1920, 1080, 0, 0, b"", f"SHOT{captures['n']}".encode(), image_width=1280, image_height=720)
+
+    class FakeCodex(CodexConnector):
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history, tool_executor=None, effort="medium"):
+            # Blindly sends open + click + type in ONE batch
+            ok, msg, next_shot, next_ctx = tool_executor(
+                [
+                    AgentAction(action="open", target="WhatsApp"),
+                    AgentAction(action="click", x=100, y=100),
+                    AgentAction(action="type", text="yash"),
+                ]
+            )
+            assert ok is True
+            assert "Stopped batch right after open(WhatsApp)" in msg
+            assert next_shot is not None and next_shot.jpeg_bytes == b"SHOT2"
+            assert "WhatsApp" in next_ctx
+            # Subsequent call with fresh coordinates executes cleanly
+            ok2, _, _, _ = tool_executor([AgentAction(action="type", text="hi this is veil")])
+            assert ok2 is True
+            return AgentTurn(reply="Sent hi this is veil to Yash.", actions=[], done=True)
+
+    router = AgentRouter(VeilConfig(agent_mode=True, hardware_override_pause=False), uia=StubUIA(), screen=StubScreen())
+    router._execute_action = lambda act, **kw: (executed.append(f"{act.action}:{act.target or act.text}"), "ok")[1]
+    monkeypatch.setattr(router, "_candidate_providers", lambda: [FakeCodex()])
+
+    res = router.run_command("open whatsapp search for yash and send him hi this is veil")
+    assert "Yash" in res.reply
+    assert executed == ["open:WhatsApp", "type:hi this is veil"]
+
+
+def test_jarvis_25fps_codex_multiturn_and_persistent_agy(monkeypatch):
+    from veil.config import VeilConfig
+    from veil.connectors.antigravity import _PersistentAgySession
+    from veil.connectors.base import AgentAction, AgentTurn
+    from veil.connectors.codex import CodexConnector
+    from veil.win32.screen import FrameStreamBuffer, ScreenShot
+
+    # 1. Config & FrameStreamBuffer default to 2.5 FPS and 60-minute autonomous budget
+    cfg = VeilConfig(agent_mode=True, hardware_override_pause=False)
+    assert cfg.screen_stream_fps == 2.5
+    assert cfg.max_agent_minutes == 60
+
+    class DummyScreen:
+        def capture(self, **kwargs):
+            return ScreenShot(1920, 1080, 0, 0, b"", b"STREAM", image_width=1280, image_height=720)
+
+    buf = FrameStreamBuffer(DummyScreen())
+    assert abs(buf._interval - (1.0 / 2.5)) < 1e-6
+
+    # 2. Codex keeps looping in agent_mode when turn.done=False until turn.done=True
+    turns = {"n": 0}
+    step_limits: list[int] = []
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Photoshop"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Photoshop"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Photoshop", []
+
+    class MultiTurnCodex(CodexConnector):
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history, tool_executor=None, effort="medium"):
+            turns["n"] += 1
+            if turns["n"] == 1:
+                tool_executor([AgentAction(action="click", x=200, y=300)])
+                return AgentTurn(reply="Drawn base shape, continuing.", actions=[], done=False)
+            tool_executor([AgentAction(action="press", target="ctrl+s")])
+            return AgentTurn(reply="Logo design completed.", actions=[], done=True)
+
+    router = AgentRouter(cfg, uia=StubUIA(), screen=DummyScreen())
+    router.step_callback = lambda ev: step_limits.append(int(ev.get("total", 0)))
+    router._execute_action = lambda act, **kw: "ok"
+    monkeypatch.setattr(router, "_candidate_providers", lambda: [MultiTurnCodex()])
+
+    res = router.run_command("open photoshop and create a minimalist logo")
+    try:
+        assert turns["n"] == 2
+        assert "Logo design completed." in res.reply
+        assert max(step_limits) >= 300
+    finally:
+        if getattr(router, "_frame_stream", None) is not None:
+            router._frame_stream.stop()
+
+    # 3. Persistent agy stream-json session parses assistant + result NDJSON events
+    import io
+    import json as _json
+
+    class FakeStdin:
+        def __init__(self):
+            self.written: list[str] = []
+
+        def write(self, data: str):
+            self.written.append(data)
+
+        def flush(self):
+            pass
+
+        def close(self):
+            pass
+
+    out_lines = [
+        _json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": '{"reply":"Working","actions":[],"done":false}'}]}}),
+        _json.dumps({"type": "result", "result": '{"reply":"All done","actions":[],"done":true}'}),
+    ]
+
+    class FakePopen:
+        def __init__(self, *args, **kwargs):
+            self.stdin = FakeStdin()
+            self.stdout = io.StringIO("\n".join(out_lines) + "\n")
+            self.stderr = io.StringIO("")
+            self._rc = None
+
+        def poll(self):
+            return self._rc
+
+        def terminate(self):
+            self._rc = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr("veil.connectors.antigravity.subprocess.Popen", FakePopen)
+    sess = _PersistentAgySession("agy.exe", ["--mode", "auto"])
+    raw, _first_ms = sess.send_turn("test prompt", timeout=5.0)
+    sess.close()
+    assert "All done" in raw
+
+
+def test_tts_tight_gaps_vad_silence_and_cdp_spa_controls(monkeypatch):
+    import numpy as np
+    from veil.config import VeilConfig
+    from veil.voice.tts import _trim_pcm_silence, synthesize_soft_breath
+    from veil.win32.cdp import CDPClient
+
+    # 1. End-of-speech pause raised to 1150ms so mid-sentence pauses don't cut off
+    assert VeilConfig().vad_silence_ms >= 1100
+
+    # 2. Tight breath (<70ms total) and dead-air trimming for natural human pacing
+    breath = synthesize_soft_breath(24000)
+    assert len(breath) < int(24000 * 0.08)
+    padded = np.concatenate([np.zeros(4800, dtype=np.float32), np.full(1200, 0.2, dtype=np.float32), np.zeros(4800, dtype=np.float32)])
+    trimmed = _trim_pcm_silence(padded, 24000, keep_ms=10)
+    assert len(trimmed) < 2000
+
+    # 3. CDP prefers https:// tab over chrome:// and uses Input.insertText + press_key
+    cdp = CDPClient(port=9222)
+    sent: list[tuple[str, dict]] = []
+
+    class FakeResp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return [
+                {"type": "page", "url": "chrome://newtab/", "title": "New Tab", "webSocketDebuggerUrl": "ws://1"},
+                {"type": "page", "url": "https://www.instagram.com/direct/inbox/", "title": "Inbox", "webSocketDebuggerUrl": "ws://2"},
+            ]
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def get(self, url):
+            return FakeResp()
+
+    monkeypatch.setattr("veil.win32.cdp.httpx.Client", FakeClient)
+    ws = cdp.active_page_ws()
+    assert ws is not None and ws[0] == "ws://2"
+
+    monkeypatch.setattr(cdp, "eval_js", lambda expr, timeout=3.0: "editable")
+    monkeypatch.setattr(cdp, "send_cdp", lambda method, params=None, timeout=3.0: sent.append((method, params or {})) or {})
+    cdp.type_text("hi yash", submit=True)
+    assert sent[0] == ("Input.insertText", {"text": "hi yash"})
+    assert any(m == "Input.dispatchKeyEvent" and p.get("key") == "Enter" for m, p in sent)
+
+
+def test_perf_instrumentation_codex_multistep_and_antigravity_lifecycle(monkeypatch, tmp_path):
+    from veil.config import VeilConfig
+    from veil.connectors.antigravity import AntigravityConnector
+    from veil.connectors.base import AgentAction, AgentTurn
+    from veil.connectors.codex import CodexConnector
+    from veil.win32.screen import FrameStreamBuffer, ScreenShot
+
+    # 1. gemini-helium-low reaches agy CLI flags verbatim
+    monkeypatch.setattr(
+        "veil.connectors.antigravity.list_agy_models",
+        lambda force_refresh=False: [{"model": "gemini-helium-low", "title": "Helium Low"}],
+    )
+    agy = AntigravityConnector(model="gemini-helium-low", effort="low", permission_mode="auto")
+    assert agy._build_agy_flags() == ["--model", "gemini-helium-low", "--mode", "auto"]
+
+    # 2. Normal multi_step request (agent_mode=False) continues Codex when done=False & emits zero-PII perf
+    turns = {"n": 0}
+    progress_msgs: list[str] = []
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Chrome"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Chrome"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Chrome", []
+
+    class DummyScreen:
+        def capture(self, **kwargs):
+            return ScreenShot(1920, 1080, 0, 0, b"", b"SHOT", image_width=1280, image_height=720)
+
+    class NormalMultiStepCodex(CodexConnector):
+        last_backend = "codex_app_server"
+        last_model = "gpt-5.4"
+        last_flags = ["--effort", "medium"]
+        last_first_event_ms = 42.0
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history, tool_executor=None, effort="medium"):
+            turns["n"] += 1
+            if turns["n"] == 1:
+                tool_executor([AgentAction(action="open", target="Chrome")])
+                return AgentTurn(reply="Opened Chrome, continuing.", actions=[], done=False)
+            tool_executor([AgentAction(action="type", text="hello")])
+            return AgentTurn(reply="Sent hello.", actions=[], done=True)
+
+    cfg = VeilConfig(agent_mode=False, hardware_override_pause=False)
+    router = AgentRouter(cfg, uia=StubUIA(), screen=DummyScreen(), status_callback=progress_msgs.append)
+    router._execute_action = lambda act, **kw: "ok"
+    monkeypatch.setattr(router, "_candidate_providers", lambda: [NormalMultiStepCodex()])
+    res = router.run_command("open chrome and type hello")
+    assert turns["n"] == 2
+    assert res.perf["turns"] == 2
+    assert res.perf["actions"] == 2
+    assert res.perf["backend"] == "codex_app_server"
+    assert res.perf["first_event_ms"] == 42.0
+    assert "capture_ms" in res.perf and "uia_ms" in res.perf and "total_ms" in res.perf
+
+    # 3. No-progress guard stops stagnant loops cleanly after 2 repeated empty/identical turns
+    class StagnantCodex(CodexConnector):
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, screenshot, controls_text, history, tool_executor=None, effort="medium"):
+            tool_executor([AgentAction(action="click", x=10, y=10)])
+            return AgentTurn(reply="Trying again", actions=[], done=False)
+
+    stagnant_router = AgentRouter(VeilConfig(agent_mode=True, hardware_override_pause=False), uia=StubUIA(), screen=DummyScreen())
+    stagnant_router._execute_action = lambda act, **kw: "ok"
+    monkeypatch.setattr(stagnant_router, "_candidate_providers", lambda: [StagnantCodex()])
+    stag_res = stagnant_router.run_command("open chrome and click button")
+    assert stag_res.perf["turns"] == 3  # turn 1 sets sig, turn 2 & 3 repeat -> stops at stagnant_turns == 2
+    stagnant_router.close()
+
+    # 4. Router.close() closes owned AntigravityConnector and stops FrameStreamBuffer
+    closed = {"agy": False, "buf": False}
+
+    class FakeAgy:
+        def reset_session(self):
+            pass
+
+        def close(self):
+            closed["agy"] = True
+
+    class FakeBuf:
+        def stop(self):
+            closed["buf"] = True
+
+    router._antigravity = FakeAgy()
+    router._frame_stream = FakeBuf()
+    router.close()
+    assert closed == {"agy": True, "buf": True}
+
+
+def test_personal_context_autofill_and_speech_modes(monkeypatch):
+    from veil.config import VeilConfig
+    from veil.connectors.base import AgentTurn, build_system_prompt
+    from veil.voice.tts import split_speech_clauses
+
+    # 1. Personal profile formats cleanly for attached CLIs
+    cfg = VeilConfig(
+        profile_first_name="Jay",
+        profile_last_name="Mehta",
+        profile_email="jay@zymore.tech",
+        profile_phone="+91-9999999999",
+        personal_context="Founder at Zymore",
+        speech_mode="questions_only",
+    )
+    ctx_block = cfg.format_personal_context()
+    assert "Jay Mehta" in ctx_block
+    assert "jay@zymore.tech" in ctx_block
+    assert "Founder at Zymore" in ctx_block
+
+    # 2. Speech mode switches between AGENT.md and AGENT_QUIET.md
+    quiet_prompt = build_system_prompt(compact=False, agent_name="Veil", speech_mode="questions_only")
+    assert "Quiet Execution Mode" in quiet_prompt
+    full_prompt = build_system_prompt(compact=False, agent_name="Veil", speech_mode="all")
+    assert "Quiet Execution Mode" not in full_prompt
+
+    # 3. Router passes personal context into model turn
+    seen_ctx: list[str] = []
+
+    class StubUIA:
+        def foreground_info(self):
+            return 1, "Chrome"
+
+        def resolve_target_window(self, **kwargs):
+            return 1, "Chrome"
+
+        def list_open_windows(self):
+            return []
+
+        def list_controls(self, **kwargs):
+            return "Chrome", []
+
+    class FakeProv:
+        id = "mock"
+        name = "Mock"
+
+        def status(self):
+            return None
+
+        def plan_step(self, prompt, shot, controls_text, history):
+            seen_ctx.append(controls_text)
+            return AgentTurn(reply="Done.", actions=[], done=True)
+
+    router = AgentRouter(cfg, uia=StubUIA())
+    monkeypatch.setattr(router, "_candidate_providers", lambda: [FakeProv()])
+    router.run_command("What is my email address?")
+    assert seen_ctx and "jay@zymore.tech" in seen_ctx[0]
+
+    # 4. Short/medium replies stay in a single TTS call (zero inter-clause gap)
+    assert len(split_speech_clauses("Opened Chrome. Ready for your next command.")) == 1

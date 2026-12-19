@@ -403,6 +403,7 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
             <option value="small">small (Multilingual accuracy)</option>
             <option value="medium">medium (Heavy)</option>
             <option value="distil-large-v3">distil-large-v3 (Best English)</option>
+            <option value="large-v3-turbo">large-v3-turbo (Fastest High-Accuracy)</option>
           </select>
         </div>
         <div class="row">
@@ -423,11 +424,11 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div>
             <div class="row-label">End-of-speech pause</div>
-            <div class="row-sub" id="vadPauseLabel">Wait 0.9s of silence before sending</div>
+            <div class="row-sub" id="vadPauseLabel">Wait 1.15s of silence before sending</div>
           </div>
           <div style="display:flex; align-items:center; gap:10px; width:245px;">
-            <input id="vad_silence_ms" type="range" min="300" max="3000" step="100" value="900" style="flex:1; accent-color:#38BDF8;" />
-            <span id="vadPauseVal" style="font-size:12px; color:#7DD3FC; min-width:44px; text-align:right;">0.9s</span>
+            <input id="vad_silence_ms" type="range" min="300" max="3000" step="100" value="1150" style="flex:1; accent-color:#38BDF8;" />
+            <span id="vadPauseVal" style="font-size:12px; color:#7DD3FC; min-width:44px; text-align:right;">1.15s</span>
           </div>
         </div>
         <div class="row">
@@ -461,8 +462,20 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
           <select id="tts_engine">
             <option value="edge">Edge Neural (Fluent online + SAPI fallback)</option>
             <option value="kokoro">Kokoro ONNX (Natural offline neural)</option>
+            <option value="fast">Instant Local (Zero-delay SAPI)</option>
             <option value="sapi">Windows SAPI (Basic offline)</option>
             <option value="off">Off</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Speech &amp; narration mode</div>
+            <div class="row-sub">Speak all actions, ask questions only, or complete mute</div>
+          </div>
+          <select id="speech_mode">
+            <option value="all">Full Conversation (Speak all actions)</option>
+            <option value="questions_only">Ask Only (Silent actions, speak questions)</option>
+            <option value="silent">Complete Mute (Silent execution)</option>
           </select>
         </div>
         <div class="row">
@@ -557,6 +570,35 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div>
+      <div class="section-label">Personal Context &amp; Autofill Profile</div>
+      <div class="card">
+        <div class="row">
+          <div class="row-label">First name</div>
+          <input type="text" id="profile_first_name" placeholder="Jay" />
+        </div>
+        <div class="row">
+          <div class="row-label">Last name</div>
+          <input type="text" id="profile_last_name" placeholder="Mehta" />
+        </div>
+        <div class="row">
+          <div class="row-label">Email address</div>
+          <input type="text" id="profile_email" placeholder="you@example.com" />
+        </div>
+        <div class="row">
+          <div class="row-label">Phone number</div>
+          <input type="text" id="profile_phone" placeholder="+91 ..." />
+        </div>
+        <div class="row" style="align-items:flex-start;">
+          <div>
+            <div class="row-label">Personal context window</div>
+            <div class="row-sub">Shared with all attached CLIs &amp; autofill</div>
+          </div>
+          <textarea id="personal_context" rows="3" style="width:280px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);border-radius:8px;color:#F8FAFC;padding:6px 8px;font-size:12px;" placeholder="Role, company, preferences, addresses..."></textarea>
+        </div>
+      </div>
+    </div>
+
+    <div>
       <div class="section-label">App Updates &amp; Version</div>
       <div class="card">
         <div class="row">
@@ -610,7 +652,7 @@ function hydrate(payload) {
   }
 
   const c = payload.config || {};
-  for (const id of ["agent_name","wake_word","provider","model","api_key","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url"]) {
+  for (const id of ["agent_name","wake_word","provider","model","api_key","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
@@ -675,7 +717,7 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 
 function collect() {
   const data = {};
-  for (const id of ["agent_name","wake_word","provider","model","api_key","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url"]) {
+  for (const id of ["agent_name","wake_word","provider","model","api_key","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     data[id] = document.getElementById(id).value;
   }
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 900);

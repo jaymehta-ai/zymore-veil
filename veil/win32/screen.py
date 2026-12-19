@@ -258,20 +258,20 @@ class ScreenCapture:
 
 
 class FrameStreamBuffer:
-    """Optional background ring buffer capturing ~1 FPS so visual turns get an instant fresh frame."""
+    """Background ring buffer capturing 2-3 FPS so visual turns get an instant live frame."""
 
     def __init__(
         self,
         capturer: ScreenCapture | None = None,
-        fps: float = 1.0,
-        max_frames: int = 4,
+        fps: float = 2.5,
+        max_frames: int = 6,
     ) -> None:
         import collections
         import threading
         import time
 
         self._capturer = capturer or ScreenCapture()
-        self._interval = 1.0 / max(0.2, min(4.0, float(fps)))
+        self._interval = 1.0 / max(0.2, min(5.0, float(fps)))
         self._buf: collections.deque[tuple[float, ScreenShot]] = collections.deque(maxlen=max(1, max_frames))
         self._lock = threading.Lock()
         self._stop = threading.Event()

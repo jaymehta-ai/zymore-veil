@@ -1,4 +1,4 @@
 """Veil — Windows-native, stealth-capable, two-way voice & vision desktop agent."""
 
-__version__ = "0.2.4"
+__version__ = "0.2.5"
 __app_name__ = "Veil"

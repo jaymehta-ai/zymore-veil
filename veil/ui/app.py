@@ -333,6 +333,9 @@ class VeilApplication:
         self.dashboard.permission_changed.connect(self._on_workspace_permission_changed)
         self.dashboard.agent_mode_toggled.connect(self._on_workspace_agent_mode_toggled)
         self.dashboard.refresh_models_requested.connect(self._refresh_workspace_models)
+        self.dashboard.kill_task_requested.connect(self.kill_task_by_id)
+        self.dashboard.context_saved.connect(self._on_workspace_context_saved)
+        self.dashboard.speech_mode_changed.connect(self._on_workspace_speech_mode_changed)
         self.dashboard.run_macro_requested.connect(self._on_run_macro)
         self.dashboard.save_macro_requested.connect(self._on_save_macro)
         self.meet_win.ask_question.connect(self._run_meet_question)
@@ -658,6 +661,45 @@ class VeilApplication:
         )
         self.dashboard.refresh_macros()
         self.bar.show_reply(f"Saved zero-LLM macro '{saved.name}'.")
+
+    def _on_workspace_context_saved(self, raw_json: str) -> None:
+        try:
+            d = json.loads(raw_json or "{}")
+        except json.JSONDecodeError:
+            return
+        self.config.profile_first_name = str(d.get("first_name") or "").strip()
+        self.config.profile_last_name = str(d.get("last_name") or "").strip()
+        self.config.profile_email = str(d.get("email") or "").strip()
+        self.config.profile_phone = str(d.get("phone") or "").strip()
+        self.config.personal_context = str(d.get("personal_context") or "").strip()
+        sm = str(d.get("speech_mode") or self.config.speech_mode or "all").strip().lower()
+        if sm in {"all", "questions_only", "silent"}:
+            self.config.speech_mode = sm
+        self.config.save()
+        self.router.update_config(self.config)
+        self.dashboard.set_context_state(self.config)
+        self.bar.show_reply("Personal context & autofill profile saved.")
+
+    def _on_workspace_speech_mode_changed(self, mode: str) -> None:
+        clean = (mode or "all").strip().lower()
+        if clean not in {"all", "questions_only", "silent"}:
+            clean = "all"
+        self.config.speech_mode = clean
+        if clean == "silent":
+            self.tts.stop()
+        self.config.save()
+        self.router.update_config(self.config)
+        self.dashboard.set_context_state(self.config)
+        labels = {"all": "Full Conversation", "questions_only": "Ask Questions Only", "silent": "Complete Mute"}
+        self.bar.show_reply(f"Speech mode: {labels.get(clean, clean)}.")
+
+    def kill_task_by_id(self, task_id: str = "") -> None:
+        """Stop/kill any active or stuck task from the workspace sidebar or live card."""
+        self.cancel_active_task()
+        if task_id:
+            self.dashboard.on_step_event({"task_id": task_id, "status": "cancelled", "step": 1, "total": 1, "detail": "Stopped by user"})
+        self.dashboard.clear_running_tasks()
+        self.bar.show_reply("Task stopped.")
 
     def _poll_double_escape(self) -> None:
         if not self._busy or not getattr(self.config, "hardware_override_pause", True):
@@ -1010,6 +1052,9 @@ class VeilApplication:
         if seq != self._dictation_seq:
             self._dictation_seq = seq
             self._dictation_stabilizer.reset()
+            # Read-only prewarm on first partial of an utterance (never executes actions on partial speech).
+            if not self.config.dictation_mode and hasattr(self.router, "prewarm_visual_context"):
+                threading.Thread(target=self.router.prewarm_visual_context, daemon=True).start()
         self.bar.show_live_transcript(text)
         chat_target = self._chat_dictating or (
             self.config.dictation_mode and self.dashboard.isVisible() and self.dashboard.isActiveWindow()
@@ -1331,6 +1376,7 @@ class VeilApplication:
         self._esc_timer.stop()
         self.bar.set_thinking(False)
         self.dashboard.set_busy(False)
+        self.dashboard.clear_running_tasks()
         if self.dashboard.isVisible():
             self.dashboard.refresh()
             self.dashboard.refresh_macros()
@@ -1344,6 +1390,13 @@ class VeilApplication:
 
         if result.ui_command == "hide":
             self.hide_bar()
+        elif result.ui_command == "maximize_veil":
+            self.open_dashboard()
+            self.dashboard.showMaximized()
+            self.dashboard.raise_()
+            self.dashboard.activateWindow()
+        elif result.ui_command == "minimize_veil":
+            self.dashboard.showMinimized()
         elif result.ui_command == "dictation_on":
             self.toggle_dictation(True)
             return
@@ -1435,7 +1488,15 @@ class VeilApplication:
             # Never pop open the expanded card on voice turns unless the user opened the card!
             self.bar.show_live_transcript("")
             self.bar.show_reply(result.reply)
-            if result.ui_command != "hide":
+            sm = (getattr(self.config, "speech_mode", "all") or "all").strip().lower()
+            should_speak = result.ui_command != "hide" and sm != "silent"
+            if should_speak and sm == "questions_only":
+                r_low = result.reply.lower()
+                should_speak = (
+                    "?" in result.reply
+                    or any(w in r_low for w in ("please ", "confirm", "which ", "couldn't", "could not", "failed", "error"))
+                )
+            if should_speak:
                 self.tts.speak(result.reply)
 
     def run(self) -> int:

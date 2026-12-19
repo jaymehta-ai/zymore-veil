@@ -63,13 +63,13 @@ def match_local_command(
     low = re.sub(r"[.!?,]+$", "", raw.lower().strip())
     # Strip polite filler so "can you open Chrome please" hits the 0ms local fast-path instead of calling the LLM
     low = re.sub(
-        r"^(?:please|can you|could you|would you|will you|hey|just)\s+",
+        r"^(?:(?:okay|ok|alright|so|please|can you|could you|would you|will you|hey|just)[\s,]+)+",
         "",
         low,
     ).strip()
     low = re.sub(r"\s+(?:please|for me|right now|now)$", "", low).strip()
     raw = re.sub(
-        r"^(?:please|can you|could you|would you|will you|hey|just)\s+",
+        r"^(?:(?:okay|ok|alright|so|please|can you|could you|would you|will you|hey|just)[\s,]+)+",
         "",
         raw,
         flags=re.IGNORECASE,
@@ -79,6 +79,19 @@ def match_local_command(
     # Veil UI, Stealth, & Meeting Audio commands
     if low in {"hide", "hide bar", "go to background", "background mode", "minimize"}:
         return LocalCommandResult(handled=True, reply="Moving to the background.", ui_command="hide")
+    if low in {
+        "maximize veil",
+        "maximize yourself",
+        "maximize dashboard",
+        "maximize workspace",
+        "open veil",
+        "open veil workspace",
+        "show veil workspace",
+        "show dashboard",
+    }:
+        return LocalCommandResult(handled=True, reply="Maximized Veil Workspace.", ui_command="maximize_veil")
+    if low in {"minimize veil", "minimize yourself", "minimize dashboard", "minimize workspace"}:
+        return LocalCommandResult(handled=True, reply="Minimized Veil Workspace.", ui_command="minimize_veil")
     if low in {"stealth on", "hide from meeting", "hide from stream", "enable stealth"}:
         return LocalCommandResult(handled=True, reply="Meeting stealth enabled.", ui_command="stealth_on")
     if low in {"stealth off", "disable stealth", "show in stream"}:

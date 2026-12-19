@@ -39,6 +39,9 @@ class _DashboardBridge(QObject):
     select_perm_req = Signal(str)
     toggle_agent_mode_req = Signal()
     refresh_models_req = Signal()
+    kill_task_req = Signal(str)
+    save_context_req = Signal(str)
+    speech_mode_req = Signal(str)
     add_plugin_req = Signal(str)
     install_catalog_req = Signal(str)
     toggle_plugin_req = Signal(str)
@@ -117,6 +120,18 @@ class _DashboardBridge(QObject):
         self.refresh_models_req.emit()
 
     @Slot(str)
+    def on_kill_task(self, task_id: str) -> None:
+        self.kill_task_req.emit(task_id)
+
+    @Slot(str)
+    def on_save_context(self, payload: str) -> None:
+        self.save_context_req.emit(payload)
+
+    @Slot(str)
+    def on_select_speech_mode(self, mode: str) -> None:
+        self.speech_mode_req.emit(mode)
+
+    @Slot(str)
     def on_add_plugin(self, payload: str) -> None:
         self.add_plugin_req.emit(payload)
 
@@ -164,6 +179,9 @@ class DashboardDialog(QWidget):
     permission_changed = Signal(str)
     agent_mode_toggled = Signal()
     refresh_models_requested = Signal()
+    kill_task_requested = Signal(str)
+    context_saved = Signal(str)
+    speech_mode_changed = Signal(str)
     run_macro_requested = Signal(str)
     save_macro_requested = Signal(str)
 
@@ -248,6 +266,9 @@ class DashboardDialog(QWidget):
         self._bridge.select_perm_req.connect(self.permission_changed.emit)
         self._bridge.toggle_agent_mode_req.connect(self.agent_mode_toggled.emit)
         self._bridge.refresh_models_req.connect(self.refresh_models_requested.emit)
+        self._bridge.kill_task_req.connect(self.kill_task_requested.emit)
+        self._bridge.save_context_req.connect(self.context_saved.emit)
+        self._bridge.speech_mode_req.connect(self.speech_mode_changed.emit)
         self._bridge.add_plugin_req.connect(self._on_add_plugin)
         self._bridge.install_catalog_req.connect(self._on_install_catalog_plugin)
         self._bridge.toggle_plugin_req.connect(self._on_toggle_plugin)
@@ -287,6 +308,7 @@ class DashboardDialog(QWidget):
         self.set_chat_dictation_state(self._chat_dictating)
         self._sync_browser_ui()
         self.set_model_state(*self._model_args)
+        self.set_context_state(self._config)
         self.refresh_plugins()
         self.refresh_macros()
         self.refresh()
@@ -362,6 +384,22 @@ class DashboardDialog(QWidget):
     def on_step_event(self, evt: dict[str, Any]) -> None:
         if self._page_ready:
             self.view.page().runJavaScript(f"onStepEvent({json.dumps(evt)})")
+
+    def clear_running_tasks(self) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript("clearRunningTasks()")
+
+    def set_context_state(self, config: VeilConfig) -> None:
+        payload = {
+            "first_name": getattr(config, "profile_first_name", ""),
+            "last_name": getattr(config, "profile_last_name", ""),
+            "email": getattr(config, "profile_email", ""),
+            "phone": getattr(config, "profile_phone", ""),
+            "personal_context": getattr(config, "personal_context", ""),
+            "speech_mode": getattr(config, "speech_mode", "all"),
+        }
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setContextState({json.dumps(payload)})")
 
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"
