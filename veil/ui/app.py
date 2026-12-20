@@ -529,6 +529,7 @@ class VeilApplication:
         self.bar.position_changed.connect(self._save_bar_position)
         self.dashboard.send_message.connect(self._run_text_command)
         self.dashboard.new_chat_requested.connect(self.router.reset_session)
+        self.dashboard.clear_threads_requested.connect(self._on_clear_threads)
         self.dashboard.browser_control_changed.connect(self._on_browser_control_changed)
         self.dashboard.browser_pane_changed.connect(self._on_browser_pane_changed)
         self.dashboard.chat_dictation_toggled.connect(lambda: self.toggle_chat_dictation())
@@ -1001,6 +1002,14 @@ class VeilApplication:
                 pass
         labels = {"all": "Full Conversation", "questions_only": "Ask Questions Only", "silent": "Complete Mute"}
         self.bar.show_reply(f"Speech mode: {labels.get(clean, clean)}.")
+
+    def _on_clear_threads(self) -> None:
+        if getattr(self.router, "memory", None) is not None:
+            self.router.memory.clear_threads()
+        self.router.reset_session()
+        self.dashboard.set_threads([], "")
+        self.dashboard.set_thread_messages([], "")
+        self.bar.show_reply("Cleared conversation history.")
 
     def _on_workspace_thread_selected(self, thread_id: str) -> None:
         restored = self.router.switch_thread(thread_id)

@@ -200,6 +200,7 @@ class DashboardDialog(QWidget):
 
     send_message = Signal(str)
     new_chat_requested = Signal()
+    clear_threads_requested = Signal()
     browser_control_changed = Signal(bool)
     browser_pane_changed = Signal(bool)
     chat_dictation_toggled = Signal()
@@ -570,6 +571,9 @@ class DashboardDialog(QWidget):
 
     def _clear(self) -> None:
         self._store.clear()
+        self.set_threads([], "")
+        self.set_thread_messages([], "")
+        self.clear_threads_requested.emit()
         self.refresh()
 
     def focus_composer(self) -> None:

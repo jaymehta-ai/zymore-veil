@@ -261,6 +261,17 @@ class AgentMemoryStore:
                         removed += 1
         return removed
 
+    def clear_threads(self) -> None:
+        """Delete all conversation threads and episode turns while preserving saved personal facts."""
+        with self._lock:
+            if self._db is not None:
+                try:
+                    self._db.query("DELETE thread; DELETE memory_turn;").execute()
+                except Exception:
+                    pass
+            self._fallback_threads.clear()
+            self._fallback_turns.clear()
+
     def delete_memory_item(self, kind: str, key: str) -> bool:
         """Delete a single fact or stored conversation turn by key/turn_id."""
         clean_key = (key or "").strip()
