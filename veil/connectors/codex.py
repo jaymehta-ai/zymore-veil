@@ -284,6 +284,7 @@ class CodexConnector:
         self._proc: subprocess.Popen[str] | None = None
         self._seq = 0
         self._lock = threading.Lock()
+        self._start_lock = threading.RLock()
         self._pending: dict[int, dict[str, Any]] = {}
         self._events: list[dict[str, Any]] = []
         self._cond = threading.Condition()
@@ -322,21 +323,55 @@ class CodexConnector:
                 pass
 
     def _ensure_started(self) -> None:
-        desired_profile = (
-            self.low_token,
-            self.agent_name,
-            self.model,
-            self.speech_mode,
-            self.permission_mode,
-            self.codex_home,
-            self.command_override,
-        )
-        if self._proc and self._proc.poll() is None and self._thread_id and self._started_profile == desired_profile:
-            return
+        with self._start_lock:
+            desired_profile = (
+                self.low_token,
+                self.agent_name,
+                self.model,
+                self.speech_mode,
+                self.permission_mode,
+                self.codex_home,
+                self.command_override,
+            )
+            if self._proc and self._proc.poll() is None and self._thread_id and self._started_profile == desired_profile:
+                return
+            try:
+                self._start_once(desired_profile)
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "exited during initialize" not in msg:
+                    raise
+                cmd = find_codex_command(self.command_override)
+                if cmd and Path(cmd[0]).stem.lower() == "docker" and "exec" in cmd[1:3]:
+                    # Try starting the stopped container once before retrying or falling back.
+                    container = next((tok for tok in cmd[2:] if not tok.startswith("-") and tok not in {"codex", "sh", "bash"}), "")
+                    if container:
+                        try:
+                            subprocess.run(
+                                ["docker", "start", container],
+                                capture_output=True,
+                                timeout=10,
+                                **no_window_kwargs(),
+                            )
+                        except Exception:
+                            pass
+                    try:
+                        self._start_once(desired_profile)
+                        return
+                    except Exception:
+                        local_cmd = find_codex_command("")
+                        if local_cmd:
+                            self._start_once(desired_profile, cmd_override=local_cmd)
+                            return
+                        raise
+                # Single clean retry for transient initialize exit.
+                self._start_once(desired_profile)
+
+    def _start_once(self, desired_profile: tuple[Any, ...], cmd_override: list[str] | None = None) -> None:
         if self._proc is not None:
             self.close()
 
-        cmd = find_codex_command(self.command_override)
+        cmd = cmd_override or find_codex_command(self.command_override)
         if not cmd:
             exe = install_codex_connector()
             cmd = [str(exe)]

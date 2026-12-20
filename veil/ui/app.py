@@ -1789,6 +1789,11 @@ class VeilApplication:
                     wm = match_wake_word(transcript, "Veil", enabled=True, extra_aliases=aliases)
                 if not wm.matched and self.config.agent_name.lower() not in {wake_target.lower(), "veil"}:
                     wm = match_wake_word(transcript, self.config.agent_name, enabled=True, extra_aliases=aliases)
+                if not wm.matched and not (self.config.wake_word or "").strip():
+                    for builtin_wake in ("Jarvis", "Friday"):
+                        wm = match_wake_word(transcript, builtin_wake, enabled=True, extra_aliases=aliases)
+                        if wm.matched:
+                            break
                 if not wm.matched and self.wake_store.matches_audio(wake_target, wav_bytes):
                     wm = match_wake_word(wake_target, wake_target, enabled=True)
                 if not wm.matched:
