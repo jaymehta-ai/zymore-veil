@@ -1805,6 +1805,7 @@ class VeilApplication:
                 self._idle_warning_sent = False
                 self._wake_active_until = time.monotonic() + float(self.config.active_listen_timeout_sec())
 
+            self._maybe_update_away_mode(transcript)
             self._safe_emit(self.bridge.thinking_changed, True, f'"{transcript[:30]}…"')
             res = self.router.run_command(transcript, source="Voice")
             self._safe_emit(self.bridge.task_finished, res, "")
@@ -1813,14 +1814,38 @@ class VeilApplication:
 
     def _worker_text(self, text: str) -> None:
         try:
+            self._maybe_update_away_mode(text)
             res = self.router.run_command(text, source="Text")
             self._safe_emit(self.bridge.task_finished, res, "")
         except Exception as exc:
             self._safe_emit(self.bridge.task_finished, None, str(exc))
 
+    def _maybe_update_away_mode(self, text: str) -> None:
+        low = (text or "").lower()
+        if any(p in low for p in ("i'm going out", "i am going out", "going out", "away mode", "notify my phone", "call my phone")):
+            if not getattr(self.config, "away_phone_alerts", False):
+                self.config.away_phone_alerts = True
+                try:
+                    self.config.save()
+                except Exception:
+                    pass
+        elif any(p in low for p in ("i'm back", "i am back", "disable away mode", "turn off away mode")):
+            if getattr(self.config, "away_phone_alerts", False):
+                self.config.away_phone_alerts = False
+                try:
+                    self.config.save()
+                except Exception:
+                    pass
+
     def _confirm_from_worker(self, description: str, timeout: float = 120.0) -> bool:
         if getattr(self, "_shutting_down", False):
             return False
+        if getattr(self.config, "away_phone_alerts", False) and getattr(self, "callveil", None) is not None:
+            threading.Thread(
+                target=self.callveil.ring_phone,
+                args=(f"Permission needed: {description[:140]}",),
+                daemon=True,
+            ).start()
         evt = threading.Event()
         box = [False]
         self._safe_emit(self.bridge.request_approval, description, evt, box)

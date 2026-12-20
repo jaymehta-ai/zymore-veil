@@ -37,17 +37,17 @@ def play_ring_chime(cycles: int = 2) -> None:
         pass
 
 
-def ensure_callveil_credentials(config: Any) -> tuple[str, str]:
-    """Ensure persistent device_id and call_secret exist on config."""
+def ensure_callveil_credentials(config: Any, rotate: bool = False) -> tuple[str, str]:
+    """Ensure persistent, unguessable device_id (96-bit) and call_secret (192-bit) exist on config."""
     changed = False
-    dev = (getattr(config, "callveil_device_id", "") or "").strip()
-    sec = (getattr(config, "callveil_secret", "") or "").strip()
+    dev = "" if rotate else (getattr(config, "callveil_device_id", "") or "").strip()
+    sec = "" if rotate else (getattr(config, "callveil_secret", "") or "").strip()
     if not dev:
-        dev = f"veil-{secrets.token_hex(6)}"
+        dev = f"veil-{secrets.token_hex(12)}"
         config.callveil_device_id = dev
         changed = True
-    if not sec:
-        sec = secrets.token_urlsafe(18)
+    if not sec or len(sec) < 16:
+        sec = secrets.token_urlsafe(24)
         config.callveil_secret = sec
         changed = True
     if changed and hasattr(config, "save"):
@@ -118,6 +118,7 @@ class CallVeilClient:
         self._thread: threading.Thread | None = None
         self._ws_send_queue: list[str] = []
         self._ws_lock = threading.Lock()
+        self.phone_available: bool = True
 
     def start(self) -> None:
         if not getattr(self.config, "callveil_enabled", True):
@@ -131,31 +132,37 @@ class CallVeilClient:
     def stop(self) -> None:
         self._stop.set()
 
-    def ring_phone(self, reason: str = "") -> dict[str, Any]:
-        """Ring the user's paired CallVeil PWA on their phone and play a local desk chime."""
+    def ring_phone(self, reason: str = "", mode: str | None = None) -> dict[str, Any]:
+        """Ring or notify the user's paired CallVeil PWA on their phone."""
         base = (getattr(self.config, "callveil_url", "") or "https://callveil.zymore.tech").strip().rstrip("/")
         dev, sec = ensure_callveil_credentials(self.config)
         msg = (reason or "Veil needs your attention on your PC.").strip()
+        cfg_mode = str(getattr(self.config, "callveil_notify_mode", "call") or "call").lower()
+        effective_mode = mode if mode in {"ring", "notify"} else ("notify" if (not self.phone_available or cfg_mode == "notify") else "ring")
         try:
             with httpx.Client(timeout=8.0) as client:
                 resp = client.post(
                     f"{base}/api/push",
-                    json={"device": dev, "secret": sec, "reason": msg},
+                    json={"device": dev, "secret": sec, "reason": msg, "mode": effective_mode},
                 )
             data = resp.json() if resp.status_code == 200 else {"ok": False, "status": resp.status_code}
             if data.get("ok"):
+                verb = "Notified" if effective_mode == "notify" else "Ringing"
                 return {
                     "ok": True,
                     "channel": "callveil",
+                    "mode": effective_mode,
                     "notified": int(data.get("notified") or 0),
-                    "message": f"Ringing your CallVeil app ({msg}).",
+                    "message": f"{verb} your CallVeil app ({msg}).",
                 }
         except Exception as exc:
             # Fall back to local chime if offline
-            play_ring_chime(cycles=2)
+            if effective_mode == "ring":
+                play_ring_chime(cycles=2)
             return {"ok": False, "channel": "local_ring", "message": f"CallVeil unreachable ({exc}); rang locally."}
 
-        play_ring_chime(cycles=2)
+        if effective_mode == "ring":
+            play_ring_chime(cycles=2)
         return {"ok": True, "channel": "local_ring", "message": msg}
 
     def _enqueue(self, payload: dict[str, Any]) -> None:
@@ -206,7 +213,9 @@ class CallVeilClient:
                     except Exception:
                         continue
                     mtype = msg.get("type")
-                    if mtype == "call_start":
+                    if mtype == "presence":
+                        self.phone_available = bool(msg.get("available", True))
+                    elif mtype == "call_start":
                         play_ring_chime(cycles=1)
                         if self.on_call_state:
                             self.on_call_state(True, "Phone connected on CallVeil")

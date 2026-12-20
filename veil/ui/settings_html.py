@@ -493,11 +493,11 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div>
             <div class="row-label">End-of-speech pause</div>
-            <div class="row-sub" id="vadPauseLabel">Wait 1.15s of silence before sending</div>
+            <div class="row-sub" id="vadPauseLabel">Wait 1.5s of silence before sending</div>
           </div>
           <div style="display:flex; align-items:center; gap:10px; width:245px;">
-            <input id="vad_silence_ms" type="range" min="300" max="3000" step="100" value="1150" style="flex:1; accent-color:#38BDF8;" />
-            <span id="vadPauseVal" style="font-size:12px; color:#7DD3FC; min-width:44px; text-align:right;">1.15s</span>
+            <input id="vad_silence_ms" type="range" min="300" max="3000" step="100" value="1500" style="flex:1; accent-color:#38BDF8;" />
+            <span id="vadPauseVal" style="font-size:12px; color:#7DD3FC; min-width:44px; text-align:right;">1.5s</span>
           </div>
         </div>
         <div class="row">
@@ -630,10 +630,45 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div class="row-label">Pair Phone &amp; Test Ring</div>
-          <div style="display:flex; gap:6px; align-items:center;">
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             <button class="btn" id="btnCopyPairLink" style="height:34px; padding:0 10px;">Copy Pair Link</button>
+            <button class="btn" id="btnRegenCallVeil" style="height:34px; padding:0 10px;">New Keys</button>
             <button class="btn" id="btnTestCallVeil" style="height:34px; padding:0 10px;">Ring Phone</button>
           </div>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Pairing Device ID</div>
+            <div class="row-sub" id="cvDeviceDisplay" style="font-family:monospace;">Generating…</div>
+          </div>
+          <button class="btn" id="btnCopyCvDevice" style="height:34px; padding:0 10px;">Copy ID</button>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Pairing Call Secret</div>
+            <div class="row-sub" id="cvSecretDisplay" style="font-family:monospace;">••••••••••••</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button class="btn" id="btnToggleCvSecret" style="height:34px; padding:0 10px;">Show</button>
+            <button class="btn" id="btnCopyCvSecret" style="height:34px; padding:0 10px;">Copy Secret</button>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Away Phone Alerts</div>
+            <div class="row-sub">Forward permission prompts to your phone when you're away from PC</div>
+          </div>
+          <label class="switch"><input id="away_phone_alerts" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Phone Alert Style</div>
+            <div class="row-sub">Ring as an incoming call or send a quiet notification</div>
+          </div>
+          <select id="callveil_notify_mode">
+            <option value="call">Ring Phone (Call me)</option>
+            <option value="notify">Notification Only (Busy)</option>
+          </select>
         </div>
         <div class="row">
           <div>
@@ -767,7 +802,7 @@ function hydrate(payload) {
   }
 
   const c = payload.config || {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","callveil_url","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
@@ -775,17 +810,19 @@ function hydrate(payload) {
   renderCodexProfiles(c.codex_active_profile || "");
   window._cvDevice = c.callveil_device_id || "";
   window._cvSecret = c.callveil_secret || "";
+  window._cvSecretVisible = false;
+  renderCallVeilKeys();
   updateWakeHint();
   const vadEl = document.getElementById("vad_silence_ms");
   if (vadEl) {
-    vadEl.value = c.vad_silence_ms || 900;
+    vadEl.value = c.vad_silence_ms || 1500;
     updateVadLabel(vadEl.value);
   }
   if (c.conversation_timeout_sec !== undefined) {
     const ct = document.getElementById("conversation_timeout_sec");
     if (ct) ct.value = String(c.conversation_timeout_sec);
   }
-  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -836,14 +873,16 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 
 function collect() {
   const data = {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","callveil_url","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     data[id] = document.getElementById(id).value;
   }
   data.codex_profiles = window._codexProfiles || [];
-  data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 900);
+  data.callveil_device_id = window._cvDevice || "";
+  data.callveil_secret = window._cvSecret || "";
+  data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 1500);
   data.conversation_timeout_sec = Number(document.getElementById("conversation_timeout_sec").value || 300);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     data[id] = document.getElementById(id).checked;
   }
   return data;
@@ -906,11 +945,76 @@ document.getElementById("btnProfileNormal").addEventListener("click", () => {
   setVoiceProfileStatus("Downloading Veil Normal (~1.15 GB: large-v3-turbo + Kokoro v1.0)…", "");
   bridge && bridge.on_apply_voice_profile("normal");
 });
+function renderCallVeilKeys() {
+  const devEl = document.getElementById("cvDeviceDisplay");
+  const secEl = document.getElementById("cvSecretDisplay");
+  const togEl = document.getElementById("btnToggleCvSecret");
+  if (devEl) devEl.textContent = window._cvDevice || "(not generated yet)";
+  if (secEl) {
+    const s = window._cvSecret || "";
+    secEl.textContent = window._cvSecretVisible ? (s || "(not generated yet)") : (s ? "•".repeat(Math.min(18, s.length)) : "(not generated yet)");
+  }
+  if (togEl) togEl.textContent = window._cvSecretVisible ? "Hide" : "Show";
+}
+
+function randomHex(bytes) {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomUrlSafe(bytes) {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return btoa(String.fromCharCode(...buf)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function copyTextReliable(text) {
+  const value = String(text || "");
+  if (!value) return false;
+  if (bridge && typeof bridge.on_copy_text === "function") {
+    bridge.on_copy_text(value);
+  }
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard.writeText(value).catch(() => {});
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+  } catch (_) {}
+  return true;
+}
+
 document.getElementById("btnCopyPairLink").addEventListener("click", () => {
   const base = (document.getElementById("callveil_url").value || "https://callveil.zymore.tech").trim().replace(/\/+$/, "");
   const link = `${base}/?device=${encodeURIComponent(window._cvDevice || "")}&secret=${encodeURIComponent(window._cvSecret || "")}`;
-  navigator.clipboard && navigator.clipboard.writeText(link).catch(() => {});
+  copyTextReliable(link);
   document.getElementById("callveilPairHint").textContent = "Copied pair link! Open on Android Chrome & install.";
+});
+document.getElementById("btnCopyCvDevice").addEventListener("click", () => {
+  copyTextReliable(window._cvDevice || "");
+  document.getElementById("callveilPairHint").textContent = "Copied Device ID.";
+});
+document.getElementById("btnCopyCvSecret").addEventListener("click", () => {
+  copyTextReliable(window._cvSecret || "");
+  document.getElementById("callveilPairHint").textContent = "Copied Call Secret.";
+});
+document.getElementById("btnToggleCvSecret").addEventListener("click", () => {
+  window._cvSecretVisible = !window._cvSecretVisible;
+  renderCallVeilKeys();
+});
+document.getElementById("btnRegenCallVeil").addEventListener("click", () => {
+  window._cvDevice = "veil-" + randomHex(12);
+  window._cvSecret = randomUrlSafe(24);
+  renderCallVeilKeys();
+  document.getElementById("callveilPairHint").textContent = "Generated new keys — click Save to apply.";
 });
 function renderCodexProfiles(selectedName) {
   const sel = document.getElementById("codex_active_profile");

@@ -367,7 +367,10 @@ class AntigravityConnector:
                 model_arg = matched or ""
 
         effort_map = {"low": "low", "medium": "medium", "high": "high", "extra_high": "xhigh", "xhigh": "xhigh"}
-        cli_effort = effort_map.get(self.effort, "low" if self.low_token else "medium")
+        if self.low_token and self.effort == "medium":
+            cli_effort = "low"
+        else:
+            cli_effort = effort_map.get(self.effort, "low" if self.low_token else "medium")
         if model_arg:
             flags.extend(["--model", model_arg])
             # CRITICAL: agy rejects --effort when the chosen model ID already encodes effort (e.g. -high/-medium/-low/-xhigh).
@@ -389,7 +392,11 @@ class AntigravityConnector:
         if not cli:
             raise RuntimeError("agy CLI is not installed on PATH.")
         tmp_img: str | None = None
-        full_prompt = prompt_text
+        full_prompt = (
+            f"[Fast desktop turn: skip workspace/repo exploration and reply directly in JSON.]\n{prompt_text}"
+            if self.low_token
+            else prompt_text
+        )
         if screenshot is not None and screenshot.jpeg_bytes:
             try:
                 fd, tmp_img = tempfile.mkstemp(prefix="veil_screen_", suffix=".jpg")

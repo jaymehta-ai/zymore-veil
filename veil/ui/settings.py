@@ -62,6 +62,16 @@ class _SettingsBridge(QObject):
         self.test_callveil_req.emit(reason)
 
     @Slot(str)
+    def on_copy_text(self, text: str) -> None:
+        try:
+            from PySide6.QtWidgets import QApplication
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(str(text or ""))
+        except Exception:
+            pass
+
+    @Slot(str)
     def on_login_codex(self, payload: str) -> None:
         self.login_codex_req.emit(payload)
 
@@ -295,9 +305,9 @@ class SettingsDialog(QWidget):
         ve = str(d.get("vad_engine") or "silero").lower()
         self._config.vad_engine = ve if ve in {"silero", "rms"} else "silero"
         try:
-            self._config.vad_silence_ms = max(300, min(5000, int(d.get("vad_silence_ms") or 900)))
+            self._config.vad_silence_ms = max(300, min(5000, int(d.get("vad_silence_ms") or 1500)))
         except (TypeError, ValueError):
-            self._config.vad_silence_ms = 900
+            self._config.vad_silence_ms = 1500
         self._config.barge_in_enabled = bool(d.get("barge_in_enabled", True))
         try:
             self._config.target_monitor = max(1, int(d.get("target_monitor") or 1))
@@ -307,6 +317,15 @@ class SettingsDialog(QWidget):
         self._config.tts_stream_live = bool(d.get("tts_stream_live", True))
         self._config.callveil_enabled = bool(d.get("callveil_enabled", True))
         self._config.callveil_url = str(d.get("callveil_url") or "https://callveil.zymore.tech").strip() or "https://callveil.zymore.tech"
+        self._config.away_phone_alerts = bool(d.get("away_phone_alerts", False))
+        cnm = str(d.get("callveil_notify_mode") or "call").strip().lower()
+        self._config.callveil_notify_mode = cnm if cnm in {"call", "notify"} else "call"
+        cv_dev = str(d.get("callveil_device_id") or "").strip()
+        cv_sec = str(d.get("callveil_secret") or "").strip()
+        if len(cv_dev) >= 8:
+            self._config.callveil_device_id = cv_dev
+        if len(cv_sec) >= 16:
+            self._config.callveil_secret = cv_sec
         sm = str(d.get("speech_mode") or "all").strip().lower()
         self._config.speech_mode = sm if sm in {"all", "questions_only", "silent"} else "all"
         self._config.tts_preset = str(d.get("tts_preset") or "jarvis")
