@@ -308,6 +308,7 @@ class VeilApplication:
             if getattr(self.config, "open_dashboard_on_start", True):
                 self.open_dashboard()
         ensure_callveil_credentials(self.config)
+        self._callveil_lock = threading.Lock()
         self.callveil = CallVeilClient(
             self.config,
             on_voice_audio=self._on_callveil_audio,
@@ -470,7 +471,8 @@ class VeilApplication:
             approved = self._confirm_from_worker(q) if q else False
             return {"approved": approved, "question": q}
         if method == "call_user":
-            return self.callveil.ring_phone(str(params.get("reason") or "Veil needs your attention."))
+            mode = str(params.get("mode") or "").strip().lower() or None
+            return self.callveil.ring_phone(str(params.get("reason") or "Veil needs your attention."), mode=mode)
         if method == "memory_search":
             hits = self.router.memory.search_memory(
                 str(params.get("query") or ""),
@@ -1181,6 +1183,7 @@ class VeilApplication:
 
     def _apply_saved_settings(self, updated: VeilConfig) -> None:
         prev_monitor = getattr(self, "_last_applied_monitor", self.config.target_monitor)
+        prev_stt = (self.config.stt_engine, self.config.whisper_model, self.config.whisper_device)
         self.config = updated
         if self.config.target_monitor != prev_monitor:
             self.bar.place_on_monitor(self.config.target_monitor)
@@ -1206,6 +1209,9 @@ class VeilApplication:
             agent_name=self.config.effective_wake_word,
             custom_vocabulary=self.config.custom_vocabulary,
         )
+        if prev_stt != (self.config.stt_engine, self.config.whisper_model, self.config.whisper_device):
+            self._safe_emit(self.bridge.status_text, f"Loading STT model ({self.config.whisper_model})…")
+            threading.Thread(target=self.stt.warmup, daemon=True).start()
         self.dashboard.set_model_state(
             self.config.provider,
             self.config.model,
@@ -1396,20 +1402,22 @@ class VeilApplication:
             return b""
 
     def _on_callveil_text(self, text: str) -> tuple[str, bytes]:
-        res = self.router.run_command(text, source="CallVeil")
-        reply = (res.reply or "Done.").strip()
-        return reply, self._synthesize_call_mp3(reply)
+        with self._callveil_lock:
+            res = self.router.run_command(text, source="CallVeil")
+            reply = (res.reply or "Done.").strip()
+            return reply, self._synthesize_call_mp3(reply)
 
     def _on_callveil_audio(self, raw_audio: bytes, mime: str) -> tuple[str, str, bytes]:
-        wav = decode_audio_to_wav16k(raw_audio, mime=mime)
-        if not wav:
-            return "", "", b""
-        transcript = self.stt.transcribe(wav).strip()
-        if not transcript:
-            return "", "", b""
-        res = self.router.run_command(transcript, source="CallVeil")
-        reply = (res.reply or "Done.").strip()
-        return transcript, reply, self._synthesize_call_mp3(reply)
+        with self._callveil_lock:
+            wav = decode_audio_to_wav16k(raw_audio, mime=mime)
+            if not wav:
+                return "", "", b""
+            transcript = self.stt.transcribe(wav).strip()
+            if not transcript:
+                return "", "", b""
+            res = self.router.run_command(transcript, source="CallVeil")
+            reply = (res.reply or "Done.").strip()
+            return transcript, reply, self._synthesize_call_mp3(reply)
 
     def _apply_voice_profile(self, profile_id: str) -> None:
         def _worker() -> None:

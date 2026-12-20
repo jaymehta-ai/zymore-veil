@@ -91,6 +91,38 @@ def cleanup_dictation(text: str, active_window: str = "") -> str:
     return cleaned
 
 
+_HALLUCINATION_PHRASES = {
+    "thanks for watching",
+    "thank you for watching",
+    "thank you",
+    "thanks",
+    "you",
+    "bye",
+    "bye bye",
+    "subscribe",
+    "like and subscribe",
+    "see you next time",
+    "amara.org",
+    "subtitles by",
+    "mbc 뉴스",
+}
+
+
+def _is_whisper_hallucination(text: str) -> bool:
+    import re
+
+    norm = re.sub(r"[^a-z0-9\s]", "", (text or "").lower()).strip()
+    if not norm:
+        return True
+    if norm in _HALLUCINATION_PHRASES:
+        return True
+    # Repeated single-word loops like "you you you" or "thank you thank you"
+    words = norm.split()
+    if len(words) >= 3 and len(set(words)) == 1:
+        return True
+    return False
+
+
 DEFAULT_WHISPER_PROMPT = build_whisper_prompt("Veil")
 
 
@@ -166,6 +198,7 @@ class SpeechToText:
             with self._lock:
                 self._model = None
                 self._loaded_device = ""
+                self._sherpa_rec = None
 
     def _get_whisper_model(self, force_cpu: bool = False):
         with self._lock:
@@ -223,6 +256,9 @@ class SpeechToText:
         audio_np = self.pcm_bytes_to_float32(pcm_bytes)
         if audio_np.size < 3200:  # < 200ms
             return ""
+        audio_np = self._prepare_audio(audio_np)
+        if audio_np.size == 0:
+            return ""
         if not urgent and self._infer_lock.locked():
             return ""
         prompt = (
@@ -241,9 +277,17 @@ class SpeechToText:
         if not wav_bytes:
             return ""
         if self.engine == "openai" and self.api_key:
-            return self._transcribe_openai(wav_bytes, language)
+            try:
+                txt = self._transcribe_openai(wav_bytes, language)
+                return "" if _is_whisper_hallucination(txt) else txt
+            except Exception:
+                pass
         if self.engine == "gemini" and self.api_key:
-            return self._transcribe_gemini(wav_bytes)
+            try:
+                txt = self._transcribe_gemini(wav_bytes)
+                return "" if _is_whisper_hallucination(txt) else txt
+            except Exception:
+                pass
         if self.engine in {"sherpa-nemotron", "sherpa-moonshine"}:
             sherpa_txt = self._transcribe_sherpa(wav_bytes)
             if sherpa_txt is not None:
@@ -255,13 +299,27 @@ class SpeechToText:
         )
         return self._transcribe_local(wav_bytes, language, initial_prompt=prompt)
 
+    def _prepare_audio(self, audio_np: np.ndarray) -> np.ndarray:
+        if audio_np.size == 0:
+            return audio_np
+        rms = float(np.sqrt(np.mean(audio_np * audio_np)))
+        peak = float(np.max(np.abs(audio_np)))
+        if rms < 0.0025 and peak < 0.015:
+            return np.zeros(0, dtype=np.float32)
+        if 0.015 <= peak < 0.25:
+            gain = min(8.0, 0.5 / peak)
+            return np.clip(audio_np * gain, -1.0, 1.0).astype(np.float32)
+        return audio_np
+
     def _transcribe_local(
         self,
         wav_bytes: bytes,
         language: str | None = None,
         initial_prompt: str | None = None,
     ) -> str:
-        audio_np = wav_bytes_to_float32(wav_bytes, target_rate=16000)
+        audio_np = self._prepare_audio(wav_bytes_to_float32(wav_bytes, target_rate=16000))
+        if audio_np.size == 0:
+            return ""
         return self._transcribe_array(audio_np, language, initial_prompt=initial_prompt)
 
     def _transcribe_array(
@@ -283,24 +341,29 @@ class SpeechToText:
             "language": resolved_lang,
             "beam_size": use_beam,
             "temperature": 0.0,
-            "no_speech_threshold": 0.6,
+            "no_speech_threshold": 0.62,
+            "compression_ratio_threshold": 2.4,
             "log_prob_threshold": -1.0,
-            "vad_filter": False,
+            "vad_filter": bool(final),
             "condition_on_previous_text": False,
             "without_timestamps": True,
         }
+        if final:
+            kwargs["vad_parameters"] = {"min_silence_duration_ms": 400}
         if initial_prompt:
             kwargs["initial_prompt"] = initial_prompt
 
         with self._infer_lock:
             try:
                 segments, _ = model.transcribe(audio_np, **kwargs)
-                return " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+                out = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+                return "" if (final and _is_whisper_hallucination(out)) else out
             except Exception as exc:
                 if self._loaded_device == "cuda" and ("cublas" in str(exc).lower() or "cuda" in str(exc).lower()):
                     model = self._get_whisper_model(force_cpu=True)
                     segments, _ = model.transcribe(audio_np, **kwargs)
-                    return " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+                    out = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+                    return "" if (final and _is_whisper_hallucination(out)) else out
                 raise
 
     def _transcribe_sherpa(self, wav_bytes: bytes) -> str | None:

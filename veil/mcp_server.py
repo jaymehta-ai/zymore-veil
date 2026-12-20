@@ -139,11 +139,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "veil_call_user",
-        "description": "Ring the user's paired CallVeil phone app (callveil.zymore.tech) when urgent attention or a live voice call is needed.",
+        "description": "Ring or send a push notification to the user's paired CallVeil phone app (callveil.zymore.tech).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "reason": {"type": "string", "description": "Short reason shown on the incoming call screen."},
+                "reason": {"type": "string", "description": "Short reason shown on the incoming call or notification."},
+                "mode": {"type": "string", "enum": ["ring", "notify"], "description": "Use 'ring' for a live call or 'notify' for a silent phone notification."},
             },
             "required": ["reason"],
         },
@@ -267,7 +268,8 @@ def _standalone_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "veil_call_user":
         from .call_agent import CallVeilClient
 
-        return CallVeilClient(cfg).ring_phone(str(args.get("reason") or ""))
+        mode = str(args.get("mode") or "").strip().lower() or None
+        return CallVeilClient(cfg).ring_phone(str(args.get("reason") or ""), mode=mode)
     if name == "veil_notify":
         return {"gui_required": True, "notified": False, "message": f"(Veil GUI closed) {args.get('message', '')}"}
     if name in {"veil_memory_search", "veil_memory_remember", "veil_memory_forget"}:

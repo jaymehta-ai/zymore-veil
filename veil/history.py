@@ -6,6 +6,7 @@ import json
 import re
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -86,7 +87,7 @@ class ActivityStore:
         clean_reply = redact_pii(reply) if redact else reply
         clean_actions = [redact_pii(a) if redact else a for a in (actions or [])]
         entry = ActivityEntry(
-            id=f"{int(time.time() * 1000)}",
+            id=f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}",
             timestamp=time.strftime("%Y-%m-%d %H:%M:%S"),
             source=source,
             provider=provider,

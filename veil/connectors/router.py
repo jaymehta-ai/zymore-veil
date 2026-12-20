@@ -1230,6 +1230,23 @@ class AgentRouter:
                             + (f"Task input: {p_args}" if p_args else "Execute this plugin task cleanly.")
                         )
 
+        if re.search(r"\b(?:call|ring)\s+(?:on\s+)?my\s+phone\b|\bgive\s+me\s+a\s+call\b", cmd_text, flags=re.IGNORECASE):
+            from ..call_agent import CallVeilClient
+
+            res = CallVeilClient(self.config).ring_phone(f"Call requested: {cmd_text[:100]}", mode="ring")
+            reply = str(res.get("message") or "Calling your phone via CallVeil.")
+            self._record_history(cmd_text, reply)
+            self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(ring)"])
+            return ExecutionResult(reply=reply)
+        if re.search(r"\b(?:send\s+(?:a\s+)?notification|notify|ping)\s+(?:on|to)\s+my\s+phone\b", cmd_text, flags=re.IGNORECASE):
+            from ..call_agent import CallVeilClient
+
+            res = CallVeilClient(self.config).ring_phone(f"Notification: {cmd_text[:100]}", mode="notify")
+            reply = str(res.get("message") or "Sent notification to your phone via CallVeil.")
+            self._record_history(cmd_text, reply)
+            self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(notify)"])
+            return ExecutionResult(reply=reply)
+
         active_win = self._active_title()
         local = match_local_command(
             cmd_text,
@@ -1533,7 +1550,8 @@ class AgentRouter:
 
             mcp_active = self._is_mcp_active_for(getattr(provider, "id", ""))
             share_screen = bool(getattr(self.config, "share_screen_in_conversation", True))
-            use_visual = share_screen and (
+            call_chat_only = source == "CallVeil" and not needs_action
+            use_visual = share_screen and not call_chat_only and (
                 step_idx > 0
                 or bool(step_feedback)
                 or pending_zoom_shot is not None
