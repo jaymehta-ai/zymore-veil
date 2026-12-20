@@ -40,6 +40,7 @@ class _DashboardBridge(QObject):
     toggle_agent_mode_req = Signal()
     toggle_screen_share_req = Signal()
     cycle_exec_mode_req = Signal()
+    cycle_style_req = Signal()
     install_github_plugin_req = Signal(str)
     install_cli_req = Signal(str)
     refresh_models_req = Signal()
@@ -141,6 +142,10 @@ class _DashboardBridge(QObject):
     def on_cycle_exec_mode(self) -> None:
         self.cycle_exec_mode_req.emit()
 
+    @Slot()
+    def on_cycle_style(self) -> None:
+        self.cycle_style_req.emit()
+
     @Slot(str)
     def on_install_github_plugin(self, spec: str) -> None:
         self.install_github_plugin_req.emit(spec)
@@ -227,6 +232,7 @@ class DashboardDialog(QWidget):
     agent_mode_toggled = Signal()
     screen_share_toggled = Signal()
     exec_mode_cycled = Signal()
+    style_cycled = Signal()
     cli_install_requested = Signal(str)
     github_plugin_status = Signal(str)
     refresh_models_requested = Signal()
@@ -324,6 +330,7 @@ class DashboardDialog(QWidget):
         self._bridge.toggle_agent_mode_req.connect(self.agent_mode_toggled.emit)
         self._bridge.toggle_screen_share_req.connect(self.screen_share_toggled.emit)
         self._bridge.cycle_exec_mode_req.connect(self.exec_mode_cycled.emit)
+        self._bridge.cycle_style_req.connect(self.style_cycled.emit)
         self._bridge.install_github_plugin_req.connect(self._on_install_github_plugin)
         self._bridge.install_cli_req.connect(self.cli_install_requested.emit)
         self._bridge.refresh_models_req.connect(self.refresh_models_requested.emit)
@@ -382,6 +389,8 @@ class DashboardDialog(QWidget):
             self.view.page().runJavaScript(
                 f"setThreadMessages({json.dumps(self._thread_messages_payload)}, {json.dumps(getattr(self, '_active_tid', ''))})"
             )
+        if getattr(self, "_ui_style", None):
+            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
         self.refresh_plugins()
         self.refresh_macros()
         self.refresh()
@@ -501,6 +510,11 @@ class DashboardDialog(QWidget):
         if self._page_ready:
             self.view.page().runJavaScript(f"setMemoryResults({json.dumps(hits or [])})")
 
+    def set_ui_style(self, style: str) -> None:
+        self._ui_style = (style or "obsidian").strip().lower()
+        if self._page_ready:
+            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"
         if self._page_ready:
@@ -529,6 +543,8 @@ class DashboardDialog(QWidget):
                 command=str(data.get("command") or ""),
                 enabled=True,
             )
+            if getattr(self, "_ui_style", None):
+                pass
             self.refresh_plugins()
             self.plugins_changed.emit()
         except Exception:
@@ -537,6 +553,8 @@ class DashboardDialog(QWidget):
     def _on_install_github_plugin(self, spec: str) -> None:
         try:
             plug = self.plugin_store.install_from_github_or_mcp(spec)
+            if getattr(self, "_ui_style", None):
+                pass
             self.refresh_plugins()
             self.plugins_changed.emit()
             self.github_plugin_status.emit(f"Installed '{plug.name}' across all Veil CLIs.")
@@ -560,16 +578,22 @@ class DashboardDialog(QWidget):
             enabled=True,
             plugin_id=pack["id"],
         )
+        if getattr(self, "_ui_style", None):
+            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
         self.refresh_plugins()
         self.plugins_changed.emit()
 
     def _on_toggle_plugin(self, plugin_id: str) -> None:
         self.plugin_store.toggle_plugin(plugin_id)
+        if getattr(self, "_ui_style", None):
+            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
         self.refresh_plugins()
         self.plugins_changed.emit()
 
     def _on_delete_plugin(self, plugin_id: str) -> None:
         self.plugin_store.delete_plugin(plugin_id)
+        if getattr(self, "_ui_style", None):
+            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
         self.refresh_plugins()
         self.plugins_changed.emit()
 
@@ -593,6 +617,8 @@ class DashboardDialog(QWidget):
         super().showEvent(event)
         set_capture_excluded(int(self.winId()), self._stealth)
         self.refresh()
+        if getattr(self, "_ui_style", None):
+            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
         self.refresh_plugins()
         self.refresh_macros()
 

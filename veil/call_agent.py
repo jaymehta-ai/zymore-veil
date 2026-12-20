@@ -124,6 +124,7 @@ class CallVeilClient:
         self._ws_lock = threading.Lock()
         self.phone_available: bool = True
         self.notifications_enabled: bool = True
+        self._pending_approvals: dict[str, tuple[threading.Event, list[bool]]] = {}
 
     def start(self) -> None:
         if not getattr(self.config, "callveil_enabled", True):
@@ -139,6 +140,17 @@ class CallVeilClient:
 
     def send_pc_state(self, state: dict[str, Any]) -> None:
         self._enqueue({"type": "pc_state", **state})
+
+    def send_approval_request(self, description: str, evt: threading.Event, box: list[bool]) -> str:
+        req_id = secrets.token_hex(6)
+        with self._ws_lock:
+            self._pending_approvals[req_id] = (evt, box)
+        self._enqueue({"type": "approval_request", "id": req_id, "description": description})
+        return req_id
+
+    def clear_approval_request(self, req_id: str) -> None:
+        with self._ws_lock:
+            self._pending_approvals.pop(req_id, None)
 
     def ring_phone(self, reason: str = "", mode: str | None = None) -> dict[str, Any]:
         """Ring or notify the user's paired CallVeil PWA on their phone."""
@@ -239,6 +251,15 @@ class CallVeilClient:
                             self.phone_available = bool(msg.get("available", True))
                         if "notifications" in msg:
                             self.notifications_enabled = bool(msg.get("notifications", True))
+                    elif mtype == "approval_response":
+                        req_id = str(msg.get("id") or "")
+                        approved = bool(msg.get("approved", False))
+                        with self._ws_lock:
+                            pair = self._pending_approvals.pop(req_id, None)
+                        if pair is not None:
+                            p_evt, p_box = pair
+                            p_box[0] = approved
+                            p_evt.set()
                     elif mtype == "control" and self.on_control:
                         new_state = await asyncio.to_thread(self.on_control, msg)
                         if isinstance(new_state, dict):

@@ -10,9 +10,9 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
     --card: rgba(255, 255, 255, 0.045);
     --card-border: rgba(255, 255, 255, 0.09);
     --input-bg: rgba(255, 255, 255, 0.06);
-    --text: #F8FAFC;
-    --sub: #94A3B8;
-    --accent: #38BDF8;
+    --text: #FAFAFA;
+    --sub: #A1A1AA;
+    --accent: #FAFAFA;
     --green: #34D399;
   }
 
@@ -679,6 +679,29 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
+            <div class="row-label">Execution Mode (Display Control)</div>
+            <div class="row-sub">Hybrid auto-decides when display is needed; Streaming shares screen; Offline is CLI-only</div>
+          </div>
+          <select id="execution_mode">
+            <option value="hybrid">Hybrid (Auto-decide display)</option>
+            <option value="streaming">Streaming (Live screen share)</option>
+            <option value="offline">Offline (CLI-only, no display)</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Appearance Style &amp; Theme</div>
+            <div class="row-sub">Choose Dark/Light monochrome style across Veil</div>
+          </div>
+          <select id="ui_style">
+            <option value="obsidian">Obsidian Black (Dark)</option>
+            <option value="paper">Paper White (Light)</option>
+            <option value="midnight">Midnight Slate (Dark)</option>
+            <option value="contrast">High-Contrast OLED (Black)</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
             <div class="row-label">Open chat window on startup</div>
             <div class="row-sub">Automatically open the full Veil chat &amp; workspace panel when launched</div>
           </div>
@@ -802,7 +825,7 @@ function hydrate(payload) {
   }
 
   const c = payload.config || {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
@@ -873,7 +896,7 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 
 function collect() {
   const data = {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     data[id] = document.getElementById(id).value;
   }
   data.codex_profiles = window._codexProfiles || [];

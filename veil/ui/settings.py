@@ -342,6 +342,12 @@ class SettingsDialog(QWidget):
         self._config.stealth_capture = bool(d.get("stealth_capture", True))
         self._config.open_dashboard_on_start = bool(d.get("open_dashboard_on_start", True))
         self._config.start_hidden = bool(d.get("start_hidden", False))
+        em = str(d.get("execution_mode") or "hybrid").strip().lower()
+        self._config.execution_mode = em if em in {"hybrid", "streaming", "offline"} else "hybrid"
+        self._config.share_screen_in_conversation = self._config.execution_mode != "offline"
+        self._config.continuous_screen_stream = self._config.execution_mode == "streaming"
+        us = str(d.get("ui_style") or "obsidian").strip().lower()
+        self._config.ui_style = us if us in {"obsidian", "paper", "midnight", "contrast"} else "obsidian"
         self._config.redact_pii_in_history = bool(d.get("redact_pii_in_history", True))
         self._config.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", True))
         self._config.update_manifest_url = str(d.get("update_manifest_url") or "").strip()

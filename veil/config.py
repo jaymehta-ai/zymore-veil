@@ -109,6 +109,7 @@ class VeilConfig:
     stealth_capture: bool = True
     start_hidden: bool = False
     open_dashboard_on_start: bool = True  # Open full chat/workspace dashboard when Veil launches
+    ui_style: str = "obsidian"  # obsidian (Dark B&W) | paper (Light B&W) | midnight (Slate Dark) | contrast (OLED Black)
     permission_mode: str = "auto"  # turbo | auto | request_review
     confirm_risky_actions: bool = True
     hardware_override_pause: bool = True  # Abort loop immediately if physical mouse/double-Esc intervenes

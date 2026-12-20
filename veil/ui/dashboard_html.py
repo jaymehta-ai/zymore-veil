@@ -5,7 +5,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <style>
-  :root {
+  :root,
+  html[data-style="obsidian"] {
     --bg-app: #09090B;
     --bg-side: #0E0E12;
     --bg-main: #09090B;
@@ -19,6 +20,57 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     --indigo: #D4D4D8;
     --emerald: #34D399;
     --amber: #FBBF24;
+    --red: #F87171;
+  }
+
+  html[data-style="paper"] {
+    --bg-app: #FAFAFA;
+    --bg-side: #F4F4F5;
+    --bg-main: #FAFAFA;
+    --bg-elev: #FFFFFF;
+    --bg-card: rgba(10, 10, 10, 0.03);
+    --line: rgba(10, 10, 10, 0.12);
+    --line-strong: rgba(10, 10, 10, 0.26);
+    --text: #0A0A0A;
+    --muted: #52525B;
+    --accent: #0A0A0A;
+    --indigo: #27272A;
+    --emerald: #15803D;
+    --amber: #B45309;
+    --red: #B91C1C;
+  }
+
+  html[data-style="midnight"] {
+    --bg-app: #0C0F14;
+    --bg-side: #11151C;
+    --bg-main: #0C0F14;
+    --bg-elev: #171C26;
+    --bg-card: rgba(255, 255, 255, 0.035);
+    --line: rgba(255, 255, 255, 0.10);
+    --line-strong: rgba(255, 255, 255, 0.22);
+    --text: #F4F4F5;
+    --muted: #94A3B8;
+    --accent: #F4F4F5;
+    --indigo: #CBD5E1;
+    --emerald: #34D399;
+    --amber: #FBBF24;
+    --red: #F87171;
+  }
+
+  html[data-style="contrast"] {
+    --bg-app: #000000;
+    --bg-side: #050505;
+    --bg-main: #000000;
+    --bg-elev: #0A0A0A;
+    --bg-card: rgba(255, 255, 255, 0.04);
+    --line: rgba(255, 255, 255, 0.18);
+    --line-strong: rgba(255, 255, 255, 0.36);
+    --text: #FFFFFF;
+    --muted: #B3B3B3;
+    --accent: #FFFFFF;
+    --indigo: #E5E5E5;
+    --emerald: #4ADE80;
+    --amber: #FACC15;
     --red: #F87171;
   }
 
@@ -50,7 +102,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     justify-content: space-between;
     padding: 0 10px 0 14px;
     border-bottom: 1px solid var(--line);
-    background: rgba(13, 17, 28, 0.92);
+    background: var(--bg-side);
     flex-shrink: 0;
     user-select: none;
     cursor: grab;
@@ -774,6 +826,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
     <div class="topbar-right">
+      <button class="tb-pill" id="styleBtn" onclick="dashBridge.on_cycle_style()" title="Switch Veil appearance style (Obsidian / Paper Light / Midnight / OLED)">🎨 Obsidian</button>
       <button class="tb-pill" id="copyChatBtn" onclick="copyEntireChat()" title="Copy entire chat transcript">Copy Chat</button>
       <button class="tb-pill" id="browserBtn" onclick="dashBridge.on_toggle_browser_pane()">Veil Browser</button>
       <button class="tb-pill" onclick="toggleSidebar()" title="Toggle Sidebar">◫</button>
@@ -1047,6 +1100,19 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   function esc(s) {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function applyUiStyle(style) {
+    const s = ['obsidian', 'paper', 'midnight', 'contrast'].includes(style) ? style : 'obsidian';
+    document.documentElement.setAttribute('data-style', s);
+    const btn = document.getElementById('styleBtn');
+    const labels = {
+      obsidian: '🎨 Obsidian',
+      paper: '☀️ Paper Light',
+      midnight: '🌑 Midnight',
+      contrast: '⬛ OLED Mono'
+    };
+    if (btn) btn.textContent = labels[s] || '🎨 Obsidian';
   }
 
   function setAgentName(name) {

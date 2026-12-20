@@ -541,6 +541,7 @@ class VeilApplication:
         self.dashboard.agent_mode_toggled.connect(self._on_workspace_agent_mode_toggled)
         self.dashboard.screen_share_toggled.connect(self._on_workspace_screen_share_toggled)
         self.dashboard.exec_mode_cycled.connect(self._on_workspace_exec_mode_cycled)
+        self.dashboard.style_cycled.connect(self._on_workspace_style_cycled)
         self.dashboard.cli_install_requested.connect(self._on_install_cli)
         self.dashboard.github_plugin_status.connect(lambda msg: self._safe_emit(self.bridge.status_text, msg))
         self.dashboard.refresh_models_requested.connect(self._refresh_workspace_models)
@@ -864,6 +865,21 @@ class VeilApplication:
             else "Screen Share OFF — CLI-only mode (no screenshots or display actions)."
         )
 
+    def _on_workspace_style_cycled(self) -> None:
+        order = ["obsidian", "paper", "midnight", "contrast"]
+        cur = str(getattr(self.config, "ui_style", "obsidian") or "obsidian").strip().lower()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "obsidian"
+        self.config.ui_style = nxt
+        self.config.save()
+        self.dashboard.set_ui_style(nxt)
+        labels = {
+            "obsidian": "Obsidian Black (Dark)",
+            "paper": "Paper White (Light)",
+            "midnight": "Midnight Slate (Dark)",
+            "contrast": "High-Contrast OLED (Black)",
+        }
+        self.bar.show_reply(f"Theme: {labels[nxt]}.")
+
     def _on_workspace_exec_mode_cycled(self) -> None:
         order = ["hybrid", "streaming", "offline"]
         cur = str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").strip().lower()
@@ -907,6 +923,7 @@ class VeilApplication:
             "exec_mode": str(getattr(self.config, "execution_mode", "hybrid") or "hybrid"),
             "agent_mode": bool(getattr(self.config, "agent_mode", False)),
             "provider": str(getattr(self.config, "provider", "auto") or "auto"),
+            "permission_mode": str(getattr(self.config, "permission_mode", "auto") or "auto"),
         }
 
     def _on_callveil_control(self, msg: dict) -> dict[str, object]:
@@ -928,6 +945,10 @@ class VeilApplication:
         if "provider" in msg and str(msg["provider"]).strip():
             self.config.provider = str(msg["provider"]).strip()
             self.config.model = ""
+            changed = True
+        if "permission_mode" in msg and str(msg["permission_mode"]).strip().lower() in {"turbo", "auto", "request_review"}:
+            self.config.permission_mode = str(msg["permission_mode"]).strip().lower()
+            self.config.confirm_risky_actions = self.config.permission_mode != "turbo"
             changed = True
         if changed:
             self.config.save()
@@ -1315,6 +1336,7 @@ class VeilApplication:
         self.bar.set_agent_name(self.config.agent_name)
         self.meet_win.set_agent_name(self.config.agent_name)
         self.dashboard.set_agent_name(self.config.agent_name)
+        self.dashboard.set_ui_style(getattr(self.config, "ui_style", "obsidian"))
         self.mic.set_vad_options(
             silence_ms=self.config.vad_silence_ms,
             use_silero=(self.config.vad_engine == "silero"),
@@ -1528,21 +1550,29 @@ class VeilApplication:
 
     def _on_callveil_text(self, text: str) -> tuple[str, bytes]:
         with self._callveil_lock:
-            res = self.router.run_command(text, source="CallVeil")
-            reply = (res.reply or "Done.").strip()
-            return reply, self._synthesize_call_mp3(reply)
+            self._callveil_command_active = True
+            try:
+                res = self.router.run_command(text, source="CallVeil")
+                reply = (res.reply or "Done.").strip()
+                return reply, self._synthesize_call_mp3(reply)
+            finally:
+                self._callveil_command_active = False
 
     def _on_callveil_audio(self, raw_audio: bytes, mime: str) -> tuple[str, str, bytes]:
         with self._callveil_lock:
-            wav = decode_audio_to_wav16k(raw_audio, mime=mime)
-            if not wav:
-                return "", "", b""
-            transcript = self.stt.transcribe(wav).strip()
-            if not transcript:
-                return "", "", b""
-            res = self.router.run_command(transcript, source="CallVeil")
-            reply = (res.reply or "Done.").strip()
-            return transcript, reply, self._synthesize_call_mp3(reply)
+            self._callveil_command_active = True
+            try:
+                wav = decode_audio_to_wav16k(raw_audio, mime=mime)
+                if not wav:
+                    return "", "", b""
+                transcript = self.stt.transcribe(wav).strip()
+                if not transcript:
+                    return "", "", b""
+                res = self.router.run_command(transcript, source="CallVeil")
+                reply = (res.reply or "Done.").strip()
+                return transcript, reply, self._synthesize_call_mp3(reply)
+            finally:
+                self._callveil_command_active = False
 
     def _apply_voice_profile(self, profile_id: str) -> None:
         def _worker() -> None:
@@ -1978,16 +2008,21 @@ class VeilApplication:
     def _confirm_from_worker(self, description: str, timeout: float = 120.0) -> bool:
         if getattr(self, "_shutting_down", False):
             return False
-        if getattr(self.config, "away_phone_alerts", False) and getattr(self, "callveil", None) is not None:
+        evt = threading.Event()
+        box = [False]
+        req_id = ""
+        phone_needed = bool(getattr(self, "_callveil_command_active", False) or getattr(self.config, "away_phone_alerts", False))
+        if phone_needed and getattr(self, "callveil", None) is not None:
+            req_id = self.callveil.send_approval_request(description, evt, box)
             threading.Thread(
                 target=self.callveil.ring_phone,
                 args=(f"Permission needed: {description[:140]}",),
                 daemon=True,
             ).start()
-        evt = threading.Event()
-        box = [False]
         self._safe_emit(self.bridge.request_approval, description, evt, box)
         evt.wait(timeout=max(1.0, float(timeout)))
+        if req_id and getattr(self, "callveil", None) is not None:
+            self.callveil.clear_approval_request(req_id)
         if getattr(self, "_shutting_down", False):
             return False
         return box[0]
