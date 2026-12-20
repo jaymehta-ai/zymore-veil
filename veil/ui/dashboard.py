@@ -38,6 +38,7 @@ class _DashboardBridge(QObject):
     select_effort_req = Signal(str)
     select_perm_req = Signal(str)
     toggle_agent_mode_req = Signal()
+    toggle_screen_share_req = Signal()
     refresh_models_req = Signal()
     kill_task_req = Signal(str)
     save_context_req = Signal(str)
@@ -130,6 +131,10 @@ class _DashboardBridge(QObject):
         self.toggle_agent_mode_req.emit()
 
     @Slot()
+    def on_toggle_screen_share(self) -> None:
+        self.toggle_screen_share_req.emit()
+
+    @Slot()
     def on_refresh_models(self) -> None:
         self.refresh_models_req.emit()
 
@@ -204,6 +209,7 @@ class DashboardDialog(QWidget):
     effort_changed = Signal(str)
     permission_changed = Signal(str)
     agent_mode_toggled = Signal()
+    screen_share_toggled = Signal()
     refresh_models_requested = Signal()
     kill_task_requested = Signal(str)
     context_saved = Signal(str)
@@ -297,6 +303,7 @@ class DashboardDialog(QWidget):
         self._bridge.select_effort_req.connect(self.effort_changed.emit)
         self._bridge.select_perm_req.connect(self.permission_changed.emit)
         self._bridge.toggle_agent_mode_req.connect(self.agent_mode_toggled.emit)
+        self._bridge.toggle_screen_share_req.connect(self.screen_share_toggled.emit)
         self._bridge.refresh_models_req.connect(self.refresh_models_requested.emit)
         self._bridge.kill_task_req.connect(self.kill_task_requested.emit)
         self._bridge.save_context_req.connect(self.context_saved.emit)
@@ -413,16 +420,19 @@ class DashboardDialog(QWidget):
         statuses: list[Any] | None = None,
         effort: str = "medium",
         agent_mode: bool = False,
+        share_screen: bool | None = None,
     ) -> None:
         st_dicts = [
             s if isinstance(s, dict) else {"id": s.id, "name": s.name, "available": s.available}
             for s in (statuses or self._model_args[4] or [])
         ]
-        self._model_args = (provider, model, fast_model, permission_mode, st_dicts, effort, bool(agent_mode))
+        if share_screen is None:
+            share_screen = bool(self._model_args[7]) if len(self._model_args) > 7 else True
+        self._model_args = (provider, model, fast_model, permission_mode, st_dicts, effort, bool(agent_mode), bool(share_screen))
         if self._page_ready:
             self.view.page().runJavaScript(
                 f"setModelState({json.dumps(provider)}, {json.dumps(model)}, {json.dumps(fast_model)}, "
-                f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)}, {json.dumps(effort)}, {json.dumps(bool(agent_mode))})"
+                f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)}, {json.dumps(effort)}, {json.dumps(bool(agent_mode))}, {json.dumps(bool(share_screen))})"
             )
 
     def on_step_event(self, evt: dict[str, Any]) -> None:

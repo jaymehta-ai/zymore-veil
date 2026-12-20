@@ -315,6 +315,8 @@ class VeilApplication:
             on_voice_audio=self._on_callveil_audio,
             on_voice_text=self._on_callveil_text,
             on_call_state=lambda active, info: self._safe_emit(self.bridge.status_text, info),
+            on_control=self._on_callveil_control,
+            get_pc_state=self._callveil_pc_state,
         )
         # Pre-warm Whisper, Codex, MCP bridge & CLI registration concurrently in background.
         if warmup:
@@ -536,6 +538,7 @@ class VeilApplication:
         self.dashboard.effort_changed.connect(self._on_workspace_effort_changed)
         self.dashboard.permission_changed.connect(self._on_workspace_permission_changed)
         self.dashboard.agent_mode_toggled.connect(self._on_workspace_agent_mode_toggled)
+        self.dashboard.screen_share_toggled.connect(self._on_workspace_screen_share_toggled)
         self.dashboard.refresh_models_requested.connect(self._refresh_workspace_models)
         self.dashboard.kill_task_requested.connect(self.kill_task_by_id)
         self.dashboard.context_saved.connect(self._on_workspace_context_saved)
@@ -818,6 +821,7 @@ class VeilApplication:
             self.config.permission_mode,
             effort=self.config.thinking_effort,
             agent_mode=self.config.agent_mode,
+            share_screen=self.config.share_screen_in_conversation,
         )
         self.dashboard.set_context_state(self.config)
         if getattr(self.router, "memory", None) is not None:
@@ -827,11 +831,59 @@ class VeilApplication:
             except Exception:
                 pass
         self.bar.set_agent_mode(self.config.agent_mode)
+        if getattr(self, "callveil", None) is not None:
+            self.callveil.send_pc_state(self._callveil_pc_state())
         self.bar.show_reply(
             "Autonomous Agent Mode ON — continuous screen capture loop active."
             if self.config.agent_mode
             else "Autonomous Agent Mode OFF."
         )
+
+    def _on_workspace_screen_share_toggled(self) -> None:
+        self.config.share_screen_in_conversation = not bool(getattr(self.config, "share_screen_in_conversation", True))
+        self.config.save()
+        self.router.update_config(self.config)
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
+            share_screen=self.config.share_screen_in_conversation,
+        )
+        if getattr(self, "callveil", None) is not None:
+            self.callveil.send_pc_state(self._callveil_pc_state())
+        self.bar.show_reply(
+            "Screen Share ON — Veil can view and act on your display."
+            if self.config.share_screen_in_conversation
+            else "Screen Share OFF — CLI-only mode (no screenshots or display actions)."
+        )
+
+    def _callveil_pc_state(self) -> dict[str, object]:
+        return {
+            "share_screen": bool(getattr(self.config, "share_screen_in_conversation", True)),
+            "agent_mode": bool(getattr(self.config, "agent_mode", False)),
+            "provider": str(getattr(self.config, "provider", "auto") or "auto"),
+        }
+
+    def _on_callveil_control(self, msg: dict) -> dict[str, object]:
+        changed = False
+        if "share_screen" in msg:
+            self.config.share_screen_in_conversation = bool(msg["share_screen"])
+            changed = True
+        if "agent_mode" in msg:
+            self.config.agent_mode = bool(msg["agent_mode"])
+            changed = True
+        if "provider" in msg and str(msg["provider"]).strip():
+            self.config.provider = str(msg["provider"]).strip()
+            self.config.model = ""
+            changed = True
+        if changed:
+            self.config.save()
+            self.router.update_config(self.config)
+            self._safe_emit(self.bridge.status_text, "Updated Veil mode from CallVeil phone.")
+        return self._callveil_pc_state()
 
     def pin_reference_screenshot(self, label: str = "") -> None:
         try:

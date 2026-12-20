@@ -109,16 +109,21 @@ class CallVeilClient:
         on_voice_audio: Callable[[bytes, str], tuple[str, str, bytes]] | None = None,
         on_voice_text: Callable[[str], tuple[str, bytes]] | None = None,
         on_call_state: Callable[[bool, str], None] | None = None,
+        on_control: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+        get_pc_state: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.config = config
         self.on_voice_audio = on_voice_audio  # (raw_bytes, mime) -> (user_text, reply_text, tts_mp3_bytes)
         self.on_voice_text = on_voice_text  # (text) -> (reply_text, tts_mp3_bytes)
         self.on_call_state = on_call_state  # (active, info)
+        self.on_control = on_control
+        self.get_pc_state = get_pc_state
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._ws_send_queue: list[str] = []
         self._ws_lock = threading.Lock()
         self.phone_available: bool = True
+        self.notifications_enabled: bool = True
 
     def start(self) -> None:
         if not getattr(self.config, "callveil_enabled", True):
@@ -132,8 +137,19 @@ class CallVeilClient:
     def stop(self) -> None:
         self._stop.set()
 
+    def send_pc_state(self, state: dict[str, Any]) -> None:
+        self._enqueue({"type": "pc_state", **state})
+
     def ring_phone(self, reason: str = "", mode: str | None = None) -> dict[str, Any]:
         """Ring or notify the user's paired CallVeil PWA on their phone."""
+        if not self.notifications_enabled:
+            return {
+                "ok": True,
+                "channel": "suppressed",
+                "mode": "off",
+                "notified": 0,
+                "message": "Phone notifications are stopped by user.",
+            }
         base = (getattr(self.config, "callveil_url", "") or "https://callveil.zymore.tech").strip().rstrip("/")
         dev, sec = ensure_callveil_credentials(self.config)
         msg = (reason or "Veil needs your attention on your PC.").strip()
@@ -192,6 +208,11 @@ class CallVeilClient:
         url = f"{ws_base}/api/signal?device={urllib.parse.quote(dev)}&secret={urllib.parse.quote(sec)}&role=pc"
 
         async with websockets.connect(url, open_timeout=8, ping_interval=25, ping_timeout=15) as ws:
+            if self.get_pc_state:
+                try:
+                    await ws.send(json.dumps({"type": "pc_state", **self.get_pc_state()}))
+                except Exception:
+                    pass
             async def _sender() -> None:
                 while not self._stop.is_set():
                     out: list[str] = []
@@ -214,7 +235,14 @@ class CallVeilClient:
                         continue
                     mtype = msg.get("type")
                     if mtype == "presence":
-                        self.phone_available = bool(msg.get("available", True))
+                        if "available" in msg:
+                            self.phone_available = bool(msg.get("available", True))
+                        if "notifications" in msg:
+                            self.notifications_enabled = bool(msg.get("notifications", True))
+                    elif mtype == "control" and self.on_control:
+                        new_state = await asyncio.to_thread(self.on_control, msg)
+                        if isinstance(new_state, dict):
+                            await ws.send(json.dumps({"type": "pc_state", **new_state}))
                     elif mtype == "call_start":
                         play_ring_chime(cycles=1)
                         if self.on_call_state:

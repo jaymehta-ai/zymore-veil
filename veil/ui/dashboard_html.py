@@ -876,6 +876,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 </div>
                 <div class="comp-right">
                   <button class="agent-pill" id="speechBtn" title="Cycle Speech Mode: Speak All / Ask Only / Complete Mute" onclick="cycleSpeechMode()">🔊 Speak All</button>
+                  <button class="agent-pill" id="screenShareBtn" title="Toggle Screen Share: when OFF, CLIs answer directly without touching your display" onclick="dashBridge.on_toggle_screen_share()">🖥️ Screen ON</button>
                   <button class="agent-pill" id="agentModeBtn" title="Toggle Agent Mode: dictated tasks run autonomously until done" onclick="dashBridge.on_toggle_agent_mode()">⚡ Agent</button>
                   <button class="sel-pill" id="permBtn" onclick="togglePopover('permPopover', event)">
                     <span id="permLabel">🛡 Auto</span>
@@ -1028,7 +1029,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   let browserVisible = false;
   let browserCtrlAllowed = false;
   let chatDictating = false;
-  let modelState = { provider: 'auto', model: '', fast_model: '', permission_mode: 'auto', thinking_effort: 'medium', agent_mode: false, statuses: [] };
+  let modelState = { provider: 'auto', model: '', fast_model: '', permission_mode: 'auto', thinking_effort: 'medium', agent_mode: false, share_screen: true, statuses: [] };
   let discoveredModels = [
     { provider: 'auto', model: '', title: 'Auto (Best Available CLI)', sub: 'Refreshing installed CLIs…', available: true, supports_effort: true }
   ];
@@ -1260,7 +1261,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
   }
 
-  function setModelState(provider, model, fastModel, permMode, statuses, effort, agentMode) {
+  function setModelState(provider, model, fastModel, permMode, statuses, effort, agentMode, shareScreen) {
     modelState = {
       provider: provider || 'auto',
       model: model || '',
@@ -1268,6 +1269,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       permission_mode: permMode || 'auto',
       thinking_effort: effort || modelState.thinking_effort || 'medium',
       agent_mode: (agentMode !== undefined) ? !!agentMode : !!modelState.agent_mode,
+      share_screen: (shareScreen !== undefined) ? !!shareScreen : !!modelState.share_screen,
       statuses: statuses || modelState.statuses || []
     };
     const match = discoveredModels.find(m => m.provider === modelState.provider && m.model === modelState.model)
@@ -1284,6 +1286,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     if (amb) {
       amb.classList.toggle('active', !!modelState.agent_mode);
       amb.textContent = modelState.agent_mode ? '⚡ Agent ON' : '⚡ Agent';
+    }
+    const ssb = document.getElementById('screenShareBtn');
+    if (ssb) {
+      ssb.classList.toggle('active', !!modelState.share_screen);
+      ssb.textContent = modelState.share_screen ? '🖥️ Screen ON' : '🖥️ Screen OFF';
     }
     ['low', 'medium', 'high', 'extra_high'].forEach(k => {
       const chk = document.getElementById('effchk-' + k);

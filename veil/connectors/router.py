@@ -1590,7 +1590,14 @@ class AgentRouter:
                 model_shot = shot
                 win_title = self._active_title()
                 controls = []
-                ctx = "Text-only fast turn (no screenshot attached; answer directly in JSON reply with actions=[] unless an OS action is strictly required)."
+                if not share_screen:
+                    needs_action = False
+                    ctx = (
+                        "CLI-Only Mode (Screen Share is OFF, no screenshot attached): Do NOT open browsers/apps, click, or perform any desktop GUI actions on the user's display. "
+                        "Use your own CLI/LLM reasoning, tools, and knowledge to answer or research directly and return actions=[]."
+                    )
+                else:
+                    ctx = "Text-only fast turn (no screenshot attached; answer directly in JSON reply with actions=[] unless an OS action is strictly required)."
             if step_feedback:
                 ctx = f"SELF-VERIFICATION: {step_feedback}\n\n{ctx}"
                 step_feedback = ""
@@ -1628,6 +1635,8 @@ class AgentRouter:
 
                 def _codex_exec(actions: list[AgentAction]) -> tuple[bool, str, ScreenShot | None, str]:
                     nonlocal highlight, last_shot_b64, codex_did_act, codex_all_ok, last_veil_cursor
+                    if not share_screen:
+                        return False, "Screen Share is OFF (CLI-only mode). Answer directly without desktop GUI actions.", None, ""
                     summaries: list[str] = []
                     cur_shot = shot
                     cur_controls = controls
@@ -1812,6 +1821,8 @@ class AgentRouter:
                 )
                 continue
 
+            if not share_screen and turn.actions:
+                break
             step_errors: list[str] = []
             cur_shot = shot
             cur_controls = controls
