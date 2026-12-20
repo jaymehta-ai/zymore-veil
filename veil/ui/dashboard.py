@@ -345,9 +345,13 @@ class DashboardDialog(QWidget):
         self.set_model_state(*self._model_args)
         if self._context_payload:
             self.view.page().runJavaScript(f"setContextState({json.dumps(self._context_payload)})")
-        if self._threads_payload:
+        if getattr(self, "_threads_payload", None):
             self.view.page().runJavaScript(
-                f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(self._active_tid)})"
+                f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(getattr(self, '_active_tid', ''))})"
+            )
+        if hasattr(self, "_thread_messages_payload"):
+            self.view.page().runJavaScript(
+                f"setThreadMessages({json.dumps(self._thread_messages_payload)}, {json.dumps(getattr(self, '_active_tid', ''))})"
             )
         self.refresh_plugins()
         self.refresh_macros()
@@ -450,6 +454,14 @@ class DashboardDialog(QWidget):
                 f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(self._active_tid)})"
             )
 
+    def set_thread_messages(self, messages: list[dict[str, str]], active_tid: str = "") -> None:
+        self._thread_messages_payload = list(messages or [])
+        self._active_tid = active_tid or ""
+        if self._page_ready:
+            self.view.page().runJavaScript(
+                f"setThreadMessages({json.dumps(self._thread_messages_payload)}, {json.dumps(self._active_tid)})"
+            )
+
     def set_memory_results(self, hits: list[dict[str, Any]]) -> None:
         if self._page_ready:
             self.view.page().runJavaScript(f"setMemoryResults({json.dumps(hits or [])})")
@@ -466,7 +478,7 @@ class DashboardDialog(QWidget):
 
     def _on_new_chat(self) -> None:
         self.new_chat_requested.emit()
-        self.refresh()
+        self.set_thread_messages([], "")
 
     def _delete_entry(self, entry_id: str) -> None:
         self._store.delete_entry(entry_id)

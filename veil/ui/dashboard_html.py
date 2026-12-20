@@ -1014,6 +1014,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
 <script>
   let entries = [];
+  let threadMessages = [];
   let memoryThreads = [];
   let activeThreadId = '';
   let plugins = [];
@@ -1081,8 +1082,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   function setMemoryThreads(threads, activeTid) {
     memoryThreads = threads || [];
-    activeThreadId = activeTid || '';
+    if (activeTid !== undefined) activeThreadId = activeTid || '';
     renderThreads();
+  }
+
+  function setThreadMessages(msgs, activeTid) {
+    threadMessages = Array.isArray(msgs) ? msgs : [];
+    if (activeTid !== undefined) activeThreadId = activeTid || '';
+    renderThreads();
+    renderChat();
   }
 
   let _memSearchTimer = null;
@@ -1205,6 +1213,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
 
   function startNewChat() {
+    activeThreadId = '';
+    threadMessages = [];
+    renderThreads();
+    renderChat();
     dashBridge.on_new_chat();
     switchView('chat');
     focusComposer();
@@ -1393,9 +1405,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
     const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
     const idleHost = document.getElementById('idleList');
-    if (memoryThreads && memoryThreads.length && !q) {
-      idleHost.innerHTML = memoryThreads.slice(0, 30).map((t, i) => {
-        const isSel = activeThreadId ? (t.tid === activeThreadId) : (i === 0);
+    const listThreads = (memoryThreads || []).filter(t => !q || String(t.title || '').toLowerCase().includes(q));
+    if (listThreads.length) {
+      idleHost.innerHTML = listThreads.slice(0, 30).map((t) => {
+        const isSel = activeThreadId && (t.tid === activeThreadId);
         return `
           <div class="thread-row ${isSel ? 'selected' : ''}" onclick="selectThread('${esc(t.tid)}')">
             <span class="thread-title">${esc(t.title || 'Conversation')}</span>
@@ -1405,19 +1418,34 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       }).join('');
       return;
     }
-    const filtered = entries.filter(e => !q || (e.prompt || '').toLowerCase().includes(q) || (e.reply || '').toLowerCase().includes(q));
-    idleHost.innerHTML = filtered.slice(0, 30).map((e, i) => `
-      <div class="thread-row ${i === 0 ? 'selected' : ''}" onclick="scrollToTurn('${esc(e.id)}')">
-        <span class="thread-title">${esc(e.prompt || 'Untitled')}</span>
-        <span class="thread-age">${esc(e.timestamp || '')}</span>
-      </div>
-    `).join('');
+    idleHost.innerHTML = `<div style="padding:10px 8px;font-size:12px;color:var(--muted);">No conversations yet. Start typing below.</div>`;
   }
 
   function renderChat() {
     const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
-    const filtered = entries.filter(e => !q || (e.prompt || '').toLowerCase().includes(q) || (e.reply || '').toLowerCase().includes(q));
-    const ordered = filtered.slice().reverse();
+    const paired = [];
+    const msgs = Array.isArray(threadMessages) ? threadMessages : [];
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i] || {};
+      if (m.role === 'user') {
+        const next = (i + 1 < msgs.length && msgs[i + 1].role === 'assistant') ? msgs[i + 1] : null;
+        if (next) i++;
+        const pTxt = String(m.content || '');
+        const rTxt = next ? String(next.content || '') : '';
+        const matchEntry = (entries || []).find(e => (e.prompt || '') === pTxt && (!rTxt || (e.reply || '') === rTxt));
+        paired.push({
+          id: matchEntry ? matchEntry.id : ('msg_' + i),
+          prompt: pTxt,
+          reply: rTxt,
+          actions: matchEntry ? (matchEntry.actions || []) : [],
+          provider: matchEntry ? (matchEntry.provider || 'Agent') : 'Agent',
+          screenshot_b64: matchEntry ? (matchEntry.screenshot_b64 || '') : '',
+          timestamp: matchEntry ? (matchEntry.timestamp || '') : '',
+          source: matchEntry ? (matchEntry.source || 'Chat') : 'Chat',
+        });
+      }
+    }
+    const ordered = paired.filter(e => !q || e.prompt.toLowerCase().includes(q) || e.reply.toLowerCase().includes(q));
     const list = document.getElementById('chatList');
 
     let liveHtml = activeTasks.filter(t => t.status === 'running').map(t => `

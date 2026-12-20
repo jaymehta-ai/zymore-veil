@@ -291,6 +291,7 @@ class VeilApplication:
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                self.dashboard.set_thread_messages([], self.router.active_thread_id)
             except Exception:
                 pass
         self._setup_tray()
@@ -776,6 +777,7 @@ class VeilApplication:
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                self.dashboard.set_thread_messages([], self.router.active_thread_id)
             except Exception:
                 pass
         lbl = f"{self.config.provider} ({self.config.model})" if self.config.model else self.config.provider
@@ -800,6 +802,7 @@ class VeilApplication:
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                self.dashboard.set_thread_messages([], self.router.active_thread_id)
             except Exception:
                 pass
         self.bar.show_reply(f"Thinking effort set to {clean.replace('_', ' ').title()}.")
@@ -820,6 +823,7 @@ class VeilApplication:
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                self.dashboard.set_thread_messages([], self.router.active_thread_id)
             except Exception:
                 pass
         self.bar.set_agent_mode(self.config.agent_mode)
@@ -873,6 +877,7 @@ class VeilApplication:
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                self.dashboard.set_thread_messages([], self.router.active_thread_id)
             except Exception:
                 pass
         self.bar.show_reply(f"Safety mode set to {clean.replace('_', ' ').title()}.")
@@ -917,6 +922,7 @@ class VeilApplication:
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                self.dashboard.set_thread_messages([], self.router.active_thread_id)
             except Exception:
                 pass
         self.bar.show_reply("Personal context & autofill profile saved.")
@@ -938,6 +944,7 @@ class VeilApplication:
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                self.dashboard.set_thread_messages([], self.router.active_thread_id)
             except Exception:
                 pass
         labels = {"all": "Full Conversation", "questions_only": "Ask Questions Only", "silent": "Complete Mute"}
@@ -947,6 +954,7 @@ class VeilApplication:
         restored = self.router.switch_thread(thread_id)
         if getattr(self.router, "memory", None) is not None:
             self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+            self.dashboard.set_thread_messages(restored, self.router.active_thread_id)
         self.bar.show_reply(f"Switched conversation ({len(restored)} messages in context).")
 
     def _on_workspace_memory_search(self, query: str) -> None:
@@ -1883,6 +1891,9 @@ class VeilApplication:
             self.dashboard.refresh_macros()
             if getattr(self.router, "memory", None) is not None:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                if self.router.active_thread_id:
+                    msgs = self.router.memory.get_thread_history(self.router.active_thread_id, limit=100)
+                    self.dashboard.set_thread_messages(msgs, self.router.active_thread_id)
         self.bar.set_ref_count(len(self.router.pinned_references))
         if error:
             self.bar.show_reply(f"Error: {error}")
