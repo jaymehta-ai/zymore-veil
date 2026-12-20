@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -123,8 +124,24 @@ def _extension_codex_candidates() -> list[Path]:
     return found
 
 
-def find_codex_command() -> list[str] | None:
-    """Locate an installed OpenAI Codex CLI executable/script on Windows."""
+def find_codex_command(command_override: str = "") -> list[str] | None:
+    """Locate an installed OpenAI Codex CLI executable/script, or parse a custom command override."""
+    override = (command_override or os.environ.get("VEIL_CODEX_COMMAND", "")).strip()
+    if override:
+        parts = shlex.split(override, posix=False)
+        if parts and Path(parts[0]).stem.lower() == "docker" and "exec" in parts[1:3]:
+            # Strip TTY flags (-t, --tty, -it -> -i) so stdio JSON-RPC never fails with "input device is not a TTY"
+            cleaned: list[str] = []
+            for p in parts:
+                if p in {"-t", "--tty"}:
+                    continue
+                if p in {"-it", "-ti"}:
+                    cleaned.append("-i")
+                else:
+                    cleaned.append(p)
+            parts = cleaned
+        if parts:
+            return parts
     home = Path.home()
     appdata = Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming")))
 
@@ -245,11 +262,25 @@ class CodexConnector:
     id = "codex"
     name = "ChatGPT (Codex CLI)"
 
-    def __init__(self, model: str = "", low_token: bool = True, agent_name: str = "Veil", speech_mode: str = "all") -> None:
+    def __init__(
+        self,
+        model: str = "",
+        low_token: bool = True,
+        agent_name: str = "Veil",
+        speech_mode: str = "all",
+        permission_mode: str = "auto",
+        extra_env: dict[str, str] | None = None,
+        codex_home: str = "",
+        command_override: str = "",
+    ) -> None:
         self.model = model
         self.low_token = low_token
         self.agent_name = agent_name
         self.speech_mode = speech_mode
+        self.permission_mode = (permission_mode or "auto").strip().lower()
+        self.extra_env = dict(extra_env or {})
+        self.codex_home = (codex_home or "").strip()
+        self.command_override = (command_override or "").strip()
         self._proc: subprocess.Popen[str] | None = None
         self._seq = 0
         self._lock = threading.Lock()
@@ -266,7 +297,7 @@ class CodexConnector:
         self._reader_thread: threading.Thread | None = None
 
     def status(self) -> ProviderStatus:
-        cmd = find_codex_command()
+        cmd = find_codex_command(self.command_override)
         if not cmd:
             return ProviderStatus(
                 id=self.id,
@@ -274,32 +305,49 @@ class CodexConnector:
                 available=False,
                 detail="Codex CLI not found yet (install @openai/codex or click Sign in ChatGPT).",
             )
+        where = " ".join(cmd)
+        extra = f" · CODEX_HOME={self.codex_home}" if self.codex_home else ""
         return ProviderStatus(
             id=self.id,
             name=self.name,
             available=True,
-            detail=f"Detected at {cmd[0]}",
+            detail=f"Detected at {where}{extra}",
         )
 
     def warmup(self) -> None:
-        if find_codex_command():
+        if find_codex_command(self.command_override):
             try:
                 self._ensure_started()
             except Exception:
                 pass
 
     def _ensure_started(self) -> None:
-        desired_profile = (self.low_token, self.agent_name, self.model, self.speech_mode)
+        desired_profile = (
+            self.low_token,
+            self.agent_name,
+            self.model,
+            self.speech_mode,
+            self.permission_mode,
+            self.codex_home,
+            self.command_override,
+        )
         if self._proc and self._proc.poll() is None and self._thread_id and self._started_profile == desired_profile:
             return
         if self._proc is not None:
             self.close()
 
-        cmd = find_codex_command()
+        cmd = find_codex_command(self.command_override)
         if not cmd:
             exe = install_codex_connector()
             cmd = [str(exe)]
 
+        allow_shell = self.permission_mode in {"turbo", "auto"}
+        work_dir = str(Path.cwd()) if allow_shell else tempfile.gettempdir()
+        proc_env = {**os.environ, **self.extra_env} if (self.extra_env or self.codex_home) else None
+        if self.codex_home:
+            Path(self.codex_home).mkdir(parents=True, exist_ok=True)
+            assert proc_env is not None
+            proc_env["CODEX_HOME"] = self.codex_home
         self._eof = False
         self._stderr_lines.clear()
         self._proc = subprocess.Popen(
@@ -312,16 +360,17 @@ class CodexConnector:
                 "-c",
                 'web_search="disabled"',
                 "-c",
-                "features.shell_tool=false",
+                f"features.shell_tool={'true' if allow_shell else 'false'}",
                 "-c",
                 "features.apps=false",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=tempfile.gettempdir(),
+            cwd=work_dir,
             text=True,
             encoding="utf-8",
+            env=proc_env,
             **no_window_kwargs(),
         )
         self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
@@ -362,14 +411,19 @@ class CodexConnector:
             if not model_id:
                 model_id = "gpt-6-luna"
 
+            sandbox_mode = (
+                "danger-full-access"
+                if self.permission_mode == "turbo"
+                else ("workspace-write" if self.permission_mode == "auto" else "read-only")
+            )
             thread_res = self._request(
                 "thread/start",
                 {
                     "model": model_id,
                     "modelProvider": "openai",
                     "ephemeral": True,
-                    "cwd": tempfile.gettempdir(),
-                    "sandbox": "read-only",
+                    "cwd": work_dir,
+                    "sandbox": sandbox_mode,
                     "approvalPolicy": "never",
                     "environments": [],
                     "baseInstructions": build_codex_instructions(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode),
@@ -589,7 +643,7 @@ class CodexConnector:
         self.last_flags = ["--effort", codex_effort]
         self.last_first_event_ms = None
         on_prog = getattr(self, "on_progress", None)
-        deadline = time.monotonic() + 90.0
+        deadline = time.monotonic() + 300.0
         collected_text: list[str] = []
 
         try:
@@ -614,6 +668,8 @@ class CodexConnector:
 
                 method = ev.get("method")
                 params = ev.get("params") or {}
+                # Extend deadline on active progress events so long-running tasks never time out mid-work.
+                deadline = max(deadline, time.monotonic() + 180.0)
                 ev_turn = params.get("turnId") or (params.get("turn") or {}).get("id")
                 if turn_id and ev_turn and ev_turn != turn_id:
                     if ev.get("id") is not None:
@@ -699,7 +755,8 @@ class CodexConnector:
                     raw = "".join(collected_text).strip()
                     if tool_executor is not None:
                         parsed = parse_agent_turn(raw)
-                        return AgentTurn(reply=parsed.reply or raw, actions=[], done=parsed.done)
+                        clean_reply = parsed.reply if (parsed.reply or raw.lstrip().startswith("{")) else raw
+                        return AgentTurn(reply=clean_reply, actions=[], done=parsed.done)
                     return parse_agent_turn(raw)
 
             raw = "".join(collected_text).strip()
@@ -720,3 +777,15 @@ class CodexConnector:
         self._meet_thread_id = None
         self._active_turn_id = None
         self._started_profile = None
+
+
+def login_codex_profile(codex_home: str = "", command_override: str = "") -> subprocess.Popen[str]:
+    """Launch `codex login` for a specific CODEX_HOME profile or container command."""
+    cmd = find_codex_command(command_override)
+    if not cmd:
+        cmd = [str(install_codex_connector())]
+    env = dict(os.environ)
+    if (codex_home or "").strip():
+        Path(codex_home.strip()).mkdir(parents=True, exist_ok=True)
+        env["CODEX_HOME"] = codex_home.strip()
+    return subprocess.Popen([*cmd, "login"], env=env, text=True)

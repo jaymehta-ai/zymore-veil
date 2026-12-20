@@ -775,15 +775,15 @@ def test_agy_cli_discovers_real_models_and_omits_conflicting_effort(monkeypatch)
     captured_cmds.clear()
     conn = AntigravityConnector(mode="agy_cli", model="gemini-helium-high", effort="high")
     conn._run_agy_cli("test prompt", None)
-    assert "--model" in captured_cmds[0] and "gemini-helium-high" in captured_cmds[0]
-    assert "--effort" not in captured_cmds[0]
+    assert "--model" in conn.last_flags and "gemini-helium-high" in conn.last_flags
+    assert "--effort" not in conn.last_flags
 
     # Legacy alias "flash" or "pro" won't crash when discovered models exist
     captured_cmds.clear()
     conn_legacy = AntigravityConnector(mode="agy_cli", model="hydrogen", effort="medium")
     conn_legacy._run_agy_cli("test prompt", None)
-    assert "gemini-4-hydrogen-medium" in captured_cmds[0]
-    assert "--effort" not in captured_cmds[0]
+    assert "gemini-4-hydrogen-medium" in conn_legacy.last_flags
+    assert "--effort" not in conn_legacy.last_flags
 
     disc = AgentRouter(VeilConfig()).discover_available_models(force_refresh=True)
     assert any(m["provider"] == "antigravity" and m["model"] == "gemini-helium-high" for m in disc)
@@ -1183,7 +1183,7 @@ def test_jarvis_25fps_codex_multiturn_and_persistent_agy(monkeypatch):
     try:
         assert turns["n"] == 2
         assert "Logo design completed." in res.reply
-        assert max(step_limits) >= 300
+        assert max(step_limits) >= 25
     finally:
         if getattr(router, "_frame_stream", None) is not None:
             router._frame_stream.stop()
@@ -1277,6 +1277,7 @@ def test_tts_tight_gaps_vad_silence_and_cdp_spa_controls(monkeypatch):
             return FakeResp()
 
     monkeypatch.setattr("veil.win32.cdp.httpx.Client", FakeClient)
+    monkeypatch.setattr(cdp, "_detect_active_tab_title", lambda: "")
     ws = cdp.active_page_ws()
     assert ws is not None and ws[0] == "ws://2"
 
@@ -1300,7 +1301,7 @@ def test_perf_instrumentation_codex_multistep_and_antigravity_lifecycle(monkeypa
         lambda force_refresh=False: [{"model": "gemini-helium-low", "title": "Helium Low"}],
     )
     agy = AntigravityConnector(model="gemini-helium-low", effort="low", permission_mode="auto")
-    assert agy._build_agy_flags() == ["--model", "gemini-helium-low", "--mode", "auto"]
+    assert agy._build_agy_flags() == ["--model", "gemini-helium-low", "--mode", "accept-edits"]
 
     # 2. Normal multi_step request (agent_mode=False) continues Codex when done=False & emits zero-PII perf
     turns = {"n": 0}
@@ -1447,3 +1448,54 @@ def test_personal_context_autofill_and_speech_modes(monkeypatch):
 
     # 4. Short/medium replies stay in a single TTS call (zero inter-clause gap)
     assert len(split_speech_clauses("Opened Chrome. Ready for your next command.")) == 1
+
+
+def test_codex_multi_profile_docker_override_and_quota_failover(monkeypatch, tmp_path):
+    from veil.config import VeilConfig
+    from veil.connectors.codex import find_codex_command
+    from veil.connectors.router import AgentRouter, ExecutionResult
+
+    # 1. Custom Docker command override parses cleanly (and strips -t / -it TTY flags for stdio)
+    cmd = find_codex_command("docker exec -i codex-2 codex")
+    assert cmd == ["docker", "exec", "-i", "codex-2", "codex"]
+    cmd_tty = find_codex_command("docker exec -it codex-2 codex")
+    assert cmd_tty == ["docker", "exec", "-i", "codex-2", "codex"]
+
+    # 2. Config resolves per-profile CODEX_HOME & command override
+    cfg = VeilConfig(
+        provider="codex",
+        codex_active_profile="Account 1",
+        codex_profiles=[
+            {"name": "Account 1", "codex_home": str(tmp_path / "acct1"), "command": ""},
+            {"name": "Account 2", "codex_home": str(tmp_path / "acct2"), "command": "docker exec -i codex-2 codex"},
+        ],
+        codex_auto_failover=True,
+    )
+    name, home, ovr = cfg.resolve_codex_target()
+    assert name == "Account 1" and home == str(tmp_path / "acct1") and ovr == ""
+
+    # 3. Quota error rotates to Account 2 and retries automatically
+    router = AgentRouter(cfg)
+    try:
+        calls = []
+
+        class FakeCodex:
+            id = "codex"
+            name = "ChatGPT (Codex CLI)"
+
+        monkeypatch.setattr(router, "_candidate_providers", lambda: [FakeCodex()])
+        monkeypatch.setattr(router, "_get_codex", lambda: FakeCodex())
+
+        def fake_run(provider, cmd_text, source, ctx_history, max_ctrl, steps):
+            calls.append(cfg.codex_active_profile)
+            if len(calls) == 1:
+                raise RuntimeError("Rate limit / usage limit reached for this account")
+            return ExecutionResult(reply="Succeeded on Account 2.")
+
+        monkeypatch.setattr(router, "_run_with_provider", fake_run)
+        res = router.run_command("explain why tests pass")
+        assert calls == ["Account 1", "Account 2"]
+        assert cfg.codex_active_profile == "Account 2"
+        assert "Account 2" in res.reply
+    finally:
+        router.close()

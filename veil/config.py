@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
@@ -18,8 +18,11 @@ def default_config_dir() -> Path:
 class VeilConfig:
     config_version: int = 6
     agent_name: str = "Veil"
+    user_nickname: str = ""  # Nickname Veil calls you by on startup greeting
+    greet_on_start: bool = True  # Speak "Hi <nickname>, how are you?" when Veil opens
     wake_word_enabled: bool = True
     wake_word: str = ""  # Blank = automatically use agent_name
+    wake_word_aliases: list[str] = field(default_factory=list)  # Trained phonetic aliases from voice enrollment
     wake_grace_sec: int = 18  # Seconds Veil stays awake for follow-ups when conversation_mode is off
     conversation_mode: bool = True  # Continuous listening conversation mode after waking
     conversation_timeout_sec: int = 300  # 5-minute idle countdown before returning to wake-word standby
@@ -29,6 +32,10 @@ class VeilConfig:
     model: str = ""
     fast_model: str = ""  # Optional Tier-1 lightweight model (e.g. gemini-2.5-flash) for routine steps
     thinking_effort: str = "medium"  # low | medium | high | extra_high
+    codex_profiles: list[dict[str, str]] = field(default_factory=list)  # [{name, codex_home, command}]
+    codex_active_profile: str = ""  # Blank = default ~/.codex
+    codex_command_override: str = ""  # Optional e.g. "docker exec -i codex-2 codex"
+    codex_auto_failover: bool = True  # Auto-rotate to next Codex profile on rate/usage limit
     agent_mode: bool = False  # Continuous autonomous screen-capture loop until task completes
     api_key: str = ""
     ollama_url: str = "http://127.0.0.1:11434"
@@ -58,6 +65,15 @@ class VeilConfig:
     elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"  # George (expressive warm British AI)
     tts_rate: int = 1  # -10..10 for SAPI
     tts_natural_breathing: bool = True  # Soft intake breaths & natural pauses between sentences
+    tts_stream_live: bool = True  # Stream audio chunks live as they arrive instead of waiting for full sentence
+    voice_profile: str = "lightweight"  # lightweight | normal | custom
+    voice_pack_tier: str = "tier1"  # tier1 (CPU sherpa-onnx ~815MB) | tier2_studio (+ZONOS3-Mini 1.16GB)
+    callveil_enabled: bool = True
+    callveil_url: str = "https://callveil.zymore.tech"
+    callveil_device_id: str = ""
+    callveil_secret: str = ""
+    smart_turn_enabled: bool = True  # Smart Turn v3.2 CPU turn detection
+    webrtc_aec3_enabled: bool = True  # WebRTC AEC3 echo cancellation with WASAPI loopback
 
     # Personal Context & Autofill Profile (shared with attached CLIs)
     profile_first_name: str = ""
@@ -70,9 +86,11 @@ class VeilConfig:
     screenshot_quality: str = "balanced"  # eco (960px/65) | balanced (1280px/80) | sharp (1600px/88)
     use_som_overlay: bool = True
     continuous_screen_stream: bool = False  # Background 2.5 FPS ring buffer for instant live visual context
+    share_screen_in_conversation: bool = True  # Turn off for pure 1-on-1 voice/text chat without screenshots
     screen_stream_fps: float = 2.5  # 2-3 FPS default live capture rate when streaming screen to CLI
     delta_uia_trees: bool = True  # Send changed UIA elements between consecutive steps
     listen_meeting_audio: bool = False
+    meet_act_on_commands: bool = True  # Act on actionable commands spoken by the meeting host/speaker
     allow_internal_browser: bool = False  # User toggle allowing Veil to act inside its built-in browser
     show_browser_pane: bool = False  # Whether the built-in browser pane opens beside the workspace chat
     enable_cdp: bool = True  # Attach to external Chrome/Edge CDP debugging port when open
@@ -87,6 +105,7 @@ class VeilConfig:
     hotkey: str = "Ctrl+Space"
     stealth_capture: bool = True
     start_hidden: bool = False
+    open_dashboard_on_start: bool = True  # Open full chat/workspace dashboard when Veil launches
     permission_mode: str = "auto"  # turbo | auto | request_review
     confirm_risky_actions: bool = True
     hardware_override_pause: bool = True  # Abort loop immediately if physical mouse/double-Esc intervenes
@@ -133,6 +152,24 @@ class VeilConfig:
     @property
     def effective_wake_word(self) -> str:
         return (self.wake_word or "").strip() or (self.agent_name or "").strip() or "Veil"
+
+    def resolve_codex_target(self) -> tuple[str, str, str]:
+        """Return (profile_name, codex_home, command_override) for the active Codex profile."""
+        active = (self.codex_active_profile or "").strip()
+        global_cmd = (self.codex_command_override or "").strip()
+        if active:
+            for item in (self.codex_profiles or []):
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("name") or "").strip().lower() == active.lower():
+                    name = str(item.get("name") or "").strip()
+                    slug = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in name.lower()).strip("-") or "acct"
+                    home_dir = str(item.get("codex_home") or "").strip() or str(
+                        default_config_dir() / "codex_profiles" / slug
+                    )
+                    cmd = str(item.get("command") or "").strip() or global_cmd
+                    return name, home_dir, cmd
+        return "", "", global_cmd
 
     def active_listen_timeout_sec(self) -> int:
         """Return active listening window in seconds (5 min in conversation mode)."""

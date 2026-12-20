@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import math
+import secrets
 import sys
 import threading
 import time
@@ -14,6 +16,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .. import __version__
+from ..call_agent import CallVeilClient, decode_audio_to_wav16k, ensure_callveil_credentials
 from ..config import VeilConfig
 from ..connectors.router import AgentRouter, ExecutionResult
 from ..history import ActivityStore
@@ -32,7 +35,7 @@ from ..updater import (
 from ..voice.audio import LoopbackRecorder, MicRecorder
 from ..voice.stt import SpeechToText, StreamingDictationStabilizer, cleanup_dictation
 from ..voice.tts import TextToSpeech
-from ..voice.wake import match_wake_word
+from ..voice.wake import WakeEnrollmentStore, match_wake_word
 from ..win32.dpi import ensure_dpi_aware
 from .approval import ApprovalDialog
 from .bar import FloatingBar
@@ -90,6 +93,8 @@ class _Bridge(QObject):
     update_downloaded = Signal(object, str)  # Path | None, error
     step_event = Signal(object)  # Running task step payload dict
     models_loaded = Signal(object)  # Live CLI model list
+    wake_train_status = Signal(str, bool)  # status text, active training flag
+    voice_profile_status = Signal(str, str)  # status text, applied profile id
 
 
 def _create_tray_icon() -> QIcon:
@@ -176,9 +181,18 @@ class VeilApplication:
         self.settings_win = SettingsDialog(self.config, [])
         self.settings_win.saved.connect(self._apply_saved_settings)
         self.settings_win.preview_voice.connect(self._preview_voice)
+        self.settings_win.train_wake.connect(self._start_wake_training)
+        self.settings_win.clear_wake.connect(self._clear_wake_training)
+        self.settings_win.apply_voice_profile.connect(self._apply_voice_profile)
+        self.settings_win.test_callveil.connect(self._test_callveil)
+        self.settings_win.login_codex.connect(self._login_codex_profile)
         self.settings_win.check_updates.connect(lambda url: self.check_updates(manifest_url=url, silent_auto=False))
         self.settings_win.install_update.connect(self.install_pending_update)
         self._pending_update = None
+        self.wake_store = WakeEnrollmentStore()
+        self._wake_training_target = ""
+        self._wake_training_samples: list[bytes] = []
+        self._wake_training_transcripts: list[str] = []
         self.bar = FloatingBar(
             stealth_enabled=self.config.stealth_capture,
             tts_enabled=self.config.tts_enabled and self.config.tts_engine != "off",
@@ -194,7 +208,7 @@ class VeilApplication:
             model_size=self.config.whisper_model,
             device=self.config.whisper_device,
             api_key=self.config.resolve_api_key(self.config.stt_engine),
-            agent_name=self.config.agent_name,
+            agent_name=self.config.effective_wake_word,
             custom_vocabulary=self.config.custom_vocabulary,
         )
         self.tts = TextToSpeech(
@@ -205,8 +219,10 @@ class VeilApplication:
             kokoro_voice=self.config.kokoro_voice,
             rate=self.config.tts_rate,
             natural_breathing=getattr(self.config, "tts_natural_breathing", True),
+            stream_live=getattr(self.config, "tts_stream_live", True),
             elevenlabs_api_key=getattr(self.config, "elevenlabs_api_key", ""),
             elevenlabs_voice_id=getattr(self.config, "elevenlabs_voice_id", "JBFqnCBsd6RMkjVDRZzb"),
+            openai_api_key=self.config.resolve_api_key("openai"),
             on_speaking_change=lambda speaking, text: self._safe_emit(self.bridge.speaking_changed, speaking, text),
         )
         self.mic = MicRecorder(
@@ -271,10 +287,17 @@ class VeilApplication:
             effort=self.config.thinking_effort,
             agent_mode=self.config.agent_mode,
         )
+        self.dashboard.set_context_state(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            try:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+            except Exception:
+                pass
         self._setup_tray()
         self._register_global_hotkey()
 
         self.qt_app.aboutToQuit.connect(self.cleanup)
+        self._mcp_bridge = None
 
         if self.config.listen_meeting_audio:
             self.loopback.start()
@@ -282,15 +305,193 @@ class VeilApplication:
                 self.meet_win.show()
         if not self.config.start_hidden:
             self.bar.show()
-            self.open_dashboard()
-        # Pre-warm Whisper and Codex concurrently in background so the first command has zero cold-start lag.
+            if getattr(self.config, "open_dashboard_on_start", True):
+                self.open_dashboard()
+        ensure_callveil_credentials(self.config)
+        self.callveil = CallVeilClient(
+            self.config,
+            on_voice_audio=self._on_callveil_audio,
+            on_voice_text=self._on_callveil_text,
+            on_call_state=lambda active, info: self._safe_emit(self.bridge.status_text, info),
+        )
+        # Pre-warm Whisper, Codex, MCP bridge & CLI registration concurrently in background.
         if warmup:
+            self._start_mcp_bridge()
             self._warmup_background()
+            self.callveil.start()
+            if not self.config.start_hidden and self.config.wake_word_enabled:
+                self._start_standby_mic()
+            if not self.config.start_hidden and getattr(self.config, "greet_on_start", True):
+                QTimer.singleShot(500, self._speak_startup_greeting)
             if self.config.auto_check_updates:
                 self.check_updates(
                     self.config.update_manifest_url or DEFAULT_UPDATE_MANIFEST_URL,
                     silent_auto=True,
                 )
+
+    def _start_standby_mic(self) -> None:
+        if not self.mic.is_running:
+            self.mic.start()
+        if self.mic.is_running:
+            self.bar.set_mic_active(True)
+            self._wake_active_until = 0.0
+            self.bar.set_listening(False)
+
+    def _speak_startup_greeting(self) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
+        if not self.config.tts_enabled or getattr(self.config, "speech_mode", "all") == "silent":
+            return
+        nick = (getattr(self.config, "user_nickname", "") or "").strip() or (
+            getattr(self.config, "profile_first_name", "") or ""
+        ).strip()
+        greeting = f"Hi {nick}, how are you?" if nick else "Hi, how are you?"
+        self.bar.show_reply(greeting)
+        self.tts.speak(greeting)
+
+    def _start_mcp_bridge(self) -> None:
+        try:
+            from ..config import default_config_dir
+            from ..mcp_bridge import MCPBridgeServer
+            from ..mcp_installer import register_veil_mcp
+
+            stale = default_config_dir() / "mcp_bridge.json"
+            if stale.is_file() and self._mcp_bridge is None:
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+            if self._mcp_bridge is None:
+                self._mcp_bridge = MCPBridgeServer(self._handle_mcp_rpc)
+                self._mcp_bridge.start()
+            # Register MCP synchronously before _warmup_background() starts Codex app-server.
+            self.router._mcp_clients = register_veil_mcp()
+        except Exception:
+            pass
+
+    def _handle_mcp_rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "get_profile":
+            return {"profile": self.config.format_personal_context(), "agent_name": self.config.agent_name}
+        if method == "screenshot":
+            if params.get("save_reference"):
+                entry = self.router.pin_reference(label=str(params.get("label") or ""))
+                return {"pinned": entry}
+            shot = self.router._capture_shot()
+            from ..win32.screen import format_display_spec
+
+            return {
+                "image_b64": shot.jpeg_base64,
+                "display_spec": format_display_spec(shot, quality=self.config.screenshot_quality),
+            }
+        if method == "ui_controls":
+            title, ctrls = self.router._inspect_controls(max_ctrl=28, timeout_sec=0.35)
+            cdp = self.router.cdp.dom_summary(max_items=28) if self.router.cdp.is_available() else None
+            return {
+                "active_window": title,
+                "controls": [f"[{c.index}] {c.role}: {c.name}" for c in ctrls[:28]],
+                "cdp": cdp,
+            }
+        if method == "desktop_act":
+            from ..connectors.base import AgentAction
+
+            if self._busy:
+                in_turn = bool(getattr(self.router, "_in_model_turn", False))
+                expected_tok = str(getattr(self.router, "_mcp_internal_token", "") or "")
+                active_pid = str(getattr(self.router, "_active_provider_id", "") or "")
+                caller_tok = str(params.get("_internal_token") or "")
+                caller_pid = str(params.get("_caller_id") or "")
+                is_active_caller = (
+                    in_turn
+                    and bool(expected_tok)
+                    and secrets.compare_digest(caller_tok, expected_tok)
+                    and (not active_pid or not caller_pid or caller_pid == active_pid)
+                )
+                if not is_active_caller:
+                    raise RuntimeError("Veil is busy with another task; retry once it finishes.")
+            if not self.router._action_lock.acquire(timeout=5.0):
+                raise RuntimeError("Veil is busy executing another desktop task; retry shortly.")
+            try:
+                steps = params.get("steps") or []
+                deadline_ts = float(params.get("_deadline_ts") or 0.0)
+                active_win = self.router._active_title()
+                results: list[str] = []
+                for raw in steps:
+                    if deadline_ts and time.time() > deadline_ts:
+                        raise RuntimeError("MCP desktop_act deadline expired; aborted remaining steps.")
+                    act = AgentAction(
+                        action=str(raw.get("action") or ""),
+                        x=raw.get("x"),
+                        y=raw.get("y"),
+                        text=str(raw.get("text") or ""),
+                        shortcut=str(raw.get("shortcut") or ""),
+                        target=str(raw.get("target") or ""),
+                        delta=int(raw.get("delta") or 0),
+                        risky=bool(raw.get("risky", False)),
+                        reason=str(raw.get("reason") or ""),
+                    )
+                    if self.router._needs_confirmation(act):
+                        desc = act.reason or f"{act.action} {act.target or act.text}".strip()
+                        wait_lim = min(120.0, max(1.0, deadline_ts - time.time())) if deadline_ts else 120.0
+                        if not self._confirm_from_worker(desc, timeout=wait_lim):
+                            return {"cancelled": True, "executed": results}
+                        if deadline_ts and time.time() > deadline_ts:
+                            raise RuntimeError("MCP approval deadline expired; action aborted.")
+                    msg = self.router._execute_action(act, shot=None, active_window=active_win)
+                    results.append(msg or act.action)
+                return {"executed": results}
+            finally:
+                self.router._action_lock.release()
+        if method == "cdp_eval":
+            if self._busy and not getattr(self.router, "_in_model_turn", False):
+                raise RuntimeError("Veil is busy with another task; retry once it finishes.")
+            if not self.router._action_lock.acquire(timeout=5.0):
+                raise RuntimeError("Veil is busy executing another browser/desktop task; retry shortly.")
+            try:
+                act = str(params.get("action") or "dom").lower()
+                if act == "navigate":
+                    return {"message": self.router.cdp.navigate(str(params.get("url") or ""))}
+                if act == "click":
+                    return {"message": self.router.cdp.click_label(str(params.get("target") or ""))}
+                if act == "type":
+                    self.router.cdp.type_text(str(params.get("text") or ""), submit=False)
+                    return {"message": "Typed via Chrome CDP."}
+                if act == "press":
+                    return {"message": self.router.cdp.press_key(str(params.get("target") or params.get("text") or "enter"))}
+                return {"cdp": self.router.cdp.dom_summary(max_items=32)}
+            finally:
+                self.router._action_lock.release()
+        if method == "notify":
+            msg = str(params.get("message") or "").strip()
+            if msg:
+                self._safe_emit(self.bridge.task_finished, ExecutionResult(reply=msg), "")
+            return {"notified": bool(msg)}
+        if method == "ask_user":
+            q = str(params.get("question") or "").strip()
+            approved = self._confirm_from_worker(q) if q else False
+            return {"approved": approved, "question": q}
+        if method == "call_user":
+            return self.callveil.ring_phone(str(params.get("reason") or "Veil needs your attention."))
+        if method == "memory_search":
+            hits = self.router.memory.search_memory(
+                str(params.get("query") or ""),
+                thread_id=self.router.active_thread_id,
+                limit=int(params.get("limit") or 5),
+            )
+            return {"hits": hits}
+        if method == "memory_remember":
+            fact = str(params.get("fact") or "").strip()
+            key = str(params.get("key") or f"cli_{fact[:32]}")
+            self.router.memory.upsert_fact(
+                key,
+                fact,
+                category=str(params.get("category") or "cli_fact"),
+                source_thread=self.router.active_thread_id,
+            )
+            return {"stored": True, "key": key}
+        if method == "memory_forget":
+            removed = self.router.memory.forget_fact(str(params.get("query") or ""))
+            return {"removed": removed}
+        raise ValueError(f"Unknown MCP RPC method: {method}")
 
     def _safe_emit(self, signal, *args) -> None:
         if getattr(self, "_shutting_down", False):
@@ -336,6 +537,9 @@ class VeilApplication:
         self.dashboard.kill_task_requested.connect(self.kill_task_by_id)
         self.dashboard.context_saved.connect(self._on_workspace_context_saved)
         self.dashboard.speech_mode_changed.connect(self._on_workspace_speech_mode_changed)
+        self.dashboard.thread_selected.connect(self._on_workspace_thread_selected)
+        self.dashboard.memory_search_requested.connect(self._on_workspace_memory_search)
+        self.dashboard.memory_delete_requested.connect(self._on_workspace_memory_delete)
         self.dashboard.run_macro_requested.connect(self._on_run_macro)
         self.dashboard.save_macro_requested.connect(self._on_save_macro)
         self.meet_win.ask_question.connect(self._run_meet_question)
@@ -363,6 +567,8 @@ class VeilApplication:
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
         self.bridge.step_event.connect(self.dashboard.on_step_event)
         self.bridge.models_loaded.connect(self.dashboard.set_discovered_models)
+        self.bridge.wake_train_status.connect(self.settings_win.set_wake_train_status)
+        self.bridge.voice_profile_status.connect(self.settings_win.set_voice_profile_status)
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(self._app_icon, self.qt_app)
@@ -564,6 +770,12 @@ class VeilApplication:
             effort=self.config.thinking_effort,
             agent_mode=self.config.agent_mode,
         )
+        self.dashboard.set_context_state(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            try:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+            except Exception:
+                pass
         lbl = f"{self.config.provider} ({self.config.model})" if self.config.model else self.config.provider
         self.bar.show_reply(f"Switched model to {lbl}.")
 
@@ -582,6 +794,12 @@ class VeilApplication:
             effort=self.config.thinking_effort,
             agent_mode=self.config.agent_mode,
         )
+        self.dashboard.set_context_state(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            try:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+            except Exception:
+                pass
         self.bar.show_reply(f"Thinking effort set to {clean.replace('_', ' ').title()}.")
 
     def _on_workspace_agent_mode_toggled(self) -> None:
@@ -596,6 +814,12 @@ class VeilApplication:
             effort=self.config.thinking_effort,
             agent_mode=self.config.agent_mode,
         )
+        self.dashboard.set_context_state(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            try:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+            except Exception:
+                pass
         self.bar.set_agent_mode(self.config.agent_mode)
         self.bar.show_reply(
             "Autonomous Agent Mode ON — continuous screen capture loop active."
@@ -643,6 +867,12 @@ class VeilApplication:
             effort=self.config.thinking_effort,
             agent_mode=self.config.agent_mode,
         )
+        self.dashboard.set_context_state(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            try:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+            except Exception:
+                pass
         self.bar.show_reply(f"Safety mode set to {clean.replace('_', ' ').title()}.")
 
     def _on_run_macro(self, macro_id: str) -> None:
@@ -677,7 +907,16 @@ class VeilApplication:
             self.config.speech_mode = sm
         self.config.save()
         self.router.update_config(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            ctx_txt = self.config.format_personal_context()
+            if ctx_txt:
+                self.router.memory.upsert_fact("user_profile", ctx_txt, category="profile")
         self.dashboard.set_context_state(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            try:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+            except Exception:
+                pass
         self.bar.show_reply("Personal context & autofill profile saved.")
 
     def _on_workspace_speech_mode_changed(self, mode: str) -> None:
@@ -689,9 +928,36 @@ class VeilApplication:
             self.tts.stop()
         self.config.save()
         self.router.update_config(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            ctx_txt = self.config.format_personal_context()
+            if ctx_txt:
+                self.router.memory.upsert_fact("user_profile", ctx_txt, category="profile")
         self.dashboard.set_context_state(self.config)
+        if getattr(self.router, "memory", None) is not None:
+            try:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+            except Exception:
+                pass
         labels = {"all": "Full Conversation", "questions_only": "Ask Questions Only", "silent": "Complete Mute"}
         self.bar.show_reply(f"Speech mode: {labels.get(clean, clean)}.")
+
+    def _on_workspace_thread_selected(self, thread_id: str) -> None:
+        restored = self.router.switch_thread(thread_id)
+        if getattr(self.router, "memory", None) is not None:
+            self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+        self.bar.show_reply(f"Switched conversation ({len(restored)} messages in context).")
+
+    def _on_workspace_memory_search(self, query: str) -> None:
+        if getattr(self.router, "memory", None) is None:
+            return
+        hits = self.router.memory.search_memory(query, thread_id=self.router.active_thread_id, limit=8)
+        self.dashboard.set_memory_results(hits)
+
+    def _on_workspace_memory_delete(self, kind: str, key: str) -> None:
+        if getattr(self.router, "memory", None) is None:
+            return
+        ok = self.router.memory.delete_memory_item(kind, key)
+        self.bar.show_reply("Removed memory item." if ok else "Memory item not found.")
 
     def kill_task_by_id(self, task_id: str = "") -> None:
         """Stop/kill any active or stuck task from the workspace sidebar or live card."""
@@ -937,7 +1203,7 @@ class VeilApplication:
             self.config.whisper_model,
             self.config.whisper_device,
             self.config.resolve_api_key(self.config.stt_engine),
-            agent_name=self.config.agent_name,
+            agent_name=self.config.effective_wake_word,
             custom_vocabulary=self.config.custom_vocabulary,
         )
         self.dashboard.set_model_state(
@@ -954,6 +1220,8 @@ class VeilApplication:
             self.config.kokoro_voice,
             self.config.tts_rate,
             natural_breathing=getattr(self.config, "tts_natural_breathing", True),
+            stream_live=getattr(self.config, "tts_stream_live", True),
+            openai_api_key=self.config.resolve_api_key("openai"),
         )
         if self.config.listen_meeting_audio and not self.loopback.is_running:
             self.loopback.start()
@@ -987,7 +1255,16 @@ class VeilApplication:
         kokoro = str(data.get("kokoro_voice") or "bm_george")
         if engine == "off":
             engine = "edge"
-        self.tts.configure(True, engine, preset, voice, kokoro, self.config.tts_rate)
+        self.tts.configure(
+            True,
+            engine,
+            preset,
+            voice,
+            kokoro,
+            self.config.tts_rate,
+            stream_live=bool(data.get("tts_stream_live", getattr(self.config, "tts_stream_live", True))),
+            openai_api_key=self.config.resolve_api_key("openai"),
+        )
         sample = {
             "jarvis": "Good evening. All systems are online and ready for your command.",
             "female": "Hey! I'm Ava. Let me know what you'd like me to do on your screen.",
@@ -1076,7 +1353,158 @@ class VeilApplication:
                 except Exception:
                     pass
 
+    def _login_codex_profile(self, data: dict) -> None:
+        from ..connectors.codex import login_codex_profile
+
+        prof_name = str(data.get("name") or "").strip()
+        cmd = str(data.get("command") or self.config.codex_command_override or "").strip()
+        home_dir = ""
+        if prof_name:
+            prev_active = self.config.codex_active_profile
+            self.config.codex_active_profile = prof_name
+            _, home_dir, prof_cmd = self.config.resolve_codex_target()
+            if not home_dir:
+                from ..config import default_config_dir
+
+                slug = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in prof_name.lower()).strip("-") or "acct"
+                home_dir = str(default_config_dir() / "codex_profiles" / slug)
+            cmd = prof_cmd or cmd
+            self.config.codex_active_profile = prev_active
+        try:
+            login_codex_profile(codex_home=home_dir, command_override=cmd)
+            self._safe_emit(self.bridge.status_text, f"Launched Codex login for {prof_name or 'Default'}.")
+        except Exception as exc:
+            self._safe_emit(self.bridge.status_text, f"Codex login error: {exc}")
+
+    def _test_callveil(self, reason: str = "") -> None:
+        def _bg() -> None:
+            res = self.callveil.ring_phone(reason or "Test ring from Veil PC.")
+            self._safe_emit(self.bridge.status_text, str(res.get("message") or "CallVeil ring sent."))
+
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def _synthesize_call_mp3(self, text: str) -> bytes:
+        from ..voice.tts import clean_speech_text
+
+        spoken = clean_speech_text(text)
+        if not spoken:
+            return b""
+        try:
+            voice, rate, pitch = self.tts._resolved_edge_params()
+            return self.tts._fetch_edge_mp3(spoken, voice, rate, pitch, self.tts._utterance_seq)
+        except Exception:
+            return b""
+
+    def _on_callveil_text(self, text: str) -> tuple[str, bytes]:
+        res = self.router.run_command(text, source="CallVeil")
+        reply = (res.reply or "Done.").strip()
+        return reply, self._synthesize_call_mp3(reply)
+
+    def _on_callveil_audio(self, raw_audio: bytes, mime: str) -> tuple[str, str, bytes]:
+        wav = decode_audio_to_wav16k(raw_audio, mime=mime)
+        if not wav:
+            return "", "", b""
+        transcript = self.stt.transcribe(wav).strip()
+        if not transcript:
+            return "", "", b""
+        res = self.router.run_command(transcript, source="CallVeil")
+        reply = (res.reply or "Done.").strip()
+        return transcript, reply, self._synthesize_call_mp3(reply)
+
+    def _apply_voice_profile(self, profile_id: str) -> None:
+        def _worker() -> None:
+            from ..voice.model_pack import install_voice_profile
+
+            try:
+                spec = install_voice_profile(
+                    profile_id,
+                    progress_cb=lambda msg: self._safe_emit(self.bridge.voice_profile_status, msg, ""),
+                )
+                self.config.voice_profile = str(spec["id"])
+                self.config.stt_engine = str(spec["stt_engine"])
+                self.config.whisper_model = str(spec["whisper_model"])
+                self.config.whisper_device = str(spec["whisper_device"])
+                self.config.tts_engine = str(spec["tts_engine"])
+                self.config.tts_stream_live = bool(spec.get("tts_stream_live", True))
+                self.config.save()
+                self.stt.configure(
+                    self.config.stt_engine,
+                    self.config.whisper_model,
+                    self.config.whisper_device,
+                    self.config.resolve_api_key(self.config.stt_engine),
+                    agent_name=self.config.effective_wake_word,
+                    custom_vocabulary=self.config.custom_vocabulary,
+                )
+                self.tts.configure(
+                    self.config.tts_enabled,
+                    self.config.tts_engine,
+                    self.config.tts_preset,
+                    self.config.tts_voice,
+                    self.config.kokoro_voice,
+                    self.config.tts_rate,
+                    natural_breathing=getattr(self.config, "tts_natural_breathing", True),
+                    stream_live=self.config.tts_stream_live,
+                    openai_api_key=self.config.resolve_api_key("openai"),
+                )
+                self._safe_emit(self.bridge.voice_profile_status, str(spec["label"]), str(spec["id"]))
+            except Exception as exc:
+                self._safe_emit(self.bridge.voice_profile_status, f"Voice edition download failed: {exc}", "")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _start_wake_training(self, wake_word: str) -> None:
+        target = (wake_word or "").strip() or self.config.effective_wake_word
+        self._wake_training_target = target
+        self._wake_training_samples = []
+        self._wake_training_transcripts = []
+        if not self.mic.is_running:
+            self.mic.start()
+            if self.mic.is_running:
+                self.bar.set_mic_active(True)
+        self.settings_win.set_wake_train_status(f'Speak "{target}" clearly 5 times (0/5)…', True)
+
+    def _clear_wake_training(self, wake_word: str) -> None:
+        self._wake_training_target = ""
+        self._wake_training_samples.clear()
+        self._wake_training_transcripts.clear()
+        self.wake_store.clear(wake_word)
+        self.config.wake_word_aliases = []
+        self.config.save()
+        self.settings_win.set_wake_train_status("Voice training cleared.", False)
+
+    def _capture_wake_training_sample(self, wav_bytes: bytes) -> None:
+        target = self._wake_training_target
+        if not target:
+            return
+        try:
+            text = self.stt.transcribe(wav_bytes)
+        except Exception:
+            text = ""
+        self._wake_training_samples.append(wav_bytes)
+        if text:
+            self._wake_training_transcripts.append(text)
+        n = len(self._wake_training_samples)
+        if n < 5:
+            self._safe_emit(self.bridge.wake_train_status, f'Recorded {n}/5 for "{target}". Keep going…', True)
+            return
+        res = self.wake_store.enroll_samples(target, self._wake_training_samples, self._wake_training_transcripts)
+        aliases = list(res.get("aliases") or [])
+        merged = list(dict.fromkeys([*(self.config.wake_word_aliases or []), *aliases]))
+        self.config.wake_word_aliases = merged
+        self.config.save()
+        self._wake_training_target = ""
+        self._wake_training_samples.clear()
+        self._wake_training_transcripts.clear()
+        self._safe_emit(
+            self.bridge.wake_train_status,
+            f'Trained "{target}" on {res.get("samples", n)} voice samples ({len(aliases)} phonetic aliases).',
+            False,
+        )
+
     def _on_utterance_ready(self, wav_bytes: bytes) -> None:
+        if self._wake_training_target:
+            threading.Thread(target=self._capture_wake_training_sample, args=(wav_bytes,), daemon=True).start()
+            return
         if self._busy:
             return
         self._busy = True
@@ -1144,12 +1572,37 @@ class VeilApplication:
                     self.config.listen_meeting_audio
                     and not self._meet_answering
                     and transcript != self._last_meet_question
-                    and self._should_auto_answer_meet(transcript)
                 ):
-                    self._last_meet_question = transcript
-                    self._meet_answering = True
-                    self._safe_emit(self.bridge.meet_status, "Answering…", True)
-                    threading.Thread(target=self._worker_meet_qa, args=(transcript,), daemon=True).start()
+                    from ..connectors.router import _looks_like_action_request
+
+                    wm = match_wake_word(
+                        transcript,
+                        self.config.effective_wake_word,
+                        enabled=True,
+                        extra_aliases=getattr(self.config, "wake_word_aliases", []),
+                    )
+                    act_allowed = bool(getattr(self.config, "meet_act_on_commands", True))
+                    if act_allowed and not self._busy and (wm.matched or _looks_like_action_request(transcript)):
+                        cmd_to_run = wm.command if (wm.matched and wm.command) else transcript
+                        self._last_meet_question = transcript
+                        self._meet_answering = True
+                        self._safe_emit(self.bridge.meet_status, "Executing host command…", True)
+
+                        def _run_host_cmd(q: str, c: str) -> None:
+                            try:
+                                res = self.router.run_command(c, source="Meeting")
+                                self._safe_emit(self.bridge.meet_answer_ready, q, f"**Executed:** {res.reply}")
+                            except Exception as exc:
+                                self._safe_emit(self.bridge.meet_answer_ready, q, f"**Error:** {exc}")
+                            finally:
+                                self._meet_answering = False
+
+                        threading.Thread(target=_run_host_cmd, args=(transcript, cmd_to_run), daemon=True).start()
+                    elif self._should_auto_answer_meet(transcript):
+                        self._last_meet_question = transcript
+                        self._meet_answering = True
+                        self._safe_emit(self.bridge.meet_status, "Answering…", True)
+                        threading.Thread(target=self._worker_meet_qa, args=(transcript,), daemon=True).start()
         except Exception:
             pass
         finally:
@@ -1329,7 +1782,15 @@ class VeilApplication:
 
             wake_needed = self.config.wake_word_enabled and time.monotonic() > self._wake_active_until
             if wake_needed:
-                wm = match_wake_word(transcript, self.config.effective_wake_word, enabled=True)
+                wake_target = self.config.effective_wake_word
+                aliases = getattr(self.config, "wake_word_aliases", [])
+                wm = match_wake_word(transcript, wake_target, enabled=True, extra_aliases=aliases)
+                if not wm.matched and wake_target.lower() != "veil":
+                    wm = match_wake_word(transcript, "Veil", enabled=True, extra_aliases=aliases)
+                if not wm.matched and self.config.agent_name.lower() not in {wake_target.lower(), "veil"}:
+                    wm = match_wake_word(transcript, self.config.agent_name, enabled=True, extra_aliases=aliases)
+                if not wm.matched and self.wake_store.matches_audio(wake_target, wav_bytes):
+                    wm = match_wake_word(wake_target, wake_target, enabled=True)
                 if not wm.matched:
                     # Background talk without wake word: ignore silently in standby
                     self._safe_emit(self.bridge.task_finished, ExecutionResult(reply=""), "")
@@ -1357,13 +1818,15 @@ class VeilApplication:
         except Exception as exc:
             self._safe_emit(self.bridge.task_finished, None, str(exc))
 
-    def _confirm_from_worker(self, description: str) -> bool:
+    def _confirm_from_worker(self, description: str, timeout: float = 120.0) -> bool:
         if getattr(self, "_shutting_down", False):
             return False
         evt = threading.Event()
         box = [False]
         self._safe_emit(self.bridge.request_approval, description, evt, box)
-        evt.wait(timeout=120)
+        evt.wait(timeout=max(1.0, float(timeout)))
+        if getattr(self, "_shutting_down", False):
+            return False
         return box[0]
 
     def _show_approval_dialog(self, description: str, evt: threading.Event, box: list[bool]) -> None:
@@ -1380,6 +1843,8 @@ class VeilApplication:
         if self.dashboard.isVisible():
             self.dashboard.refresh()
             self.dashboard.refresh_macros()
+            if getattr(self.router, "memory", None) is not None:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
         self.bar.set_ref_count(len(self.router.pinned_references))
         if error:
             self.bar.show_reply(f"Error: {error}")
@@ -1504,8 +1969,13 @@ class VeilApplication:
 
     def cleanup(self) -> None:
         self._shutting_down = True
+        if getattr(self, "_mcp_bridge", None) is not None:
+            self._mcp_bridge.stop()
+            self._mcp_bridge = None
         self.mic.stop()
         self.loopback.stop()
+        if getattr(self, "callveil", None) is not None:
+            self.callveil.stop()
         self.stt.close()
         self.tts.shutdown()
         self.router.close()

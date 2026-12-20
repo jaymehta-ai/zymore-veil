@@ -517,12 +517,12 @@ ISLAND_HTML = r"""<!DOCTYPE html>
 
   .input-wrap {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     gap: 6px;
     background: rgba(255, 255, 255, 0.065);
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 14px;
-    padding: 3px 5px 3px 11px;
+    padding: 6px 6px 6px 12px;
   }
   .input-wrap:focus-within { border-color: rgba(56, 189, 248, 0.75); background: rgba(255, 255, 255, 0.1); }
 
@@ -534,7 +534,12 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     color: #F8FAFC;
     font-family: inherit;
     font-size: 13px;
-    height: 28px;
+    line-height: 1.42;
+    min-height: 22px;
+    max-height: 150px;
+    resize: none;
+    overflow-y: auto;
+    padding: 2px 0;
   }
   #cmdInput::placeholder { color: var(--text-muted); }
 
@@ -725,7 +730,7 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="input-wrap">
-      <input id="cmdInput" type="text" placeholder="Ask anything…" />
+      <textarea id="cmdInput" rows="1" placeholder="Ask anything…"></textarea>
       <button class="send-btn" id="btnSend" title="Send">↑</button>
     </div>
   </div>
@@ -1067,15 +1072,26 @@ document.getElementById("controlsGrid").addEventListener(
   { passive: false }
 );
 
+function autoSizeCmdInput() {
+  cmdInput.style.height = "auto";
+  cmdInput.style.height = Math.min(150, Math.max(22, cmdInput.scrollHeight)) + "px";
+  reportHeight();
+}
+cmdInput.addEventListener("input", autoSizeCmdInput);
+
 function submitInput() {
   const val = cmdInput.value.trim();
   if (!val || !bridge) return;
   cmdInput.value = "";
+  autoSizeCmdInput();
   bridge.on_submit(val);
 }
 document.getElementById("btnSend").addEventListener("click", submitInput);
 cmdInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") submitInput();
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    submitInput();
+  }
   if (e.key === "Escape") {
     if (bridge && bridge.on_collapse) {
       bridge.on_collapse();

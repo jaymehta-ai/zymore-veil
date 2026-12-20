@@ -318,10 +318,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .chip:hover { border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.14); }
 
-  .turn { display: flex; flex-direction: column; gap: 8px; }
+  .turn { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
   .user-bubble {
     align-self: flex-end;
-    max-width: 84%;
+    max-width: 88%;
+    height: auto;
+    flex-shrink: 0;
+    overflow: visible;
     background: rgba(255, 255, 255, 0.075);
     border: 1px solid var(--line-strong);
     border-radius: 16px 16px 4px 16px;
@@ -330,6 +333,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     line-height: 1.5;
     color: #F8FAFC;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .step-accordion {
@@ -445,8 +450,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .composer-box textarea {
     width: 100%;
     min-height: 28px;
-    max-height: 150px;
+    max-height: 340px;
     resize: none;
+    overflow-y: auto;
     border: none;
     outline: none;
     background: transparent;
@@ -768,6 +774,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
     <div class="topbar-right">
+      <button class="tb-pill" id="copyChatBtn" onclick="copyEntireChat()" title="Copy entire chat transcript">Copy Chat</button>
       <button class="tb-pill" id="browserBtn" onclick="dashBridge.on_toggle_browser_pane()">Veil Browser</button>
       <button class="tb-pill" onclick="toggleSidebar()" title="Toggle Sidebar">◫</button>
       <button class="win-btn" onclick="dashBridge.on_minimize()" title="Minimize">─</button>
@@ -969,12 +976,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <p style="margin:0 0 12px 0;color:var(--muted);font-size:12.5px;">Shared across every attached CLI (Codex, Antigravity, Claude, OpenCode, Gemini) so forms autofill automatically without asking you for every detail.</p>
             <div class="custom-plug-form" style="display:flex;">
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-                <input id="ctxFirstName" placeholder="First Name (e.g. Jay)" />
-                <input id="ctxLastName" placeholder="Last Name (e.g. Mehta)" />
-                <input id="ctxEmail" placeholder="Email Address" />
-                <input id="ctxPhone" placeholder="Phone Number" />
+                <input id="ctxFirstName" placeholder="First Name (e.g. Jay)" oninput="scheduleContextAutoSave()" />
+                <input id="ctxLastName" placeholder="Last Name (e.g. Mehta)" oninput="scheduleContextAutoSave()" />
+                <input id="ctxEmail" placeholder="Email Address" oninput="scheduleContextAutoSave()" />
+                <input id="ctxPhone" placeholder="Phone Number" oninput="scheduleContextAutoSave()" />
               </div>
-              <textarea id="ctxNotes" rows="5" placeholder="Personal context window (role, company, preferences, addresses, bio, etc.)"></textarea>
+              <textarea id="ctxNotes" rows="5" placeholder="Personal context window (role, company, preferences, addresses, bio, etc.)" oninput="scheduleContextAutoSave()"></textarea>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
                 <label style="font-size:12px;color:var(--muted);">Voice Narration Mode:
                   <select id="ctxSpeechMode" onchange="selectSpeechMode(this.value)" style="margin-left:6px;background:#0F172A;color:#F8FAFC;border:1px solid var(--line-strong);border-radius:8px;padding:4px 8px;">
@@ -985,6 +992,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 </label>
                 <span id="ctxSavedHint" style="font-size:12px;color:#34D399;"></span>
               </div>
+            </div>
+            <div style="margin-top:16px;">
+              <div class="sec-hdr" style="padding:0;margin-bottom:8px;"><span>Agentic RAG Memory Search (SurrealDB)</span></div>
+              <div style="display:flex;gap:8px;margin-bottom:10px;">
+                <input id="memSearchInput" class="hub-search" style="flex:1;" placeholder="Search Veil's long-term SurrealDB memory &amp; past episodes…" oninput="scheduleMemSearch(this.value)" />
+                <button class="btn" onclick="if(dashBridge && dashBridge.on_search_memory) dashBridge.on_search_memory(document.getElementById('memSearchInput').value)">Search</button>
+              </div>
+              <div id="memResultsList" style="display:flex;flex-direction:column;gap:6px;"></div>
             </div>
           </div>
         </div>
@@ -999,6 +1014,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
 <script>
   let entries = [];
+  let memoryThreads = [];
+  let activeThreadId = '';
   let plugins = [];
   let catalog = [];
   let macros = [];
@@ -1062,6 +1079,72 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     silent: '🔇 Mute'
   };
 
+  function setMemoryThreads(threads, activeTid) {
+    memoryThreads = threads || [];
+    activeThreadId = activeTid || '';
+    renderThreads();
+  }
+
+  let _memSearchTimer = null;
+  function scheduleMemSearch(val) {
+    if (_memSearchTimer) clearTimeout(_memSearchTimer);
+    _memSearchTimer = setTimeout(() => {
+      if (dashBridge && dashBridge.on_search_memory) dashBridge.on_search_memory(val || '');
+    }, 200);
+  }
+
+  function setMemoryResults(hits) {
+    const host = document.getElementById('memResultsList');
+    if (!host) return;
+    if (!hits || !hits.length) {
+      host.innerHTML = '<div style="font-size:12px;color:var(--muted);">No matching memories found yet.</div>';
+      return;
+    }
+    host.innerHTML = '';
+    for (const h of hits) {
+      const card = document.createElement('div');
+      card.style.cssText = 'padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid var(--line-strong);font-size:12px;';
+      const hdr = document.createElement('div');
+      hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:11px;margin-bottom:3px;gap:8px;';
+      const left = document.createElement('span');
+      left.textContent = `${h.kind || 'memory'} · score ${h.score ?? ''}`;
+      const right = document.createElement('span');
+      right.style.cssText = 'display:flex;align-items:center;gap:8px;';
+      const ts = document.createElement('span');
+      ts.textContent = h.timestamp || '';
+      right.appendChild(ts);
+      if (h.key) {
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn';
+        delBtn.style.cssText = 'height:18px;padding:0 6px;font-size:10px;color:#FCA5A5;';
+        delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', () => {
+          if (dashBridge && dashBridge.on_delete_memory) {
+            dashBridge.on_delete_memory(String(h.kind || ''), String(h.key || ''));
+          }
+          card.remove();
+        });
+        right.appendChild(delBtn);
+      }
+      hdr.appendChild(left);
+      hdr.appendChild(right);
+      const body = document.createElement('div');
+      body.textContent = h.text || '';
+      card.appendChild(hdr);
+      card.appendChild(body);
+      host.appendChild(card);
+    }
+  }
+
+  function selectThread(tid) {
+    activeThreadId = tid || '';
+    renderThreads();
+    if (dashBridge && dashBridge.on_select_thread) {
+      dashBridge.on_select_thread(activeThreadId);
+    }
+    switchView('chat');
+  }
+
   function setSpeechModeUI(mode) {
     currentSpeechMode = (mode && SPEECH_MODE_META[mode]) ? mode : 'all';
     const btn = document.getElementById('speechBtn');
@@ -1096,7 +1179,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     setSpeechModeUI(ctx.speech_mode || 'all');
   }
 
-  function savePersonalContext() {
+  let _ctxSaveTimer = null;
+  function scheduleContextAutoSave() {
+    if (_ctxSaveTimer) clearTimeout(_ctxSaveTimer);
+    _ctxSaveTimer = setTimeout(() => { savePersonalContext(true); }, 350);
+  }
+
+  function savePersonalContext(silent) {
     const payload = {
       first_name: (document.getElementById('ctxFirstName').value || '').trim(),
       last_name: (document.getElementById('ctxLastName').value || '').trim(),
@@ -1110,7 +1199,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
     const hint = document.getElementById('ctxSavedHint');
     if (hint) {
-      hint.textContent = 'Saved & synced to all CLIs';
+      hint.textContent = silent ? 'Auto-saved to all CLIs' : 'Saved & synced to all CLIs';
       setTimeout(() => { hint.textContent = ''; }, 2500);
     }
   }
@@ -1303,8 +1392,20 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
-    const filtered = entries.filter(e => !q || (e.prompt || '').toLowerCase().includes(q) || (e.reply || '').toLowerCase().includes(q));
     const idleHost = document.getElementById('idleList');
+    if (memoryThreads && memoryThreads.length && !q) {
+      idleHost.innerHTML = memoryThreads.slice(0, 30).map((t, i) => {
+        const isSel = activeThreadId ? (t.tid === activeThreadId) : (i === 0);
+        return `
+          <div class="thread-row ${isSel ? 'selected' : ''}" onclick="selectThread('${esc(t.tid)}')">
+            <span class="thread-title">${esc(t.title || 'Conversation')}</span>
+            <span class="thread-age">${esc(t.updated_at || '')}</span>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+    const filtered = entries.filter(e => !q || (e.prompt || '').toLowerCase().includes(q) || (e.reply || '').toLowerCase().includes(q));
     idleHost.innerHTML = filtered.slice(0, 30).map((e, i) => `
       <div class="thread-row ${i === 0 ? 'selected' : ''}" onclick="scrollToTurn('${esc(e.id)}')">
         <span class="thread-title">${esc(e.prompt || 'Untitled')}</span>
@@ -1467,11 +1568,18 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   function setChatDictationPreview(text) {
     if (chatDictating) document.getElementById('dictPreview').textContent = '🎙 ' + (text || 'Listening…');
   }
+  function autoSizeChatInput() {
+    const ta = document.getElementById('chatInput');
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(340, Math.max(36, ta.scrollHeight)) + 'px';
+  }
   function appendChatDictation(text) {
     const clean = String(text || '').trim();
     if (!clean) return;
     const ta = document.getElementById('chatInput');
     ta.value = ta.value ? (ta.value.trimEnd() + ' ' + clean) : clean;
+    autoSizeChatInput();
     ta.focus();
   }
 
@@ -1524,6 +1632,28 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     if (node) node.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
   function deleteEntry(id) { dashBridge.on_delete_entry(id); }
+  function copyEntireChat() {
+    const ordered = [...(entries || [])].reverse();
+    const lines = [];
+    for (const e of ordered) {
+      const ts = e.timestamp ? `[${e.timestamp}${e.source ? ' · ' + e.source : ''}]` : '';
+      if (ts) lines.push(ts);
+      if (e.prompt) lines.push('You: ' + e.prompt);
+      if (e.reply) lines.push(`Veil${e.provider ? ' (' + e.provider + ')' : ''}: ` + e.reply);
+      lines.push('');
+    }
+    const text = lines.join('\n').trim() || (document.getElementById('chatList')?.innerText || '').trim();
+    if (!text) return;
+    if (dashBridge && dashBridge.on_copy_text) dashBridge.on_copy_text(text);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    const btn = document.getElementById('copyChatBtn');
+    if (btn) {
+      btn.textContent = 'Copied ✓';
+      setTimeout(() => { btn.textContent = 'Copy Chat'; }, 1800);
+    }
+  }
   function zoomShot(el) {
     const img = el.querySelector('img');
     if (!img) return;
@@ -1534,10 +1664,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     setTimeout(() => document.getElementById('chatInput').focus(), 40);
   }
 
+  document.getElementById('chatInput').addEventListener('input', autoSizeChatInput);
   document.getElementById('chatInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       submitChat();
+      setTimeout(autoSizeChatInput, 10);
     }
   });
 

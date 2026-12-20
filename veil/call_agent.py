@@ -1,0 +1,245 @@
+"""CallVeil internet calling client: pairs Veil PC with callveil.zymore.tech PWA for free two-way voice calls."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import secrets
+import threading
+import time
+import urllib.parse
+import wave
+from typing import Any, Callable
+
+import httpx
+
+
+def play_ring_chime(cycles: int = 2) -> None:
+    """Play a gentle 2-tone phone ring chime via sounddevice (non-fatal if audio device unavailable)."""
+    try:
+        import numpy as np
+        import sounddevice as sd
+
+        sr = 24000
+        dur = 0.28
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+        env = np.sin(np.pi * t / dur).astype(np.float32)
+        tone = (0.14 * (np.sin(2 * np.pi * 440.0 * t) + 0.7 * np.sin(2 * np.pi * 480.0 * t)) * env).astype(np.float32)
+        gap = np.zeros(int(sr * 0.14), dtype=np.float32)
+        phrase = np.concatenate([tone, gap, tone])
+        for i in range(max(1, cycles)):
+            sd.play(phrase, samplerate=sr, blocking=True)
+            if i + 1 < cycles:
+                time.sleep(0.25)
+    except Exception:
+        pass
+
+
+def ensure_callveil_credentials(config: Any) -> tuple[str, str]:
+    """Ensure persistent device_id and call_secret exist on config."""
+    changed = False
+    dev = (getattr(config, "callveil_device_id", "") or "").strip()
+    sec = (getattr(config, "callveil_secret", "") or "").strip()
+    if not dev:
+        dev = f"veil-{secrets.token_hex(6)}"
+        config.callveil_device_id = dev
+        changed = True
+    if not sec:
+        sec = secrets.token_urlsafe(18)
+        config.callveil_secret = sec
+        changed = True
+    if changed and hasattr(config, "save"):
+        try:
+            config.save()
+        except Exception:
+            pass
+    return dev, sec
+
+
+def build_pair_url(config: Any) -> str:
+    base = (getattr(config, "callveil_url", "") or "https://callveil.zymore.tech").strip().rstrip("/")
+    dev, sec = ensure_callveil_credentials(config)
+    return f"{base}/?device={urllib.parse.quote(dev)}&secret={urllib.parse.quote(sec)}"
+
+
+def decode_audio_to_wav16k(audio_bytes: bytes, mime: str = "") -> bytes:
+    """Decode incoming phone WebM/Opus/Ogg/WAV audio into 16 kHz mono PCM16 WAV for Whisper STT."""
+    if not audio_bytes:
+        return b""
+    if audio_bytes[:4] == b"RIFF":
+        return audio_bytes
+    try:
+        import av
+        import numpy as np
+
+        fmt = "webm" if "webm" in (mime or "").lower() else None
+        pcm_parts: list[np.ndarray] = []
+        with av.open(io.BytesIO(audio_bytes), format=fmt) as container:
+            stream = next((s for s in container.streams if s.type == "audio"), None)
+            if stream is None:
+                return b""
+            resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=16000)
+            for frame in container.decode(stream):
+                for out in resampler.resample(frame):
+                    arr = out.to_ndarray().reshape(-1)
+                    if arr.size:
+                        pcm_parts.append(arr)
+        if not pcm_parts:
+            return b""
+        pcm = np.concatenate(pcm_parts).astype(np.int16)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm.tobytes())
+        return buf.getvalue()
+    except Exception:
+        return b""
+
+
+class CallVeilClient:
+    """Persistent outbound WebSocket & ring-push client connecting Veil PC to callveil.zymore.tech."""
+
+    def __init__(
+        self,
+        config: Any,
+        on_voice_audio: Callable[[bytes, str], tuple[str, str, bytes]] | None = None,
+        on_voice_text: Callable[[str], tuple[str, bytes]] | None = None,
+        on_call_state: Callable[[bool, str], None] | None = None,
+    ) -> None:
+        self.config = config
+        self.on_voice_audio = on_voice_audio  # (raw_bytes, mime) -> (user_text, reply_text, tts_mp3_bytes)
+        self.on_voice_text = on_voice_text  # (text) -> (reply_text, tts_mp3_bytes)
+        self.on_call_state = on_call_state  # (active, info)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._ws_send_queue: list[str] = []
+        self._ws_lock = threading.Lock()
+
+    def start(self) -> None:
+        if not getattr(self.config, "callveil_enabled", True):
+            return
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def ring_phone(self, reason: str = "") -> dict[str, Any]:
+        """Ring the user's paired CallVeil PWA on their phone and play a local desk chime."""
+        base = (getattr(self.config, "callveil_url", "") or "https://callveil.zymore.tech").strip().rstrip("/")
+        dev, sec = ensure_callveil_credentials(self.config)
+        msg = (reason or "Veil needs your attention on your PC.").strip()
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.post(
+                    f"{base}/api/push",
+                    json={"device": dev, "secret": sec, "reason": msg},
+                )
+            data = resp.json() if resp.status_code == 200 else {"ok": False, "status": resp.status_code}
+            if data.get("ok"):
+                return {
+                    "ok": True,
+                    "channel": "callveil",
+                    "notified": int(data.get("notified") or 0),
+                    "message": f"Ringing your CallVeil app ({msg}).",
+                }
+        except Exception as exc:
+            # Fall back to local chime if offline
+            play_ring_chime(cycles=2)
+            return {"ok": False, "channel": "local_ring", "message": f"CallVeil unreachable ({exc}); rang locally."}
+
+        play_ring_chime(cycles=2)
+        return {"ok": True, "channel": "local_ring", "message": msg}
+
+    def _enqueue(self, payload: dict[str, Any]) -> None:
+        with self._ws_lock:
+            self._ws_send_queue.append(json.dumps(payload))
+
+    def _run_loop(self) -> None:
+        while not self._stop.is_set():
+            if not getattr(self.config, "callveil_enabled", True):
+                time.sleep(2.0)
+                continue
+            try:
+                asyncio.run(self._ws_session())
+            except Exception:
+                pass
+            for _ in range(40):
+                if self._stop.is_set():
+                    return
+                time.sleep(0.1)
+
+    async def _ws_session(self) -> None:
+        import websockets
+
+        base = (getattr(self.config, "callveil_url", "") or "https://callveil.zymore.tech").strip().rstrip("/")
+        dev, sec = ensure_callveil_credentials(self.config)
+        ws_base = base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        url = f"{ws_base}/api/signal?device={urllib.parse.quote(dev)}&secret={urllib.parse.quote(sec)}&role=pc"
+
+        async with websockets.connect(url, open_timeout=8, ping_interval=25, ping_timeout=15) as ws:
+            async def _sender() -> None:
+                while not self._stop.is_set():
+                    out: list[str] = []
+                    with self._ws_lock:
+                        if self._ws_send_queue:
+                            out = list(self._ws_send_queue)
+                            self._ws_send_queue.clear()
+                    for item in out:
+                        await ws.send(item)
+                    await asyncio.sleep(0.05)
+
+            send_task = asyncio.create_task(_sender())
+            try:
+                async for raw in ws:
+                    if self._stop.is_set():
+                        break
+                    try:
+                        msg = json.loads(raw)
+                    except Exception:
+                        continue
+                    mtype = msg.get("type")
+                    if mtype == "call_start":
+                        play_ring_chime(cycles=1)
+                        if self.on_call_state:
+                            self.on_call_state(True, "Phone connected on CallVeil")
+                        await ws.send(json.dumps({"type": "call_accepted"}))
+                    elif mtype == "call_end":
+                        if self.on_call_state:
+                            self.on_call_state(False, "CallVeil ended")
+                    elif mtype == "voice_text" and self.on_voice_text:
+                        txt = str(msg.get("text") or "").strip()
+                        if txt:
+                            reply, tts_bytes = await asyncio.to_thread(self.on_voice_text, txt)
+                            await ws.send(json.dumps({"type": "agent_reply", "text": reply}))
+                            if tts_bytes:
+                                await ws.send(json.dumps({
+                                    "type": "tts_audio",
+                                    "audio_b64": base64.b64encode(tts_bytes).decode("ascii"),
+                                    "mime": "audio/mpeg",
+                                }))
+                    elif mtype == "voice_audio" and self.on_voice_audio:
+                        b64 = str(msg.get("audio_b64") or "")
+                        mime = str(msg.get("mime") or "audio/webm")
+                        if b64:
+                            raw_audio = base64.b64decode(b64)
+                            u_txt, reply, tts_bytes = await asyncio.to_thread(self.on_voice_audio, raw_audio, mime)
+                            if u_txt:
+                                await ws.send(json.dumps({"type": "user_transcript", "text": u_txt}))
+                            if reply:
+                                await ws.send(json.dumps({"type": "agent_reply", "text": reply}))
+                            if tts_bytes:
+                                await ws.send(json.dumps({
+                                    "type": "tts_audio",
+                                    "audio_b64": base64.b64encode(tts_bytes).decode("ascii"),
+                                    "mime": "audio/mpeg",
+                                }))
+            finally:
+                send_task.cancel()

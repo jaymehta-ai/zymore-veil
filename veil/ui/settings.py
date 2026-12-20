@@ -23,6 +23,11 @@ class _SettingsBridge(QObject):
     ready = Signal()
     save_json = Signal(str)
     preview_voice_json = Signal(str)
+    train_wake_req = Signal(str)
+    clear_wake_req = Signal(str)
+    apply_voice_profile_req = Signal(str)
+    test_callveil_req = Signal(str)
+    login_codex_req = Signal(str)
     check_updates_req = Signal(str)
     install_update_req = Signal()
     cancel_req = Signal()
@@ -39,6 +44,26 @@ class _SettingsBridge(QObject):
     @Slot(str)
     def on_preview_voice(self, payload: str) -> None:
         self.preview_voice_json.emit(payload)
+
+    @Slot(str)
+    def on_train_wake(self, wake_word: str) -> None:
+        self.train_wake_req.emit(wake_word)
+
+    @Slot(str)
+    def on_clear_wake(self, wake_word: str) -> None:
+        self.clear_wake_req.emit(wake_word)
+
+    @Slot(str)
+    def on_apply_voice_profile(self, profile_id: str) -> None:
+        self.apply_voice_profile_req.emit(profile_id)
+
+    @Slot(str)
+    def on_test_callveil(self, reason: str) -> None:
+        self.test_callveil_req.emit(reason)
+
+    @Slot(str)
+    def on_login_codex(self, payload: str) -> None:
+        self.login_codex_req.emit(payload)
 
     @Slot(str)
     def on_check_updates(self, manifest_url: str) -> None:
@@ -62,6 +87,11 @@ class SettingsDialog(QWidget):
 
     saved = Signal(object)  # emits updated VeilConfig
     preview_voice = Signal(dict)  # emits current voice fields for live test
+    train_wake = Signal(str)
+    clear_wake = Signal(str)
+    apply_voice_profile = Signal(str)
+    test_callveil = Signal(str)
+    login_codex = Signal(dict)
     check_updates = Signal(str)  # emits manifest_url
     install_update = Signal()
 
@@ -107,6 +137,11 @@ class SettingsDialog(QWidget):
         self._bridge.ready.connect(self._on_ready)
         self._bridge.save_json.connect(self._on_save_json)
         self._bridge.preview_voice_json.connect(self._on_preview_voice)
+        self._bridge.train_wake_req.connect(self.train_wake.emit)
+        self._bridge.clear_wake_req.connect(self.clear_wake.emit)
+        self._bridge.apply_voice_profile_req.connect(self.apply_voice_profile.emit)
+        self._bridge.test_callveil_req.connect(self.test_callveil.emit)
+        self._bridge.login_codex_req.connect(self._on_login_codex)
         self._bridge.check_updates_req.connect(self.check_updates.emit)
         self._bridge.install_update_req.connect(self.install_update.emit)
         self._bridge.cancel_req.connect(self.hide)
@@ -176,6 +211,14 @@ class SettingsDialog(QWidget):
                 f"setUpdateStatus({json.dumps(text)}, {json.dumps(can_install)}, {json.dumps(pct)})"
             )
 
+    def set_wake_train_status(self, text: str, training: bool = False) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setWakeTrainStatus({json.dumps(text)}, {json.dumps(training)})")
+
+    def set_voice_profile_status(self, text: str, profile: str = "") -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setVoiceProfileStatus({json.dumps(text)}, {json.dumps(profile)})")
+
     def set_update_status(self, text: str, can_install: bool = False, pct: int | None = None) -> None:
         self._last_update_state = (text, can_install, pct)
         if self._page_ready:
@@ -199,6 +242,13 @@ class SettingsDialog(QWidget):
             data = {}
         self.preview_voice.emit(data)
 
+    def _on_login_codex(self, raw: str) -> None:
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            data = {}
+        self.login_codex.emit(data)
+
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         set_capture_excluded(int(self.winId()), self._config.stealth_capture)
@@ -210,11 +260,26 @@ class SettingsDialog(QWidget):
             return self._config
         d = self._saved_data
         self._config.agent_name = str(d.get("agent_name") or "").strip() or "Veil"
+        self._config.user_nickname = str(d.get("user_nickname") or "").strip()
+        self._config.greet_on_start = bool(d.get("greet_on_start", True))
         self._config.wake_word = str(d.get("wake_word") or "").strip()
         self._config.wake_word_enabled = bool(d.get("wake_word_enabled", True))
         self._config.provider = str(d.get("provider") or "auto")
         self._config.model = str(d.get("model") or "").strip()
         self._config.api_key = str(d.get("api_key") or "").strip()
+        if isinstance(d.get("codex_profiles"), list):
+            self._config.codex_profiles = [
+                {
+                    "name": str(p.get("name") or "").strip(),
+                    "codex_home": str(p.get("codex_home") or "").strip(),
+                    "command": str(p.get("command") or "").strip(),
+                }
+                for p in d.get("codex_profiles")
+                if isinstance(p, dict) and str(p.get("name") or "").strip()
+            ]
+        self._config.codex_active_profile = str(d.get("codex_active_profile") or "").strip()
+        self._config.codex_command_override = str(d.get("codex_command_override") or "").strip()
+        self._config.codex_auto_failover = bool(d.get("codex_auto_failover", True))
         self._config.antigravity_mode = str(d.get("antigravity_mode") or "auto")
         self._config.ollama_url = str(d.get("ollama_url") or "").strip() or "http://127.0.0.1:11434"
         self._config.ollama_model = str(d.get("ollama_model") or "").strip() or "qwen2.5vl:7b"
@@ -223,6 +288,7 @@ class SettingsDialog(QWidget):
         self._config.screenshot_quality = sq if sq in {"eco", "balanced", "sharp"} else "balanced"
         self._config.use_som_overlay = bool(d.get("use_som_overlay", True))
         self._config.continuous_screen_stream = bool(d.get("continuous_screen_stream", False))
+        self._config.share_screen_in_conversation = bool(d.get("share_screen_in_conversation", True))
         self._config.stt_engine = str(d.get("stt_engine") or "faster-whisper")
         self._config.whisper_model = str(d.get("whisper_model") or "base")
         self._config.whisper_device = str(d.get("whisper_device") or "auto")
@@ -238,6 +304,9 @@ class SettingsDialog(QWidget):
         except (TypeError, ValueError):
             self._config.target_monitor = 1
         self._config.tts_enabled = bool(d.get("tts_enabled", True))
+        self._config.tts_stream_live = bool(d.get("tts_stream_live", True))
+        self._config.callveil_enabled = bool(d.get("callveil_enabled", True))
+        self._config.callveil_url = str(d.get("callveil_url") or "https://callveil.zymore.tech").strip() or "https://callveil.zymore.tech"
         sm = str(d.get("speech_mode") or "all").strip().lower()
         self._config.speech_mode = sm if sm in {"all", "questions_only", "silent"} else "all"
         self._config.tts_preset = str(d.get("tts_preset") or "jarvis")
@@ -250,7 +319,9 @@ class SettingsDialog(QWidget):
         self._config.profile_phone = str(d.get("profile_phone") or "").strip()
         self._config.personal_context = str(d.get("personal_context") or "").strip()
         self._config.listen_meeting_audio = bool(d.get("listen_meeting_audio", False))
+        self._config.meet_act_on_commands = bool(d.get("meet_act_on_commands", True))
         self._config.stealth_capture = bool(d.get("stealth_capture", True))
+        self._config.open_dashboard_on_start = bool(d.get("open_dashboard_on_start", True))
         self._config.start_hidden = bool(d.get("start_hidden", False))
         self._config.redact_pii_in_history = bool(d.get("redact_pii_in_history", True))
         self._config.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", True))

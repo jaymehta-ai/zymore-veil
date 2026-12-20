@@ -173,3 +173,44 @@ def test_installed_apps_dictionary_detects_real_windows_apps():
         assert "whatsapp" in label.lower()
         assert target.startswith("shell:AppsFolder\\") or target.lower().endswith((".exe", ".lnk"))
     assert find_installed_app("chrome") is not None
+
+
+def test_cdp_active_page_prefers_live_browser_window_title_and_last_url(monkeypatch):
+    from veil.win32.cdp import CDPClient
+
+    pages = [
+        {"type": "page", "url": "https://mail.google.com/mail/u/0/", "title": "Inbox - Gmail", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/page/1"},
+        {"type": "page", "url": "https://www.instagram.com/direct/inbox/", "title": "Instagram • Chats", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/page/2"},
+    ]
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            return pages
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def get(self, *a, **kw):
+            return FakeResp()
+
+    monkeypatch.setattr("veil.win32.cdp.httpx.Client", FakeClient)
+    cdp = CDPClient()
+    # Active browser window title matches second tab -> selects page/2 instead of first http tab
+    monkeypatch.setattr(cdp, "_detect_active_tab_title", lambda: "instagram • chats")
+    hit = cdp.active_page_ws()
+    assert hit is not None and hit[0].endswith("/page/2")
+
+    # Without a live browser title match, _last_url is used as fallback
+    monkeypatch.setattr(cdp, "_detect_active_tab_title", lambda: "")
+    cdp._last_url = "https://www.instagram.com/direct/inbox/"
+    hit2 = cdp.active_page_ws()
+    assert hit2 is not None and hit2[0].endswith("/page/2")

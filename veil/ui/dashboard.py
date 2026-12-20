@@ -42,6 +42,9 @@ class _DashboardBridge(QObject):
     kill_task_req = Signal(str)
     save_context_req = Signal(str)
     speech_mode_req = Signal(str)
+    select_thread_req = Signal(str)
+    search_memory_req = Signal(str)
+    delete_memory_req = Signal(str, str)
     add_plugin_req = Signal(str)
     install_catalog_req = Signal(str)
     toggle_plugin_req = Signal(str)
@@ -99,6 +102,17 @@ class _DashboardBridge(QObject):
     def on_open_settings(self) -> None:
         self.open_settings_req.emit()
 
+    @Slot(str)
+    def on_copy_text(self, text: str) -> None:
+        try:
+            from PySide6.QtWidgets import QApplication
+
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(str(text or ""))
+        except Exception:
+            pass
+
     @Slot(str, str)
     def on_select_model(self, provider: str, model: str) -> None:
         self.select_model_req.emit(provider, model)
@@ -130,6 +144,18 @@ class _DashboardBridge(QObject):
     @Slot(str)
     def on_select_speech_mode(self, mode: str) -> None:
         self.speech_mode_req.emit(mode)
+
+    @Slot(str)
+    def on_select_thread(self, thread_id: str) -> None:
+        self.select_thread_req.emit(thread_id)
+
+    @Slot(str)
+    def on_search_memory(self, query: str) -> None:
+        self.search_memory_req.emit(query)
+
+    @Slot(str, str)
+    def on_delete_memory(self, kind: str, key: str) -> None:
+        self.delete_memory_req.emit(kind, key)
 
     @Slot(str)
     def on_add_plugin(self, payload: str) -> None:
@@ -182,6 +208,9 @@ class DashboardDialog(QWidget):
     kill_task_requested = Signal(str)
     context_saved = Signal(str)
     speech_mode_changed = Signal(str)
+    thread_selected = Signal(str)
+    memory_search_requested = Signal(str)
+    memory_delete_requested = Signal(str, str)
     run_macro_requested = Signal(str)
     save_macro_requested = Signal(str)
 
@@ -208,6 +237,9 @@ class DashboardDialog(QWidget):
         self._model_args: tuple[str, str, str, str, list[dict[str, Any]], str, bool] = (
             "auto", "", "", "auto", [], "medium", False
         )
+        self._context_payload: dict[str, Any] = {}
+        self._threads_payload: list[dict[str, Any]] = []
+        self._active_tid: str = ""
         self._discovered_models: list[dict[str, Any]] = []
 
         self.setWindowTitle("Veil Workspace")
@@ -269,6 +301,9 @@ class DashboardDialog(QWidget):
         self._bridge.kill_task_req.connect(self.kill_task_requested.emit)
         self._bridge.save_context_req.connect(self.context_saved.emit)
         self._bridge.speech_mode_req.connect(self.speech_mode_changed.emit)
+        self._bridge.select_thread_req.connect(self.thread_selected.emit)
+        self._bridge.search_memory_req.connect(self.memory_search_requested.emit)
+        self._bridge.delete_memory_req.connect(self.memory_delete_requested.emit)
         self._bridge.add_plugin_req.connect(self._on_add_plugin)
         self._bridge.install_catalog_req.connect(self._on_install_catalog_plugin)
         self._bridge.toggle_plugin_req.connect(self._on_toggle_plugin)
@@ -308,7 +343,12 @@ class DashboardDialog(QWidget):
         self.set_chat_dictation_state(self._chat_dictating)
         self._sync_browser_ui()
         self.set_model_state(*self._model_args)
-        self.set_context_state(self._config)
+        if self._context_payload:
+            self.view.page().runJavaScript(f"setContextState({json.dumps(self._context_payload)})")
+        if self._threads_payload:
+            self.view.page().runJavaScript(
+                f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(self._active_tid)})"
+            )
         self.refresh_plugins()
         self.refresh_macros()
         self.refresh()
@@ -398,8 +438,21 @@ class DashboardDialog(QWidget):
             "personal_context": getattr(config, "personal_context", ""),
             "speech_mode": getattr(config, "speech_mode", "all"),
         }
+        self._context_payload = payload
         if self._page_ready:
             self.view.page().runJavaScript(f"setContextState({json.dumps(payload)})")
+
+    def set_threads(self, threads: list[dict[str, Any]], active_tid: str = "") -> None:
+        self._threads_payload = list(threads or [])
+        self._active_tid = active_tid or ""
+        if self._page_ready:
+            self.view.page().runJavaScript(
+                f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(self._active_tid)})"
+            )
+
+    def set_memory_results(self, hits: list[dict[str, Any]]) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setMemoryResults({json.dumps(hits or [])})")
 
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"

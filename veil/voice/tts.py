@@ -99,11 +99,26 @@ def clean_speech_text(text: str) -> str:
     return cleaned
 
 
-def split_speech_clauses(text: str, min_chars: int = 85) -> list[str]:
-    """Keep short/medium replies in a single call for zero gap; split only long replies."""
+def split_speech_clauses(text: str, min_chars: int = 85, fast_start: bool = False) -> list[str]:
+    """Keep short/medium replies in a single call for zero gap; split only long replies (or fast-start first words)."""
     cleaned = (text or "").strip()
     if not cleaned:
         return []
+    if fast_start and len(cleaned) > 36:
+        # Emit an ultra-fast opening phrase (3-6 words) so audio starts immediately, then stream the rest.
+        cut = -1
+        for sep in (". ", "! ", "? ", "; ", ", "):
+            pos = cleaned.find(sep, 14, 52)
+            if pos > 0:
+                cut = pos + 1
+                break
+        if cut < 0 and len(cleaned) > 48:
+            cut = cleaned.rfind(" ", 18, 42)
+        if cut > 12:
+            head = cleaned[:cut].strip()
+            tail = cleaned[cut:].strip()
+            if head and tail:
+                return [head, *split_speech_clauses(tail, min_chars=min_chars, fast_start=False)]
     if min_chars >= 40 and len(cleaned) <= 130:
         return [cleaned]
     parts = re.split(r"(?<=[.!?;])\s+", cleaned)
@@ -231,8 +246,10 @@ class TextToSpeech:
         kokoro_voice: str = "bm_george",
         rate: int = 1,
         natural_breathing: bool = True,
+        stream_live: bool = True,
         elevenlabs_api_key: str = "",
         elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb",
+        openai_api_key: str = "",
         on_speaking_change: Callable[[bool, str], None] | None = None,
     ) -> None:
         self.enabled = enabled
@@ -242,8 +259,10 @@ class TextToSpeech:
         self.kokoro_voice = kokoro_voice
         self.rate = rate
         self.natural_breathing = bool(natural_breathing)
+        self.stream_live = bool(stream_live)
         self.elevenlabs_api_key = elevenlabs_api_key or os.environ.get("ELEVENLABS_API_KEY", "").strip()
         self.elevenlabs_voice_id = elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb"
+        self.openai_api_key = openai_api_key or os.environ.get("OPENAI_API_KEY", "").strip()
         self.on_speaking_change = on_speaking_change
         self._queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
         self._cancel_event = threading.Event()
@@ -265,8 +284,10 @@ class TextToSpeech:
         kokoro_voice: str = "bm_george",
         rate: int = 1,
         natural_breathing: bool | None = None,
+        stream_live: bool | None = None,
         elevenlabs_api_key: str | None = None,
         elevenlabs_voice_id: str | None = None,
+        openai_api_key: str | None = None,
     ) -> None:
         self.enabled = enabled
         self.engine = engine
@@ -276,10 +297,14 @@ class TextToSpeech:
         self.rate = rate
         if natural_breathing is not None:
             self.natural_breathing = bool(natural_breathing)
+        if stream_live is not None:
+            self.stream_live = bool(stream_live)
         if elevenlabs_api_key is not None:
             self.elevenlabs_api_key = elevenlabs_api_key or os.environ.get("ELEVENLABS_API_KEY", "").strip()
         if elevenlabs_voice_id is not None:
             self.elevenlabs_voice_id = elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb"
+        if openai_api_key is not None:
+            self.openai_api_key = openai_api_key or os.environ.get("OPENAI_API_KEY", "").strip()
         if not enabled or engine == "off":
             self.stop()
 
@@ -308,6 +333,40 @@ class TextToSpeech:
             self._active_seq = seq
             self._cancel_event.clear()
         self._queue.put((seq, spoken))
+
+    def speak_stream(self, text_chunks) -> None:
+        """Speak an iterable of streaming text chunks phrase-by-phrase without waiting for completion."""
+        if not self.enabled or self.engine == "off":
+            return
+        self.stop(notify=False)
+        with self._utterance_lock:
+            self._utterance_seq += 1
+            seq = self._utterance_seq
+            self._active_seq = seq
+            self._cancel_event.clear()
+
+        def _feed() -> None:
+            buf = ""
+            for raw in text_chunks:
+                if self._is_stale(seq):
+                    return
+                buf += str(raw or "")
+                # Flush as soon as a clause boundary or 4+ words accumulate
+                if any(p in buf for p in (". ", "! ", "? ", "; ", "\n")) or (len(buf) >= 36 and " " in buf):
+                    cut = max(buf.rfind(". "), buf.rfind("! "), buf.rfind("? "), buf.rfind("; "), buf.rfind("\n"))
+                    if cut > 0:
+                        emit, buf = buf[: cut + 1], buf[cut + 1 :]
+                    else:
+                        sp = buf.rfind(" ")
+                        emit, buf = (buf[:sp], buf[sp + 1 :]) if sp > 12 else (buf, "")
+                    cleaned = clean_speech_text(emit)
+                    if cleaned and not self._is_stale(seq):
+                        self._queue.put((seq, cleaned))
+            tail = clean_speech_text(buf)
+            if tail and not self._is_stale(seq):
+                self._queue.put((seq, tail))
+
+        threading.Thread(target=_feed, daemon=True).start()
 
     def stop(self, notify: bool = True) -> None:
         with self._utterance_lock:
@@ -360,6 +419,24 @@ class TextToSpeech:
         if self._is_stale(seq):
             sd.stop()
 
+    def _stream_pcm_chunks(self, chunks_iter, sample_rate: int, seq: int) -> bool:
+        """Write float32 mono PCM chunks into one persistent OutputStream as they arrive."""
+        import numpy as np
+        import sounddevice as sd
+
+        played_any = False
+        sr = max(8000, int(sample_rate or 24000))
+        with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as stream:
+            for chunk in chunks_iter:
+                if self._is_stale(seq):
+                    return played_any
+                if chunk is None or len(chunk) == 0:
+                    continue
+                arr = np.asarray(chunk, dtype=np.float32).reshape(-1, 1)
+                stream.write(arr)
+                played_any = True
+        return played_any
+
     def _run_worker(self) -> None:
         try:
             import comtypes
@@ -388,6 +465,20 @@ class TextToSpeech:
                     if not self._speak_elevenlabs(text, seq):
                         if not self._speak_edge_with_fallback(text, seq):
                             self._speak_sapi(text, seq)
+                elif self.engine == "openai":
+                    if not self._speak_openai(text, seq):
+                        if not self._speak_edge_with_fallback(text, seq):
+                            self._speak_sapi(text, seq)
+                elif self.engine == "supertonic3":
+                    if not self._speak_supertonic3(text, seq):
+                        if not self._speak_kokoro(text, seq):
+                            if not self._speak_edge_with_fallback(text, seq):
+                                self._speak_sapi(text, seq)
+                elif self.engine == "zonos3":
+                    if not self._speak_zonos3(text, seq):
+                        if not self._speak_kokoro(text, seq):
+                            if not self._speak_edge_with_fallback(text, seq):
+                                self._speak_sapi(text, seq)
                 elif self.engine == "chatterbox":
                     if not self._speak_chatterbox(text, seq):
                         if not self._speak_edge_with_fallback(text, seq):
@@ -408,12 +499,12 @@ class TextToSpeech:
                     self.on_speaking_change(False, "")
 
     def _speak_elevenlabs(self, text: str, seq: int) -> bool:
-        """Ultra-natural ElevenLabs Flash v2.5 speech with human breathing & prosody (~75ms TTFB)."""
+        """Ultra-natural ElevenLabs Flash v2.5 speech with raw PCM streaming (~75ms TTFB)."""
         key = self.elevenlabs_api_key or os.environ.get("ELEVENLABS_API_KEY", "").strip()
         if not key or self._is_stale(seq):
             return False
         voice_id = (self.elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb").strip()
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+        url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format=pcm_24000"
         payload = {
             "text": text,
             "model_id": "eleven_flash_v2_5",
@@ -425,19 +516,69 @@ class TextToSpeech:
             },
         }
         try:
-            with httpx.Client(timeout=20.0) as client:
-                resp = client.post(
-                    url,
-                    headers={"xi-api-key": key, "Accept": "audio/mpeg", "Content-Type": "application/json"},
-                    json=payload,
-                )
-            if resp.status_code != 200 or not resp.content or self._is_stale(seq):
-                return False
-            pcm, sr = _decode_mp3_pcm(resp.content)
-            if pcm is not None and len(pcm) > 0:
-                self._play_pcm(pcm, sr, seq)
-                return True
-            return self._play_mp3_mci(resp.content, seq)
+            import numpy as np
+
+            def _iter_pcm():
+                rem = b""
+                with httpx.Client(timeout=20.0) as client:
+                    with client.stream(
+                        "POST",
+                        url,
+                        headers={"xi-api-key": key, "Content-Type": "application/json"},
+                        json=payload,
+                    ) as resp:
+                        if resp.status_code != 200:
+                            return
+                        for raw in resp.iter_bytes(chunk_size=4096):
+                            if self._is_stale(seq):
+                                return
+                            buf = rem + raw
+                            even = len(buf) - (len(buf) % 2)
+                            rem = buf[even:]
+                            if even > 0:
+                                yield np.frombuffer(buf[:even], dtype=np.int16).astype(np.float32) / 32768.0
+
+            return self._stream_pcm_chunks(_iter_pcm(), 24000, seq)
+        except Exception:
+            return False
+
+    def _speak_openai(self, text: str, seq: int) -> bool:
+        """OpenAI gpt-4o-mini-tts live PCM streaming."""
+        key = self.openai_api_key or os.environ.get("OPENAI_API_KEY", "").strip()
+        if not key or self._is_stale(seq):
+            return False
+        voice_map = {"female": "coral", "male": "ash", "jarvis": "onyx"}
+        oa_voice = voice_map.get(self.preset, "onyx")
+        try:
+            import numpy as np
+
+            def _iter_pcm():
+                rem = b""
+                with httpx.Client(timeout=20.0) as client:
+                    with client.stream(
+                        "POST",
+                        "https://api.openai.com/v1/audio/speech",
+                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                        json={
+                            "model": "gpt-4o-mini-tts",
+                            "voice": oa_voice,
+                            "input": text,
+                            "response_format": "pcm",
+                            "speed": 1.05,
+                        },
+                    ) as resp:
+                        if resp.status_code != 200:
+                            return
+                        for raw in resp.iter_bytes(chunk_size=4096):
+                            if self._is_stale(seq):
+                                return
+                            buf = rem + raw
+                            even = len(buf) - (len(buf) % 2)
+                            rem = buf[even:]
+                            if even > 0:
+                                yield np.frombuffer(buf[:even], dtype=np.int16).astype(np.float32) / 32768.0
+
+            return self._stream_pcm_chunks(_iter_pcm(), 24000, seq)
         except Exception:
             return False
 
@@ -461,6 +602,67 @@ class TextToSpeech:
         except Exception:
             return False
 
+    def _speak_supertonic3(self, text: str, seq: int) -> bool:
+        """Tier 1 CPU-only sherpa-onnx Supertonic 3 int8 streaming TTS (~145 MB, zero GPU contention)."""
+        try:
+            import sherpa_onnx  # type: ignore
+
+            from .model_pack import local_models_dir
+
+            model_dir = local_models_dir() / "sherpa-onnx-supertonic-3-tts-int8"
+            if not model_dir.is_dir():
+                return False
+            tts = getattr(self, "_supertonic_tts", None)
+            if tts is None and hasattr(sherpa_onnx, "OfflineTts"):
+                onnx_file = next(model_dir.glob("*.onnx"), None)
+                tokens_file = model_dir / "tokens.txt"
+                if not onnx_file or not tokens_file.is_file():
+                    return False
+                cfg = sherpa_onnx.OfflineTtsConfig(
+                    model=sherpa_onnx.OfflineTtsModelConfig(
+                        vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+                            model=str(onnx_file),
+                            tokens=str(tokens_file),
+                            data_dir=str(model_dir / "espeak-ng-data") if (model_dir / "espeak-ng-data").is_dir() else "",
+                        ),
+                        num_threads=4,
+                        provider="cpu",
+                    )
+                )
+                tts = sherpa_onnx.OfflineTts(cfg)
+                self._supertonic_tts = tts
+            if tts is None:
+                return False
+            clauses = split_speech_clauses(text, fast_start=self.stream_live)
+            if not clauses:
+                return True
+            sr = int(getattr(tts, "sample_rate", 24000) or 24000)
+
+            def _iter():
+                for clause in clauses:
+                    if self._is_stale(seq):
+                        return
+                    audio = tts.generate(clause, sid=0, speed=1.06)
+                    samples = getattr(audio, "samples", None)
+                    if samples is not None and len(samples) > 0:
+                        yield _trim_pcm_silence(samples, sr, keep_ms=12)
+
+            return self._stream_pcm_chunks(_iter(), sr, seq)
+        except Exception:
+            return False
+
+    def _speak_zonos3(self, text: str, seq: int) -> bool:
+        """Tier 2 Studio Voice ZONOS3-Mini GGUF hook (44.1kHz, Apache-2.0 weights); falls back cleanly if not installed."""
+        try:
+            from .model_pack import local_models_dir
+
+            model_dir = local_models_dir() / "zonos3-mini-gguf"
+            if not (model_dir / "backbone-ptq.gguf").is_file():
+                return False
+            return False  # Ready for ZONOS3-Mini GGUF runtime binding when installed
+        except Exception:
+            return False
+
     def _speak_kokoro(self, text: str, seq: int) -> bool:
         try:
             from kokoro_onnx import Kokoro
@@ -471,21 +673,35 @@ class TextToSpeech:
 
             k_voice, k_speed = self._resolved_kokoro_params()
             lang = "en-gb" if k_voice.startswith("b") else "en-us"
-            clauses = split_speech_clauses(text)
-            for idx, clause in enumerate(clauses):
+            clauses = split_speech_clauses(text, fast_start=self.stream_live)
+            if not clauses:
+                return True
+
+            # Synthesize next micro-clause in parallel while streaming current PCM continuously.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                def _synth(c: str):
+                    samples, sr = self._kokoro.create(c, voice=k_voice, speed=k_speed, lang=lang)
+                    return _trim_pcm_silence(samples, sr, keep_ms=14), int(sr or 24000)
+
+                pending = pool.submit(_synth, clauses[0])
+                first_samples, sr = pending.result()
                 if self._is_stale(seq):
                     return True
-                samples, sample_rate = self._kokoro.create(
-                    clause,
-                    voice=k_voice,
-                    speed=k_speed,
-                    lang=lang,
-                )
-                samples = _trim_pcm_silence(samples, sample_rate, keep_ms=14)
-                if idx > 0 and self.natural_breathing and len(clause) >= 65:
-                    self._play_pcm(synthesize_soft_breath(sample_rate), sample_rate, seq)
-                self._play_pcm(samples, sample_rate, seq)
-            return True
+
+                def _iter_kokoro():
+                    nonlocal pending
+                    for idx in range(len(clauses)):
+                        if self._is_stale(seq):
+                            return
+                        samples, cur_sr = (first_samples, sr) if idx == 0 else pending.result()
+                        if idx + 1 < len(clauses) and not self._is_stale(seq):
+                            pending = pool.submit(_synth, clauses[idx + 1])
+                        if idx > 0 and self.natural_breathing and len(clauses[idx]) >= 65:
+                            yield synthesize_soft_breath(cur_sr)
+                        if samples is not None and len(samples) > 0:
+                            yield samples
+
+                return self._stream_pcm_chunks(_iter_kokoro(), sr, seq)
         except Exception:
             return False
 
@@ -546,9 +762,76 @@ class TextToSpeech:
         except Exception:
             return mp3_bytes, None, 24000
 
+    def _stream_edge_live(self, text: str, voice: str, rate: str, pitch: str, seq: int) -> bool:
+        """Stream Edge Neural MP3 chunks and decode+play each incoming frame live with zero sentence wait."""
+        import av
+        import edge_tts
+        import numpy as np
+        import sounddevice as sd
+
+        pcm_q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=48)
+        err_box: list[BaseException] = []
+
+        def _producer() -> None:
+            codec = av.CodecContext.create("mp3", "r")
+            resampler = av.audio.resampler.AudioResampler(format="flt", layout="mono", rate=24000)
+            trimmed_head = False
+
+            async def _run() -> None:
+                nonlocal trimmed_head
+                comm = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
+                async for msg in comm.stream():
+                    if self._is_stale(seq):
+                        return
+                    if msg.get("type") != "audio":
+                        continue
+                    for pkt in codec.parse(msg["data"]):
+                        for frame in codec.decode(pkt):
+                            for out in resampler.resample(frame):
+                                arr = out.to_ndarray().reshape(-1).astype(np.float32)
+                                if not arr.size:
+                                    continue
+                                if not trimmed_head:
+                                    nz = np.flatnonzero(np.abs(arr) >= 0.006)
+                                    if nz.size == 0:
+                                        continue
+                                    arr = arr[max(0, int(nz[0]) - 240) :]
+                                    trimmed_head = True
+                                pcm_q.put(arr)
+                # Flush remaining decoder frames
+                for frame in codec.decode(None):
+                    for out in resampler.resample(frame):
+                        arr = out.to_ndarray().reshape(-1).astype(np.float32)
+                        if arr.size:
+                            pcm_q.put(arr)
+
+            try:
+                asyncio.run(_run())
+            except BaseException as exc:
+                err_box.append(exc)
+            finally:
+                pcm_q.put(None)
+
+        prod = threading.Thread(target=_producer, daemon=True)
+        prod.start()
+        played_any = False
+        with sd.OutputStream(samplerate=24000, channels=1, dtype="float32") as stream:
+            while not self._is_stale(seq):
+                try:
+                    chunk = pcm_q.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if chunk is None:
+                    break
+                stream.write(chunk.reshape(-1, 1))
+                played_any = True
+        return played_any and not err_box
+
     def _speak_edge_with_fallback(self, text: str, seq: int) -> bool:
         try:
             voice, rate, pitch = self._resolved_edge_params()
+            if self.stream_live and self._stream_edge_live(text, voice, rate, pitch, seq):
+                return True
             clauses = split_speech_clauses(text)
             if not clauses:
                 return True

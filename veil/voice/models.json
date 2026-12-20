@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "shell": "python-pyside6",
+  "runtime": "sherpa-onnx",
+  "storage_root": "%LOCALAPPDATA%/Veil/models",
+  "tiers": {
+    "tier1_core": {
+      "label": "Tier 1: Default Core Pack (~815 MB, CPU-only)",
+      "device": "cpu",
+      "total_mb": 815,
+      "components": [
+        {
+          "id": "silero_vad",
+          "role": "vad",
+          "name": "Silero VAD",
+          "file": "silero_vad.onnx",
+          "size_mb": 1.8,
+          "license": "MIT",
+          "sha256": ""
+        },
+        {
+          "id": "smart_turn_v3_2",
+          "role": "turn_detection",
+          "name": "Smart Turn v3.2",
+          "file": "smart-turn-v3.2-cpu.onnx",
+          "size_mb": 8.3,
+          "license": "BSD-2-Clause",
+          "sha256": ""
+        },
+        {
+          "id": "nemotron_3_5_asr",
+          "role": "stt",
+          "name": "NVIDIA Nemotron 3.5 ASR Streaming",
+          "dir": "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8",
+          "size_mb": 660,
+          "license": "OpenMDW-1.1",
+          "languages": ["en", "hi", "hi-en"],
+          "sha256": ""
+        },
+        {
+          "id": "supertonic_3_tts",
+          "role": "tts",
+          "name": "Supertonic 3",
+          "dir": "sherpa-onnx-supertonic-3-tts-int8",
+          "size_mb": 145,
+          "license": "OpenRAIL-M",
+          "supports_expression_tags": true,
+          "sha256": ""
+        },
+        {
+          "id": "webrtc_aec3",
+          "role": "aec",
+          "name": "WebRTC AEC3",
+          "file": "webrtc-apm.dll",
+          "license": "BSD-3-Clause",
+          "sha256": ""
+        }
+      ]
+    },
+    "tier1_micro": {
+      "label": "Optional Tiny English-Only Fallback",
+      "device": "cpu",
+      "components": [
+        {
+          "id": "moonshine_v2_streaming",
+          "role": "stt",
+          "name": "Moonshine v2 Streaming",
+          "dir": "sherpa-onnx-moonshine-v2-streaming-en",
+          "license": "MIT",
+          "languages": ["en"],
+          "sha256": ""
+        }
+      ]
+    },
+    "tier2_studio": {
+      "label": "Tier 2: Studio Voice Upgrade Pack (+1.16 GB)",
+      "device": "auto",
+      "total_mb": 1188,
+      "components": [
+        {
+          "id": "zonos3_mini",
+          "role": "tts",
+          "name": "ZONOS3-Mini",
+          "dir": "zonos3-mini-gguf",
+          "files": ["backbone-ptq.gguf", "zac-keep2.gguf", "spk-encoder.gguf"],
+          "size_mb": 1188,
+          "sample_rate": 44100,
+          "license": "Apache-2.0 (weights) / MIT (runtime)",
+          "supports_voice_cloning": true,
+          "sha256": ""
+        }
+      ]
+    }
+  },
+  "excluded_models": [
+    {"name": "Fish Audio Drama 3", "reason": "20.8-41.5 GB; too large for local consumer laptops"},
+    {"name": "Fish Audio S2 Pro", "reason": "11 GB + non-commercial weight restrictions"},
+    {"name": "Voxtral TTS", "reason": "8.04 GB + non-commercial weight restrictions"},
+    {"name": "Breeze TTS 2", "reason": "7.68 GB + non-commercial weight restrictions"}
+  ]
+}

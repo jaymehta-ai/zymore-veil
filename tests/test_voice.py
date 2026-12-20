@@ -212,3 +212,132 @@ def test_tts_strips_slashes_paths_and_stt_defaults_english():
     assert seen_kwargs[0]["beam_size"] == 3
     assert seen_kwargs[0]["temperature"] == 0.0
     assert seen_kwargs[1]["beam_size"] == 1
+
+
+def test_hey_friday_custom_wake_word_and_voice_enrollment(tmp_path):
+    import io
+    import wave
+    import numpy as np
+    from veil.voice.wake import WakeEnrollmentStore, match_wake_word
+
+    # "Hey Friday" and phonetic variants work out of the box
+    m1 = match_wake_word("Hey Friday, open Chrome", "Friday", enabled=True)
+    assert m1.matched and not m1.wake_only and m1.command == "open Chrome"
+
+    m2 = match_wake_word("So hey Fri day", "Friday", enabled=True)
+    assert m2.matched and m2.wake_only
+
+    # Trained phonetic aliases work for any custom name
+    m3 = match_wake_word("Jarvus open Spotify", "Jarvis", enabled=True, extra_aliases=["jarvus"])
+    assert m3.matched and m3.command == "open Spotify"
+
+    # Build synthetic 0.6s tone WAVs to simulate 5 spoken wake-word samples
+    sr = 16000
+    t = np.linspace(0.0, 0.6, int(sr * 0.6), endpoint=False, dtype=np.float32)
+    sig = (0.3 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
+    pcm16 = (sig * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm16.tobytes())
+    sample_wav = buf.getvalue()
+
+    store = WakeEnrollmentStore(path=tmp_path / "wake_enrollment.json")
+    info = store.enroll_samples("Jarvis", [sample_wav] * 5, ["Jarvis", "Jarvus", "Hey Jarvis", "Jarvis", "Charvis"])
+    assert info["samples"] == 5
+    assert "jarvus" in info["aliases"]
+    assert store.matches_audio("Jarvis", sample_wav) is True
+
+
+def test_tts_fast_start_micro_chunking_and_startup_config(tmp_path):
+    from veil.config import VeilConfig
+    from veil.voice.tts import split_speech_clauses
+
+    clauses = split_speech_clauses(
+        "I opened Chrome for you, and now I am navigating to your dashboard right away.",
+        fast_start=True,
+    )
+    assert len(clauses) >= 2
+    assert len(clauses[0]) <= 55
+
+    cfg_path = tmp_path / "config.json"
+    cfg = VeilConfig(open_dashboard_on_start=False, tts_stream_live=True, wake_word_aliases=["jarvus"])
+    cfg.save(cfg_path)
+    loaded = VeilConfig.load(cfg_path)
+    assert loaded.open_dashboard_on_start is False
+    assert loaded.tts_stream_live is True
+    assert loaded.wake_word_aliases == ["jarvus"]
+
+
+def test_one_on_one_no_screen_mode_and_sherpa_manifest_and_zoneminder(monkeypatch, tmp_path):
+    from veil.config import VeilConfig
+    from veil.connectors.base import AgentTurn
+    from veil.connectors.router import AgentRouter
+    from veil.plugins import MARKETPLACE_CATALOG
+    from veil.voice.model_pack import load_voice_manifest, tier_install_status
+
+    # ZoneMinder plugin is in Marketplace catalog
+    assert any(item["id"] == "zoneminder" for item in MARKETPLACE_CATALOG)
+
+    # Tier 1 & Tier 2 sherpa-onnx manifest structure
+    manifest = load_voice_manifest()
+    t1_ids = {c["id"] for c in manifest["tiers"]["tier1_core"]["components"]}
+    assert {"silero_vad", "smart_turn_v3_2", "nemotron_3_5_asr", "supertonic_3_tts", "webrtc_aec3"}.issubset(t1_ids)
+    t2_ids = {c["id"] for c in manifest["tiers"]["tier2_studio"]["components"]}
+    assert "zonos3_mini" in t2_ids
+    status = tier_install_status(tmp_path)
+    assert status["tiers"]["tier1_core"]["installed"] is False
+
+    # 1-on-1 conversation mode skips screenshots even when agent_mode + continuous_screen_stream are on
+    cfg = VeilConfig(
+        provider="gemini",
+        api_key="test-key",
+        agent_mode=True,
+        continuous_screen_stream=True,
+        share_screen_in_conversation=False,
+    )
+    router = AgentRouter(cfg)
+    try:
+        captured = []
+        monkeypatch.setattr(router, "_capture_shot", lambda: captured.append(1))
+        monkeypatch.setattr(router, "_inspect_controls", lambda **kw: ("Chat", []))
+
+        class FakeProv:
+            id = "gemini"
+            name = "Gemini"
+
+            def plan_step(self, prompt, shot, ctx, history):
+                assert not shot.jpeg_bytes and "no screenshot attached" in ctx.lower()
+                return AgentTurn(reply="Pure 1-on-1 reply.", actions=[], done=True)
+
+        monkeypatch.setattr(router, "select_provider", lambda: FakeProv())
+        res = router.run_command("explain this architecture", source="Voice")
+        assert "1-on-1" in res.reply
+        assert captured == []
+    finally:
+        router.close()
+
+
+def test_voice_profiles_lightweight_and_normal_under_2gb(monkeypatch):
+    from veil.voice.model_pack import VOICE_PROFILES, install_voice_profile
+
+    assert VOICE_PROFILES["lightweight"]["whisper_model"] == "base.en"
+    assert VOICE_PROFILES["normal"]["whisper_model"] == "large-v3-turbo"
+    assert VOICE_PROFILES["normal"]["tts_engine"] == "kokoro"
+    assert VOICE_PROFILES["normal"]["download_mb"] <= 1250
+
+    seen = []
+    monkeypatch.setattr("faster_whisper.utils.download_model", lambda name: seen.append(("stt", name)))
+    monkeypatch.setattr("veil.voice.tts.ensure_kokoro_models", lambda: seen.append(("tts", "kokoro")))
+
+    msgs = []
+    spec_norm = install_voice_profile("normal", progress_cb=msgs.append)
+    assert spec_norm["id"] == "normal"
+    assert seen == [("stt", "large-v3-turbo"), ("tts", "kokoro")]
+    assert len(msgs) >= 2
+
+    spec_light = install_voice_profile("lightweight")
+    assert spec_light["id"] == "lightweight"
+    assert spec_light["whisper_device"] == "cpu"

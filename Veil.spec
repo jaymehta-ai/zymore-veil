@@ -14,6 +14,7 @@ datas = [
     (str(ROOT / "PIN_REF_AGENT.md"), "."),
     (str(ROOT / "LICENSE"), "."),
     (str(ROOT / "veil" / "assets"), "veil/assets"),
+    (str(ROOT / "veil" / "voice" / "models.json"), "veil/voice"),
 ]
 binaries = []
 hiddenimports = [

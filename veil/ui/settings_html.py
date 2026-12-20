@@ -270,6 +270,20 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
+            <div class="row-label">What should Veil call you?</div>
+            <div class="row-sub">Nickname used in startup greeting ("Hi &lt;name&gt;, how are you?")</div>
+          </div>
+          <input id="user_nickname" type="text" placeholder="e.g. Jay" />
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Greet on startup</div>
+            <div class="row-sub">Speak a friendly greeting when Veil opens</div>
+          </div>
+          <label class="switch"><input id="greet_on_start" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
             <div class="row-label">Require wake word in standby</div>
             <div class="row-sub" id="wakeHint">Say "Hey Veil" or "Veil open Chrome" when mic is waiting</div>
           </div>
@@ -281,6 +295,16 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
             <div class="row-sub">Leave blank to use Agent name automatically</div>
           </div>
           <input id="wake_word" type="text" placeholder="Same as Agent name" />
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Train wake word on your voice</div>
+            <div class="row-sub" id="wakeTrainStatus">Speak your wake word 5 times so Veil learns your voice &amp; accent</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button class="btn" id="btnTrainWake" style="height:34px; padding:0 10px;">Train (5x)</button>
+            <button class="btn" id="btnClearWake" style="height:34px; padding:0 10px;">Clear</button>
+          </div>
         </div>
         <div class="row">
           <div>
@@ -331,6 +355,32 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
           <input id="api_key" type="password" placeholder="Optional (or GEMINI/OPENAI_API_KEY)" />
         </div>
         <div class="row">
+          <div>
+            <div class="row-label">Codex account profile</div>
+            <div class="row-sub" id="codexProfileHint">Switch or isolate free Codex accounts via CODEX_HOME</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select id="codex_active_profile" style="width:140px;"></select>
+            <button class="btn" id="btnAddCodexProf" style="height:34px; padding:0 8px;">+ Add</button>
+            <button class="btn" id="btnLoginCodexProf" style="height:34px; padding:0 8px;">Login</button>
+            <button class="btn" id="btnDelCodexProf" style="height:34px; padding:0 8px;">Del</button>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Custom Codex command (Docker / override)</div>
+            <div class="row-sub">Leave blank for local Codex, or e.g. docker exec -i codex-2 codex</div>
+          </div>
+          <input id="codex_command_override" type="text" placeholder="docker exec -i codex-2 codex" />
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Auto-switch Codex on usage limit</div>
+            <div class="row-sub">Rotate to next Codex profile automatically when quota is hit</div>
+          </div>
+          <label class="switch"><input id="codex_auto_failover" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
           <div class="row-label">Antigravity mode</div>
           <select id="antigravity_mode">
             <option value="auto">Auto</option>
@@ -374,10 +424,17 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
-            <div class="row-label">Continuous screen stream (live 1 FPS)</div>
+            <div class="row-label">Continuous screen stream (live 2.5 FPS)</div>
             <div class="row-sub">Keep a rolling live frame buffer ready during visual &amp; multi-step tasks</div>
           </div>
           <label class="switch"><input id="continuous_screen_stream" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Share screen in conversation</div>
+            <div class="row-sub">Turn OFF for pure 1-on-1 voice/text chat with zero screenshots shared</div>
+          </div>
+          <label class="switch"><input id="share_screen_in_conversation" type="checkbox" /><span class="slider"></span></label>
         </div>
       </div>
     </div>
@@ -386,9 +443,21 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
       <div class="section-label">Two-Way Voice (STT &amp; TTS)</div>
       <div class="card">
         <div class="row">
+          <div>
+            <div class="row-label">One-Click Voice Edition</div>
+            <div class="row-sub" id="voiceProfileStatus">Lightweight (base.en CPU + Edge) or Normal (RTX 3050 6GB: large-v3-turbo + Kokoro v1.0, &lt;2 GB total)</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button class="btn" id="btnProfileLight" style="height:34px; padding:0 10px;">Lightweight</button>
+            <button class="btn btn-primary" id="btnProfileNormal" style="height:34px; padding:0 10px;">Normal (RTX 3050)</button>
+          </div>
+        </div>
+        <div class="row">
           <div class="row-label">Speech-to-Text engine</div>
           <select id="stt_engine">
             <option value="faster-whisper">Local Whisper (faster-whisper)</option>
+            <option value="sherpa-nemotron">Nemotron 3.5 Streaming (sherpa-onnx CPU)</option>
+            <option value="sherpa-moonshine">Moonshine v2 Streaming (Tiny EN CPU)</option>
             <option value="openai">OpenAI Transcribe</option>
             <option value="gemini">Gemini Audio</option>
           </select>
@@ -460,12 +529,23 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div class="row-label">Voice engine</div>
           <select id="tts_engine">
-            <option value="edge">Edge Neural (Fluent online + SAPI fallback)</option>
+            <option value="edge">Edge Neural (Live streaming + SAPI fallback)</option>
             <option value="kokoro">Kokoro ONNX (Natural offline neural)</option>
+            <option value="supertonic3">Supertonic 3 (sherpa-onnx Tier 1 CPU)</option>
+            <option value="zonos3">ZONOS3-Mini (Tier 2 Studio Voice 44.1kHz)</option>
+            <option value="openai">OpenAI Neural (gpt-4o-mini-tts streaming)</option>
+            <option value="elevenlabs">ElevenLabs Flash v2.5 (PCM stream)</option>
             <option value="fast">Instant Local (Zero-delay SAPI)</option>
             <option value="sapi">Windows SAPI (Basic offline)</option>
             <option value="off">Off</option>
           </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Live-stream speech (word-by-word)</div>
+            <div class="row-sub">Play audio chunks immediately as they arrive instead of waiting for full sentences</div>
+          </div>
+          <label class="switch"><input id="tts_stream_live" type="checkbox" /><span class="slider"></span></label>
         </div>
         <div class="row">
           <div>
@@ -529,10 +609,45 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
+            <div class="row-label">Act on meeting host commands</div>
+            <div class="row-sub">Execute desktop &amp; browser commands spoken by the meeting host</div>
+          </div>
+          <label class="switch"><input id="meet_act_on_commands" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">CallVeil Internet Calling (PWA)</div>
+            <div class="row-sub">Pair your phone at callveil.zymore.tech for free two-way voice calls</div>
+          </div>
+          <label class="switch"><input id="callveil_enabled" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">CallVeil server URL</div>
+            <div class="row-sub" id="callveilPairHint">Copy pair link to install &amp; ring on Android</div>
+          </div>
+          <input id="callveil_url" type="text" placeholder="https://callveil.zymore.tech" />
+        </div>
+        <div class="row">
+          <div class="row-label">Pair Phone &amp; Test Ring</div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button class="btn" id="btnCopyPairLink" style="height:34px; padding:0 10px;">Copy Pair Link</button>
+            <button class="btn" id="btnTestCallVeil" style="height:34px; padding:0 10px;">Ring Phone</button>
+          </div>
+        </div>
+        <div class="row">
+          <div>
             <div class="row-label">Meeting Stealth</div>
             <div class="row-sub">Hide Veil from Discord, Google Meet, Zoom &amp; OBS shares</div>
           </div>
           <label class="switch"><input id="stealth_capture" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Open chat window on startup</div>
+            <div class="row-sub">Automatically open the full Veil chat &amp; workspace panel when launched</div>
+          </div>
+          <label class="switch"><input id="open_dashboard_on_start" type="checkbox" /><span class="slider"></span></label>
         </div>
         <div class="row">
           <div>
@@ -652,10 +767,14 @@ function hydrate(payload) {
   }
 
   const c = payload.config || {};
-  for (const id of ["agent_name","wake_word","provider","model","api_key","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","callveil_url","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
+  window._codexProfiles = Array.isArray(c.codex_profiles) ? c.codex_profiles : [];
+  renderCodexProfiles(c.codex_active_profile || "");
+  window._cvDevice = c.callveil_device_id || "";
+  window._cvSecret = c.callveil_secret || "";
   updateWakeHint();
   const vadEl = document.getElementById("vad_silence_ms");
   if (vadEl) {
@@ -666,7 +785,7 @@ function hydrate(payload) {
     const ct = document.getElementById("conversation_timeout_sec");
     if (ct) ct.value = String(c.conversation_timeout_sec);
   }
-  for (const id of ["wake_word_enabled","conversation_mode","low_token_mode","use_som_overlay","continuous_screen_stream","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -717,16 +836,44 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 
 function collect() {
   const data = {};
-  for (const id of ["agent_name","wake_word","provider","model","api_key","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","update_manifest_url","callveil_url","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     data[id] = document.getElementById(id).value;
   }
+  data.codex_profiles = window._codexProfiles || [];
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 900);
   data.conversation_timeout_sec = Number(document.getElementById("conversation_timeout_sec").value || 300);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["wake_word_enabled","conversation_mode","low_token_mode","use_som_overlay","continuous_screen_stream","barge_in_enabled","tts_enabled","listen_meeting_audio","stealth_capture","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     data[id] = document.getElementById(id).checked;
   }
   return data;
+}
+
+function setWakeTrainStatus(text, training) {
+  const el = document.getElementById("wakeTrainStatus");
+  if (el && text) el.textContent = text;
+  const btn = document.getElementById("btnTrainWake");
+  if (btn) btn.textContent = training ? "Listening…" : "Train (5x)";
+}
+
+function setVoiceProfileStatus(text, profile) {
+  const el = document.getElementById("voiceProfileStatus");
+  if (el && text) el.textContent = text;
+  if (profile === "normal") {
+    document.getElementById("stt_engine").value = "faster-whisper";
+    document.getElementById("whisper_model").value = "large-v3-turbo";
+    document.getElementById("whisper_device").value = "auto";
+    document.getElementById("tts_engine").value = "kokoro";
+    const sl = document.getElementById("tts_stream_live");
+    if (sl) sl.checked = true;
+  } else if (profile === "lightweight") {
+    document.getElementById("stt_engine").value = "faster-whisper";
+    document.getElementById("whisper_model").value = "base.en";
+    document.getElementById("whisper_device").value = "cpu";
+    document.getElementById("tts_engine").value = "edge";
+    const sl = document.getElementById("tts_stream_live");
+    if (sl) sl.checked = true;
+  }
 }
 
 function setUpdateStatus(text, canInstall, pct) {
@@ -751,6 +898,80 @@ document.getElementById("btnClose").addEventListener("click", () => bridge && br
 document.getElementById("btnCancel").addEventListener("click", () => bridge && bridge.on_cancel());
 document.getElementById("btnSave").addEventListener("click", () => bridge && bridge.on_save(JSON.stringify(collect())));
 document.getElementById("btnPreviewVoice").addEventListener("click", () => bridge && bridge.on_preview_voice(JSON.stringify(collect())));
+document.getElementById("btnProfileLight").addEventListener("click", () => {
+  setVoiceProfileStatus("Switching to Veil Lightweight (base.en CPU + Edge Live)…", "lightweight");
+  bridge && bridge.on_apply_voice_profile("lightweight");
+});
+document.getElementById("btnProfileNormal").addEventListener("click", () => {
+  setVoiceProfileStatus("Downloading Veil Normal (~1.15 GB: large-v3-turbo + Kokoro v1.0)…", "");
+  bridge && bridge.on_apply_voice_profile("normal");
+});
+document.getElementById("btnCopyPairLink").addEventListener("click", () => {
+  const base = (document.getElementById("callveil_url").value || "https://callveil.zymore.tech").trim().replace(/\/+$/, "");
+  const link = `${base}/?device=${encodeURIComponent(window._cvDevice || "")}&secret=${encodeURIComponent(window._cvSecret || "")}`;
+  navigator.clipboard && navigator.clipboard.writeText(link).catch(() => {});
+  document.getElementById("callveilPairHint").textContent = "Copied pair link! Open on Android Chrome & install.";
+});
+function renderCodexProfiles(selectedName) {
+  const sel = document.getElementById("codex_active_profile");
+  if (!sel) return;
+  const list = window._codexProfiles || [];
+  sel.innerHTML = "";
+  const defOpt = document.createElement("option");
+  defOpt.value = "";
+  defOpt.textContent = "Default (~/.codex)";
+  sel.appendChild(defOpt);
+  for (const p of list) {
+    const opt = document.createElement("option");
+    opt.value = p.name;
+    opt.textContent = p.name;
+    sel.appendChild(opt);
+  }
+  sel.value = selectedName || "";
+}
+
+document.getElementById("btnAddCodexProf").addEventListener("click", () => {
+  const raw = window.prompt("New Codex profile name (e.g. Account 2):", `Account ${(window._codexProfiles || []).length + 2}`);
+  const name = (raw || "").trim();
+  if (!name) return;
+  const list = window._codexProfiles || [];
+  if (!list.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+    list.push({ name, codex_home: "", command: "" });
+  }
+  window._codexProfiles = list;
+  renderCodexProfiles(name);
+  document.getElementById("codexProfileHint").textContent = `Added '${name}'. Click Login to sign in.`;
+});
+
+document.getElementById("btnDelCodexProf").addEventListener("click", () => {
+  const sel = document.getElementById("codex_active_profile");
+  const cur = (sel.value || "").trim();
+  if (!cur) return;
+  window._codexProfiles = (window._codexProfiles || []).filter((p) => p.name !== cur);
+  renderCodexProfiles("");
+});
+
+document.getElementById("btnLoginCodexProf").addEventListener("click", () => {
+  const cur = (document.getElementById("codex_active_profile").value || "").trim();
+  const cmd = (document.getElementById("codex_command_override").value || "").trim();
+  document.getElementById("codexProfileHint").textContent = `Opening login for '${cur || "Default"}'...`;
+  bridge && bridge.on_login_codex(JSON.stringify({ name: cur, command: cmd }));
+});
+
+document.getElementById("btnTestCallVeil").addEventListener("click", () => {
+  bridge && bridge.on_test_callveil("Test ring from Veil Settings");
+  document.getElementById("callveilPairHint").textContent = "Ring sent to CallVeil!";
+});
+document.getElementById("btnTrainWake").addEventListener("click", () => {
+  const ww = (document.getElementById("wake_word").value || "").trim() || (document.getElementById("agent_name").value || "").trim() || "Veil";
+  setWakeTrainStatus(`Speak "${ww}" clearly 5 times (0/5)…`, true);
+  bridge && bridge.on_train_wake(ww);
+});
+document.getElementById("btnClearWake").addEventListener("click", () => {
+  const ww = (document.getElementById("wake_word").value || "").trim() || (document.getElementById("agent_name").value || "").trim() || "Veil";
+  setWakeTrainStatus("Cleared voice training for wake word.", false);
+  bridge && bridge.on_clear_wake(ww);
+});
 document.getElementById("btnCheckUpdate").addEventListener("click", () => {
   setUpdateStatus("Checking for updates…", false);
   bridge && bridge.on_check_updates(document.getElementById("update_manifest_url").value || "");

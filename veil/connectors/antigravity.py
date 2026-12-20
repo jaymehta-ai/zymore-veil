@@ -132,6 +132,7 @@ class AntigravityConnector:
         agent_name: str = "Veil",
         effort: str = "medium",
         speech_mode: str = "all",
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.mode = mode  # auto | agy_cli | sdk | conversation_service
         self.model = model
@@ -141,6 +142,7 @@ class AntigravityConnector:
         self.agent_name = agent_name
         self.effort = (effort or "medium").lower().strip()
         self.speech_mode = speech_mode
+        self.extra_env = dict(extra_env or {})
         self._http: httpx.Client | None = None
         self._stream_session: _PersistentAgySession | None = None
         self.on_progress: Callable[[str], None] | None = None
@@ -375,11 +377,11 @@ class AntigravityConnector:
             flags.extend(["--effort", cli_effort])
 
         if self.permission_mode == "turbo":
-            flags.append("--dangerously-skip-permissions")
+            flags.extend(["--mode", "accept-edits", "--dangerously-skip-permissions"])
         elif self.permission_mode == "request_review":
             flags.extend(["--mode", "plan"])
         else:
-            flags.extend(["--mode", "auto"])
+            flags.extend(["--mode", "accept-edits"])
         return flags
 
     def _run_agy_cli(self, prompt_text: str, screenshot: ScreenShot | None = None) -> AgentTurn:
@@ -408,15 +410,15 @@ class AntigravityConnector:
         self.last_stream_error = ""
         try:
             # Prefer persistent stream-json session so agy keeps full conversation context across turns.
-            sig = (cli, tuple(extra_flags))
+            sig = (cli, tuple(extra_flags), tuple(sorted(self.extra_env.items())))
             if self._stream_session is None or self._stream_session.signature != sig:
                 if self._stream_session is not None:
                     self._stream_session.close()
-                self._stream_session = _PersistentAgySession(cli, extra_flags)
+                self._stream_session = _PersistentAgySession(cli, extra_flags, extra_env=self.extra_env)
             try:
                 raw_reply, first_ev_ms = self._stream_session.send_turn(
                     full_prompt,
-                    timeout=90.0,
+                    timeout=300.0,
                     on_event=self.on_progress,
                 )
                 self.last_first_event_ms = first_ev_ms
@@ -440,7 +442,8 @@ class AntigravityConnector:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=90,
+                timeout=300,
+                env=({**os.environ, **self.extra_env} if self.extra_env else None),
                 **no_window_kwargs(),
             )
             self.last_first_event_ms = round((time.monotonic() - t0) * 1000.0, 1)
@@ -459,10 +462,11 @@ class AntigravityConnector:
 class _PersistentAgySession:
     """Long-lived `agy --input-format stream-json --output-format stream-json` process."""
 
-    def __init__(self, cli_path: str, extra_flags: list[str]) -> None:
+    def __init__(self, cli_path: str, extra_flags: list[str], extra_env: dict[str, str] | None = None) -> None:
         self.cli_path = cli_path
         self.extra_flags = list(extra_flags)
-        self.signature = (cli_path, tuple(extra_flags))
+        self.extra_env = dict(extra_env or {})
+        self.signature = (cli_path, tuple(extra_flags), tuple(sorted(self.extra_env.items())))
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -492,6 +496,7 @@ class _PersistentAgySession:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            env=({**os.environ, **self.extra_env} if self.extra_env else None),
             **no_window_kwargs(),
         )
         proc = self._proc
@@ -529,7 +534,7 @@ class _PersistentAgySession:
     def send_turn(
         self,
         prompt_text: str,
-        timeout: float = 90.0,
+        timeout: float = 300.0,
         on_event: Callable[[str], None] | None = None,
     ) -> tuple[str, float | None]:
         with self._lock:

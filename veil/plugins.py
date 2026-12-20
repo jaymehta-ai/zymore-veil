@@ -73,6 +73,16 @@ MARKETPLACE_CATALOG: list[dict[str, str]] = [
         "instructions": "Run the system-health plugin tool when the user asks about GPU, Python environment, or resource state.",
         "command": 'python -c "import platform, sys; print(platform.platform(), sys.version.split()[0])"',
     },
+    {
+        "id": "zoneminder",
+        "name": "ZoneMinder NVR",
+        "category": "Security & Cameras",
+        "badge": "API Tool",
+        "color": "#EF4444",
+        "description": "Query ZoneMinder monitors, live camera status, and motion events via ZONEMINDER_URL.",
+        "instructions": "Use ZoneMinder REST API (/api/monitors.json, /api/events.json, /api/host/getVersion.json) against ZONEMINDER_URL (default http://localhost/zm) to inspect cameras and motion alerts.",
+        "command": 'python -c "import os, urllib.request; u=os.environ.get(\'ZONEMINDER_URL\',\'http://localhost/zm\').rstrip(\'/\'); print(urllib.request.urlopen(u+\'/api/host/getVersion.json\',timeout=4).read().decode())"',
+    },
 ]
 
 

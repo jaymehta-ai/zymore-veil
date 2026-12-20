@@ -62,13 +62,51 @@ def _ws_send_text(sock: socket.socket, text: str) -> None:
 class CDPClient:
     """Fast localhost CDP connector for Chromium/Edge launched with --remote-debugging-port."""
 
+    _BROWSER_SUFFIXES = (
+        " - google chrome",
+        " - microsoft edge",
+        " - microsoft\u200b edge",
+        " - brave",
+        " - chromium",
+        " - vivaldi",
+        " - opera",
+    )
+
     def __init__(self, port: int = 9222, host: str = "127.0.0.1") -> None:
         self.port = int(port or 9222)
         self.host = host
         self._msg_id = 0
+        self._last_url = ""
 
-    def active_page_ws(self, timeout: float = 0.18) -> tuple[str, str, str] | None:
-        """Return (ws_url, current_url, title) for the first attachable browser tab, or None."""
+    def _detect_active_tab_title(self) -> str:
+        """Read the active browser tab title from the foreground or topmost browser window."""
+        try:
+            from .uia import WindowsUIA
+
+            uia = WindowsUIA()
+            _, fg_title = uia.foreground_info()
+            candidates: list[str] = [fg_title] if fg_title else []
+            if hasattr(uia, "list_open_windows"):
+                for w in uia.list_open_windows():
+                    t = getattr(w, "title", "") or ""
+                    if t and t not in candidates:
+                        candidates.append(t)
+            for raw in candidates:
+                low = raw.strip().lower()
+                for suffix in self._BROWSER_SUFFIXES:
+                    idx = low.rfind(suffix)
+                    if idx > 0:
+                        tab_title = low[:idx].strip()
+                        # Strip optional Edge profile suffix like " - personal" if present
+                        if suffix.endswith("edge") and tab_title.endswith(" - personal"):
+                            tab_title = tab_title[: -len(" - personal")].strip()
+                        return tab_title
+        except Exception:
+            pass
+        return ""
+
+    def active_page_ws(self, timeout: float = 0.18, prefer_hint: str = "") -> tuple[str, str, str] | None:
+        """Return (ws_url, current_url, title) for the matching/active browser tab, or None."""
         try:
             with httpx.Client(timeout=timeout) as client:
                 r = client.get(f"http://{self.host}:{self.port}/json/list")
@@ -77,7 +115,16 @@ class CDPClient:
             pages = r.json()
             if not isinstance(pages, list):
                 return None
+            hint = (prefer_hint or "").strip().lower()
+            win_tab = self._detect_active_tab_title()
+            last_url = (self._last_url or "").strip().lower()
+
+            exact_win_match: tuple[str, str, str] | None = None
+            partial_win_match: tuple[str, str, str] | None = None
+            last_url_match: tuple[str, str, str] | None = None
+            http_fallback: tuple[str, str, str] | None = None
             fallback: tuple[str, str, str] | None = None
+
             for item in pages:
                 if item.get("type") == "page" and item.get("webSocketDebuggerUrl"):
                     cand = (
@@ -88,9 +135,19 @@ class CDPClient:
                     if fallback is None:
                         fallback = cand
                     low_url = cand[1].lower()
-                    if low_url.startswith(("http://", "https://")):
+                    low_title = cand[2].strip().lower()
+                    if hint and (hint in low_url or hint in low_title):
                         return cand
-            return fallback
+                    if win_tab and low_title:
+                        if low_title == win_tab and exact_win_match is None:
+                            exact_win_match = cand
+                        elif (win_tab.startswith(low_title) or low_title in win_tab) and partial_win_match is None:
+                            partial_win_match = cand
+                    if last_url and last_url_match is None and (low_url == last_url or last_url in low_url):
+                        last_url_match = cand
+                    if http_fallback is None and low_url.startswith(("http://", "https://")):
+                        http_fallback = cand
+            return exact_win_match or partial_win_match or last_url_match or http_fallback or fallback
         except Exception:
             return None
         return None
@@ -158,6 +215,7 @@ class CDPClient:
 
     def navigate(self, url: str) -> str:
         clean = url if url.startswith(("http://", "https://")) else f"https://{url}"
+        self._last_url = clean
         self.send_cdp("Page.navigate", {"url": clean})
         return f"Navigated Chrome CDP to {clean}."
 

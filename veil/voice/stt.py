@@ -56,10 +56,11 @@ def build_whisper_prompt(
 ) -> str:
     # Keep prompt ultra-concise so Whisper spells Veil/wake-word accurately without hallucinating unused apps.
     who = (agent_name or "").strip() or "Veil"
+    base_names = f"{who}, Veil" if who.lower() != "veil" else "Veil"
     vocab = ", ".join(t.strip() for t in (custom_vocabulary or "").split(",") if t.strip())
     if not vocab:
-        return f"{who}."
-    parts = [f"Commands for {who}: {vocab}."]
+        return f"{base_names}."
+    parts = [f"Commands for {base_names}: {vocab}."]
     if active_window:
         parts.append(f"Window: {active_window[:48]}.")
     return " ".join(parts)
@@ -176,7 +177,7 @@ class SpeechToText:
             if force_cpu or self.device == "cpu":
                 attempts = [("cpu", "int8")]
             else:
-                attempts = [("cuda", "float16"), ("cpu", "int8")]
+                attempts = [("cuda", "int8_float16"), ("cuda", "float16"), ("cpu", "int8")]
 
             last_err: Exception | None = None
             for dev, compute in attempts:
@@ -243,6 +244,10 @@ class SpeechToText:
             return self._transcribe_openai(wav_bytes, language)
         if self.engine == "gemini" and self.api_key:
             return self._transcribe_gemini(wav_bytes)
+        if self.engine in {"sherpa-nemotron", "sherpa-moonshine"}:
+            sherpa_txt = self._transcribe_sherpa(wav_bytes)
+            if sherpa_txt is not None:
+                return sherpa_txt
         prompt = (
             initial_prompt
             if initial_prompt is not None
@@ -297,6 +302,53 @@ class SpeechToText:
                     segments, _ = model.transcribe(audio_np, **kwargs)
                     return " ".join(seg.text.strip() for seg in segments if seg.text).strip()
                 raise
+
+    def _transcribe_sherpa(self, wav_bytes: bytes) -> str | None:
+        """Optional CPU-only sherpa-onnx streaming STT (Nemotron 3.5 / Moonshine v2); returns None to fall back cleanly."""
+        try:
+            import sherpa_onnx  # type: ignore
+
+            from .model_pack import local_models_dir
+
+            root = local_models_dir()
+            model_dir = root / (
+                "sherpa-onnx-moonshine-v2-streaming-en"
+                if self.engine == "sherpa-moonshine"
+                else "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8"
+            )
+            if not model_dir.is_dir():
+                return None
+            audio_np = wav_bytes_to_float32(wav_bytes, target_rate=16000)
+            if audio_np.size == 0:
+                return ""
+            tokens = model_dir / "tokens.txt"
+            if not tokens.is_file():
+                return None
+            rec = getattr(self, "_sherpa_rec", None)
+            if rec is None:
+                enc = next(model_dir.glob("*encoder*.onnx"), None)
+                dec = next(model_dir.glob("*decoder*.onnx"), None)
+                joiner = next(model_dir.glob("*joiner*.onnx"), None)
+                if enc and dec and joiner and hasattr(sherpa_onnx, "OnlineRecognizer"):
+                    rec = sherpa_onnx.OnlineRecognizer.from_transducer(
+                        tokens=str(tokens),
+                        encoder=str(enc),
+                        decoder=str(dec),
+                        joiner=str(joiner),
+                        num_threads=4,
+                        provider="cpu",
+                    )
+                    self._sherpa_rec = rec
+            if rec is None:
+                return None
+            stream = rec.create_stream()
+            stream.accept_waveform(16000, audio_np)
+            stream.input_finished()
+            while rec.is_ready(stream):
+                rec.decode_stream(stream)
+            return str(rec.get_result(stream) or "").strip()
+        except Exception:
+            return None
 
     def _transcribe_openai(self, wav_bytes: bytes, language: str | None = None) -> str:
         files = {"file": ("speech.wav", wav_bytes, "audio/wav")}

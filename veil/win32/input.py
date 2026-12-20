@@ -378,6 +378,11 @@ class Win32Input:
         try:
             self._u32.ShowWindow(hwnd, 9)  # SW_RESTORE if minimized
             ok = bool(self._u32.SetForegroundWindow(hwnd))
+            if ok and self._u32.GetForegroundWindow() != hwnd:
+                time.sleep(0.025)
+                ok = self._u32.GetForegroundWindow() == hwnd
+            elif not ok:
+                ok = self._u32.GetForegroundWindow() == hwnd
         finally:
             if attached:
                 self._u32.AttachThreadInput(cur_tid, fg_tid, False)

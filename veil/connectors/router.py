@@ -6,6 +6,8 @@ import collections
 import ctypes
 import json
 import re
+import secrets
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
@@ -16,6 +18,7 @@ from PIL import Image
 from ..config import VeilConfig
 from ..history import ActivityStore
 from ..macros import MacroStore
+from ..memory import AgentMemoryStore
 from ..plugins import PluginStore
 from ..win32.cdp import CDPClient
 from ..win32.input import Win32Input
@@ -42,7 +45,7 @@ _AUTO_REF_RE = re.compile(
 _ACTION_VERB_RE = re.compile(
     r"\b(?:open|launch|start|close|search|find|click|tap|double[\s-]click|right[\s-]click|"
     r"type|write|press|hit|scroll|go\s+to|navigate|play|pause|switch|minimize|maximize|"
-    r"select|copy|paste|download|move|send|message|reply|dm)\b",
+    r"select|copy|paste|download|move|send|message|reply|dm|create|make|delete|remove|rename|save|build|run|edit)\b",
     flags=re.IGNORECASE,
 )
 _MULTI_STEP_SPLIT_RE = re.compile(
@@ -66,19 +69,29 @@ _VISUAL_CUE_RE = re.compile(
     r"click|tap|double[\s-]click|right[\s-]click|hover|drag|drop|scroll|zoom|highlight|"
     r"button|icon|link|field|input|box|menu|toolbar|sidebar|dialog|popup|modal|window|tab|page|"
     r"image|photo|picture|layout|design|ui|ux|color|font|error|warning|red|blue|green|"
+    r"video|card|thumbnail|item|playlist|profile|inbox|first|second|third|fourth|fifth|"
     r"reference|this|here|there|that|badge|number)\b",
     flags=re.IGNORECASE,
 )
 
 
-def _needs_visual_context(text: str, *, agent_mode: bool = False, pin_ref_mode: bool = False) -> bool:
+def _needs_visual_context(
+    text: str,
+    *,
+    agent_mode: bool = False,
+    pin_ref_mode: bool = False,
+    mcp_active: bool = False,
+    continuous_stream: bool = False,
+) -> bool:
     """Skip expensive screenshot + UIA + SoM capture for casual chat and non-visual questions."""
-    if agent_mode or pin_ref_mode:
+    if pin_ref_mode or continuous_stream:
+        return True
+    if agent_mode and not mcp_active:
         return True
     clean = (text or "").strip()
     if not clean:
         return False
-    return bool(_VISUAL_CUE_RE.search(clean))
+    return bool(_VISUAL_CUE_RE.search(clean) or _looks_like_action_request(clean))
 
 
 def _looks_like_action_request(text: str) -> bool:
@@ -158,6 +171,7 @@ class AgentRouter:
         macro_store: MacroStore | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
         cdp_client: CDPClient | None = None,
+        memory_store: AgentMemoryStore | None = None,
     ) -> None:
         self.config = config
         self.input = win_input or Win32Input()
@@ -171,6 +185,8 @@ class AgentRouter:
         self.macro_store = macro_store
         self.step_callback = step_callback
         self.cdp = cdp_client or CDPClient(port=getattr(config, "cdp_port", 9222))
+        self.memory = memory_store or AgentMemoryStore()
+        self.active_thread_id: str = ""
 
         # Session-only memory (always starts empty on app launch, erased on "new task" or quit)
         self.history: list[dict[str, str]] = []
@@ -187,6 +203,12 @@ class AgentRouter:
         self._last_target: str = ""
         self._preferred_hwnd: int = 0
         self._cancel_requested = False
+        self._in_model_turn = False
+        self._active_provider_id = ""
+        self._mcp_internal_token = secrets.token_urlsafe(24)
+        self._mcp_clients: dict[str, bool] = {}
+        self._action_lock = threading.RLock()
+        self._mcp_probe_cache: tuple[float, bool] = (0.0, False)
         self._codex: CodexConnector | None = None
         self._antigravity: AntigravityConnector | None = None
 
@@ -197,10 +219,27 @@ class AgentRouter:
             self._codex.low_token = config.low_token_mode
             self._codex.agent_name = config.agent_name
             self._codex.model = config.model
+        buf = getattr(self, "_frame_stream", None)
+        stream_on = bool(getattr(config, "continuous_screen_stream", False) or getattr(config, "agent_mode", False))
+        if stream_on and bool(getattr(config, "share_screen_in_conversation", True)):
+            try:
+                from ..win32.screen import FrameStreamBuffer
+
+                stream_fps = float(getattr(config, "screen_stream_fps", 2.5) or 2.5)
+                if buf is None:
+                    buf = FrameStreamBuffer(self.screen, fps=stream_fps, max_frames=6)
+                    self._frame_stream = buf
+                if not buf.running:
+                    buf.start()
+            except Exception:
+                pass
+        elif buf is not None and buf.running:
+            buf.stop()
 
     def reset_session(self) -> None:
-        """Erase all in-session conversation memory, browser/app links, carried plan steps, pinned refs, and CLI sessions."""
+        """Start a fresh conversation thread and reset transient session/CLI state (keeps long-term SurrealDB memory)."""
         self.history.clear()
+        self.active_thread_id = ""
         self._session_tasks.clear()
         self._carried_steps.clear()
         self.pinned_references.clear()
@@ -213,6 +252,15 @@ class AgentRouter:
             self._codex.reset_session()
         if self._antigravity is not None:
             self._antigravity.reset_session()
+
+    def switch_thread(self, thread_id: str) -> list[dict[str, str]]:
+        """Switch to a persisted SurrealDB conversation thread and restore its history."""
+        self.reset_session()
+        self.active_thread_id = (thread_id or "").strip()
+        if self.active_thread_id:
+            restored = self.memory.get_thread_history(self.active_thread_id, limit=max(12, int(self.config.history_window)))
+            self.history.extend(restored)
+        return list(self.history)
 
     def pin_reference(self, label: str = "") -> dict[str, str]:
         """Silently capture the active display (Veil hidden via WDA stealth) and pin it for ongoing project turns."""
@@ -244,8 +292,66 @@ class AgentRouter:
         self.pinned_references.clear()
         self.pin_ref_mode = False
 
+    def _is_mcp_bridge_live(self) -> bool:
+        now = time.monotonic()
+        if (now - self._mcp_probe_cache[0]) < 2.0:
+            return self._mcp_probe_cache[1]
+        live = False
+        bf = None
+        try:
+            import httpx
+            from ..config import default_config_dir
+
+            bf = default_config_dir() / "mcp_bridge.json"
+            if bf.is_file():
+                info = json.loads(bf.read_text(encoding="utf-8"))
+                health_url = str(info.get("health_url") or "")
+                if not health_url and info.get("url"):
+                    health_url = str(info["url"]).rsplit("/", 1)[0] + "/health"
+                if health_url:
+                    resp = httpx.get(health_url, timeout=0.12)
+                    live = resp.status_code == 200
+        except Exception:
+            live = False
+        if bf is not None and not live and bf.is_file():
+            try:
+                bf.unlink()
+            except OSError:
+                pass
+        self._mcp_probe_cache = (now, live)
+        return live
+
+    def _is_mcp_active_for(self, provider_id: str = "") -> bool:
+        if not self._is_mcp_bridge_live():
+            return False
+        if not provider_id or not self._mcp_clients:
+            return False
+        key_map = {
+            "antigravity": "antigravity",
+            "codex": "codex",
+            "claude_cli": "claude",
+            "opencode_cli": "opencode",
+        }
+        client_key = key_map.get(provider_id, "")
+        return bool(client_key and self._mcp_clients.get(client_key, False))
+
     def _find_browser_hwnd(self) -> int:
+        if self._preferred_hwnd and hasattr(self.uia, "list_open_windows"):
+            try:
+                for w in self.uia.list_open_windows():
+                    if int(getattr(w, "hwnd", 0) or 0) == self._preferred_hwnd:
+                        title_low = (getattr(w, "title", "") or "").lower()
+                        if any(b in title_low for b in ("chrome", "edge", "firefox", "brave", "opera")):
+                            return self._preferred_hwnd
+            except Exception:
+                pass
+        order: list[str] = []
+        if self._last_browser:
+            order.append(self._last_browser.lower())
         for b in ("chrome", "edge", "firefox", "brave", "opera"):
+            if b not in order:
+                order.append(b)
+        for b in order:
             hwnd = self._find_window_hwnd(b)
             if hwnd:
                 return hwnd
@@ -752,21 +858,73 @@ class AgentRouter:
             )
         return models
 
+    def _mcp_caller_env(self, provider_id: str) -> dict[str, str]:
+        return {
+            "VEIL_MCP_INTERNAL_TOKEN": self._mcp_internal_token,
+            "VEIL_MCP_CALLER_ID": provider_id,
+        }
+
     def _get_codex(self) -> CodexConnector:
         sm = getattr(self.config, "speech_mode", "all")
+        pm = self._effective_permission_mode()
+        _, codex_home, cmd_override = (
+            self.config.resolve_codex_target() if hasattr(self.config, "resolve_codex_target") else ("", "", "")
+        )
         if self._codex is None:
             self._codex = CodexConnector(
                 model=self.config.model,
                 low_token=self.config.low_token_mode,
                 agent_name=self.config.agent_name,
                 speech_mode=sm,
+                permission_mode=pm,
+                extra_env=self._mcp_caller_env("codex"),
+                codex_home=codex_home,
+                command_override=cmd_override,
             )
         else:
             self._codex.low_token = self.config.low_token_mode
             self._codex.agent_name = self.config.agent_name
             self._codex.model = self.config.model
             self._codex.speech_mode = sm
+            self._codex.permission_mode = pm
+            self._codex.codex_home = codex_home
+            self._codex.command_override = cmd_override
         return self._codex
+
+    @staticmethod
+    def _is_codex_quota_error(exc: Exception) -> bool:
+        low = str(exc).lower()
+        return any(
+            k in low
+            for k in ("usage limit", "rate limit", "quota", "429", "too many requests", "limit reached", "exceeded")
+        )
+
+    def _rotate_codex_profile(self) -> str | None:
+        profiles = [
+            str(p.get("name") or "").strip()
+            for p in (getattr(self.config, "codex_profiles", None) or [])
+            if isinstance(p, dict) and str(p.get("name") or "").strip()
+        ]
+        if not profiles:
+            return None
+        cur = (getattr(self.config, "codex_active_profile", "") or "").strip()
+        cur_low = cur.lower()
+        idx = next((i for i, n in enumerate(profiles) if n.lower() == cur_low), -1)
+        next_name = profiles[(idx + 1) % len(profiles)]
+        if next_name.lower() == cur_low and len(profiles) == 1:
+            return None
+        self.config.codex_active_profile = next_name
+        try:
+            self.config.save()
+        except Exception:
+            pass
+        if self._codex is not None:
+            try:
+                self._codex.close()
+            except Exception:
+                pass
+            self._codex = None
+        return next_name
 
     def select_provider(self):
         pref = self.config.provider.lower().strip()
@@ -806,6 +964,8 @@ class AgentRouter:
     def prewarm_visual_context(self) -> None:
         """Read-only preparation during partial speech: track window and keep local frame cache warm."""
         self.note_foreground_window()
+        if not getattr(self.config, "share_screen_in_conversation", True):
+            return
         if getattr(self.config, "continuous_screen_stream", False) or getattr(self.config, "agent_mode", False):
             try:
                 self._capture_shot()
@@ -824,6 +984,7 @@ class AgentRouter:
                 agent_name=self.config.agent_name,
                 effort=getattr(self.config, "thinking_effort", "medium"),
                 speech_mode=sm,
+                extra_env=self._mcp_caller_env("antigravity"),
             )
         else:
             self._antigravity.mode = self.config.antigravity_mode
@@ -841,10 +1002,18 @@ class AgentRouter:
         eff = getattr(self.config, "thinking_effort", "medium")
         if name == "codex":
             if model_override is not None:
+                _, codex_home, cmd_override = (
+                    self.config.resolve_codex_target() if hasattr(self.config, "resolve_codex_target") else ("", "", "")
+                )
                 return CodexConnector(
                     model=chosen_model,
                     low_token=self.config.low_token_mode,
                     agent_name=self.config.agent_name,
+                    speech_mode=getattr(self.config, "speech_mode", "all"),
+                    permission_mode=self._effective_permission_mode(),
+                    extra_env=self._mcp_caller_env("codex"),
+                    codex_home=codex_home,
+                    command_override=cmd_override,
                 )
             return self._get_codex()
         if name == "claude_cli":
@@ -854,6 +1023,7 @@ class AgentRouter:
                 low_token=self.config.low_token_mode,
                 permission_mode=self._effective_permission_mode(),
                 agent_name=self.config.agent_name,
+                extra_env=self._mcp_caller_env("claude_cli"),
             )
         if name == "opencode_cli":
             return OpenCodeCLIConnector(
@@ -861,6 +1031,7 @@ class AgentRouter:
                 low_token=self.config.low_token_mode,
                 permission_mode=self._effective_permission_mode(),
                 agent_name=self.config.agent_name,
+                extra_env=self._mcp_caller_env("opencode_cli"),
             )
         if name == "antigravity":
             if model_override is not None:
@@ -872,6 +1043,7 @@ class AgentRouter:
                     permission_mode=self._effective_permission_mode(),
                     agent_name=self.config.agent_name,
                     effort=eff,
+                    extra_env=self._mcp_caller_env("antigravity"),
                 )
             return self._get_antigravity()
         if name in ("gemini", "openai", "openrouter"):
@@ -1104,9 +1276,13 @@ class AgentRouter:
 
         candidates = self._candidate_providers()
         ctx_history = self._context_history()
+        mcp_active = self._is_mcp_active_for(getattr(candidates[0], "id", "") if candidates else "")
+
         max_ctrl = 25 if self.config.low_token_mode else 45
-        if getattr(self.config, "agent_mode", False) or self.pin_ref_mode:
+        if self.pin_ref_mode or (getattr(self.config, "agent_mode", False) and not mcp_active):
             steps = max(300, int(self.config.max_agent_steps))
+        elif getattr(self.config, "agent_mode", False):
+            steps = max(25, int(self.config.max_agent_steps))
         elif _is_multi_step_task(cmd_text):
             steps = max(12, int(self.config.max_agent_steps))
         else:
@@ -1119,7 +1295,23 @@ class AgentRouter:
         last_err: Exception | None = None
         for idx, provider in enumerate(candidates):
             try:
-                res = self._run_with_provider(provider, cmd_text, source, ctx_history, max_ctrl, steps)
+                try:
+                    res = self._run_with_provider(provider, cmd_text, source, ctx_history, max_ctrl, steps)
+                except Exception as first_exc:
+                    if (
+                        getattr(provider, "id", "") == "codex"
+                        and getattr(self.config, "codex_auto_failover", True)
+                        and self._is_codex_quota_error(first_exc)
+                    ):
+                        next_prof = self._rotate_codex_profile()
+                        if next_prof:
+                            if self.status_callback:
+                                self.status_callback(f"Codex limit reached — switching to {next_prof}…")
+                            res = self._run_with_provider(self._get_codex(), cmd_text, source, ctx_history, max_ctrl, steps)
+                        else:
+                            raise
+                    else:
+                        raise
                 # Tier 1 -> Tier 2 escalation if Tier-1 fast_model produced zero actions on an action request
                 if (
                     idx + 1 < len(candidates)
@@ -1330,7 +1522,18 @@ class AgentRouter:
                 task_started,
             )
 
-            use_visual = (
+            if re.match(r"^(?:1[\s-]*on[\s-]*1(?:\s+mode)?|one[\s-]*on[\s-]*one(?:\s+mode)?|stop\s+sharing\s+screen|no\s+screenshots?)$", cmd_text, flags=re.IGNORECASE):
+                self.config.share_screen_in_conversation = False
+                self.config.save()
+                return ExecutionResult(reply="1-on-1 conversation mode on — no screenshots will be shared.")
+            if re.match(r"^(?:share\s+screen(?:\s+again)?|resume\s+screen\s+sharing)$", cmd_text, flags=re.IGNORECASE):
+                self.config.share_screen_in_conversation = True
+                self.config.save()
+                return ExecutionResult(reply="Screen sharing in conversation resumed.")
+
+            mcp_active = self._is_mcp_active_for(getattr(provider, "id", ""))
+            share_screen = bool(getattr(self.config, "share_screen_in_conversation", True))
+            use_visual = share_screen and (
                 step_idx > 0
                 or bool(step_feedback)
                 or pending_zoom_shot is not None
@@ -1338,6 +1541,8 @@ class AgentRouter:
                     cmd_text,
                     agent_mode=bool(getattr(self.config, "agent_mode", False)),
                     pin_ref_mode=bool(self.pin_ref_mode),
+                    mcp_active=mcp_active,
+                    continuous_stream=bool(getattr(self.config, "continuous_screen_stream", False)),
                 )
             )
             if use_visual:
@@ -1375,6 +1580,20 @@ class AgentRouter:
                 personal_ctx = self.config.format_personal_context()
                 if personal_ctx:
                     ctx = f"{personal_ctx}\n\n{ctx}"
+            if mcp_active and step_idx == 0:
+                ctx = (
+                    "[Veil MCP Active] Tools available on demand: veil_screenshot, veil_ui_controls, "
+                    "veil_desktop_act, veil_cdp_eval, veil_notify, veil_ask_user, veil_get_profile, "
+                    "veil_memory_search, veil_memory_remember. Call veil_screenshot only when you need to see the screen.\n\n"
+                    + ctx
+                )
+            if step_idx == 0 and getattr(self, "memory", None) is not None:
+                try:
+                    rag_ctx = self.memory.retrieve_context(cmd_text, thread_id=self.active_thread_id, limit=5)
+                    if rag_ctx:
+                        ctx = f"{rag_ctx}\n\n{ctx}"
+                except Exception:
+                    pass
             if multi_step:
                 done_txt = ", ".join(executed_labels[-8:]) if executed_labels else "none yet"
                 ctx = (
@@ -1448,6 +1667,9 @@ class AgentRouter:
                                 if has_more and act.action in {"click", "click_control", "click_number"}:
                                     time.sleep(0.08)
                                     cur_title, cur_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=cur_shot, timeout_sec=0.18)
+                                elif not has_more and share_screen and act.action in {"click", "double_click", "right_click", "click_control", "click_number", "press", "type"}:
+                                    need_fresh_visual = True
+                                    time.sleep(0.16)
 
                         if zoom_result_shot is not None:
                             last_shot_b64 = zoom_result_shot.jpeg_base64
@@ -1489,14 +1711,20 @@ class AgentRouter:
                         return False, f"Action error: {exc}", None, ""
 
                 t_mod = time.monotonic()
-                turn = provider.plan_step(
-                    cmd_text,
-                    model_shot,
-                    ctx,
-                    ctx_history,
-                    tool_executor=_codex_exec,
-                    effort=getattr(self.config, "thinking_effort", "medium"),
-                )
+                self._in_model_turn = True
+                self._active_provider_id = getattr(provider, "id", "")
+                try:
+                    turn = provider.plan_step(
+                        cmd_text,
+                        model_shot,
+                        ctx,
+                        ctx_history,
+                        tool_executor=_codex_exec,
+                        effort=getattr(self.config, "thinking_effort", "medium"),
+                    )
+                finally:
+                    self._in_model_turn = False
+                    self._active_provider_id = ""
                 perf["model_ms"] = round(perf["model_ms"] + (time.monotonic() - t_mod) * 1000.0, 1)
                 perf["turns"] += 1
                 if perf["first_event_ms"] is None and getattr(provider, "last_first_event_ms", None) is not None:
@@ -1544,7 +1772,13 @@ class AgentRouter:
                 break
 
             t_mod = time.monotonic()
-            turn = provider.plan_step(cmd_text, model_shot, ctx, ctx_history)
+            self._in_model_turn = True
+            self._active_provider_id = getattr(provider, "id", "")
+            try:
+                turn = provider.plan_step(cmd_text, model_shot, ctx, ctx_history)
+            finally:
+                self._in_model_turn = False
+                self._active_provider_id = ""
             perf["model_ms"] = round(perf["model_ms"] + (time.monotonic() - t_mod) * 1000.0, 1)
             perf["turns"] += 1
             if perf["first_event_ms"] is None and getattr(provider, "last_first_event_ms", None) is not None:
@@ -1645,6 +1879,18 @@ class AgentRouter:
         )
         self._record_history(cmd_text, final_reply)
         self._save_activity(source, provider.name, cmd_text, final_reply, executed_labels, last_shot_b64)
+        if getattr(self, "memory", None) is not None:
+            try:
+                self.active_thread_id = self.memory.remember_turn(
+                    self.active_thread_id,
+                    cmd_text,
+                    final_reply,
+                    actions=executed_labels,
+                    active_window=self._active_title(),
+                    redact=getattr(self.config, "redact_pii_in_history", True),
+                )
+            except Exception:
+                pass
         return ExecutionResult(reply=final_reply, highlight_box=highlight, verified=verified_ok, perf=_finalize_perf(len(executed_labels)))
 
     def _execute_action(
@@ -1654,7 +1900,19 @@ class AgentRouter:
         controls: list[UIAControl] | None = None,
         active_window: str = "",
     ) -> str:
+        with self._action_lock:
+            return self._execute_action_locked(act, shot=shot, controls=controls, active_window=active_window)
+
+    def _execute_action_locked(
+        self,
+        act: AgentAction,
+        shot: ScreenShot | None,
+        controls: list[UIAControl] | None = None,
+        active_window: str = "",
+    ) -> str:
         kind = act.action
+        if (act.x is not None or act.y is not None) and (shot is None or getattr(shot, "width", 0) <= 0):
+            shot = self._capture_shot()
         browser_allowed = self._is_browser_control_allowed()
         browser_visible = self._browser_pane_visible()
         in_veil_workspace = "veil" in (active_window or "").lower()
@@ -1868,6 +2126,8 @@ class AgentRouter:
             self._codex.close()
         if self._antigravity is not None:
             self._antigravity.close()
+        if getattr(self, "memory", None) is not None:
+            self.memory.close()
         buf = getattr(self, "_frame_stream", None)
         if buf is not None:
             try:

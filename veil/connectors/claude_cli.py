@@ -46,12 +46,14 @@ class ClaudeCLIConnector:
         low_token: bool = True,
         permission_mode: str = "auto",
         agent_name: str = "Veil",
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.model = model
         self.effort = (effort or "medium").lower().strip()
         self.low_token = low_token
         self.permission_mode = permission_mode
         self.agent_name = agent_name
+        self.extra_env = dict(extra_env or {})
 
     def status(self) -> ProviderStatus:
         cli = find_claude_cli()
@@ -135,7 +137,8 @@ class ClaudeCLIConnector:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=90,
+                timeout=300,
+                env=({**os.environ, **self.extra_env} if self.extra_env else None),
                 **no_window_kwargs(),
             )
             if proc.returncode != 0:
