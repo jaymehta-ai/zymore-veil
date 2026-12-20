@@ -381,7 +381,7 @@ class CodexConnector:
                 "-c",
                 'model_provider="openai"',
                 "-c",
-                'web_search="disabled"',
+                'web_search="live"',
                 "-c",
                 f"features.shell_tool={'true' if allow_shell else 'false'}",
                 "-c",

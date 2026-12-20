@@ -323,7 +323,7 @@ class VeilApplication:
             self._start_mcp_bridge()
             self._warmup_background()
             self.callveil.start()
-            if not self.config.start_hidden and self.config.wake_word_enabled:
+            if self.config.wake_word_enabled:
                 self._start_standby_mic()
             if not self.config.start_hidden and getattr(self.config, "greet_on_start", True):
                 QTimer.singleShot(500, self._speak_startup_greeting)
@@ -540,6 +540,9 @@ class VeilApplication:
         self.dashboard.permission_changed.connect(self._on_workspace_permission_changed)
         self.dashboard.agent_mode_toggled.connect(self._on_workspace_agent_mode_toggled)
         self.dashboard.screen_share_toggled.connect(self._on_workspace_screen_share_toggled)
+        self.dashboard.exec_mode_cycled.connect(self._on_workspace_exec_mode_cycled)
+        self.dashboard.cli_install_requested.connect(self._on_install_cli)
+        self.dashboard.github_plugin_status.connect(lambda msg: self._safe_emit(self.bridge.status_text, msg))
         self.dashboard.refresh_models_requested.connect(self._refresh_workspace_models)
         self.dashboard.kill_task_requested.connect(self.kill_task_by_id)
         self.dashboard.context_saved.connect(self._on_workspace_context_saved)
@@ -861,17 +864,63 @@ class VeilApplication:
             else "Screen Share OFF — CLI-only mode (no screenshots or display actions)."
         )
 
+    def _on_workspace_exec_mode_cycled(self) -> None:
+        order = ["hybrid", "streaming", "offline"]
+        cur = str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").strip().lower()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "hybrid"
+        self.config.execution_mode = nxt
+        self.config.share_screen_in_conversation = nxt != "offline"
+        self.config.continuous_screen_stream = nxt == "streaming"
+        self.config.save()
+        self.router.update_config(self.config)
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
+            share_screen=self.config.share_screen_in_conversation,
+            exec_mode=nxt,
+        )
+        if getattr(self, "callveil", None) is not None:
+            self.callveil.send_pc_state(self._callveil_pc_state())
+        labels = {
+            "hybrid": "Hybrid Mode — Veil decides automatically when your display is needed.",
+            "streaming": "Streaming Mode — continuous screen share & display control active.",
+            "offline": "Offline Mode — CLI/MCP only, never touches your display.",
+        }
+        self.bar.show_reply(labels[nxt])
+
+    def _on_install_cli(self, cli_id: str) -> None:
+        from ..connectors.cli_setup import launch_cli_install_and_login
+
+        try:
+            msg = launch_cli_install_and_login(cli_id)
+            self.bar.show_reply(msg)
+        except Exception as exc:
+            self.bar.show_reply(f"CLI setup failed: {exc}")
+
     def _callveil_pc_state(self) -> dict[str, object]:
         return {
             "share_screen": bool(getattr(self.config, "share_screen_in_conversation", True)),
+            "exec_mode": str(getattr(self.config, "execution_mode", "hybrid") or "hybrid"),
             "agent_mode": bool(getattr(self.config, "agent_mode", False)),
             "provider": str(getattr(self.config, "provider", "auto") or "auto"),
         }
 
     def _on_callveil_control(self, msg: dict) -> dict[str, object]:
         changed = False
+        if "exec_mode" in msg and str(msg["exec_mode"]).lower() in {"hybrid", "streaming", "offline"}:
+            em = str(msg["exec_mode"]).lower()
+            self.config.execution_mode = em
+            self.config.share_screen_in_conversation = em != "offline"
+            self.config.continuous_screen_stream = em == "streaming"
+            changed = True
         if "share_screen" in msg:
             self.config.share_screen_in_conversation = bool(msg["share_screen"])
+            if not self.config.share_screen_in_conversation:
+                self.config.execution_mode = "offline"
             changed = True
         if "agent_mode" in msg:
             self.config.agent_mode = bool(msg["agent_mode"])
@@ -1407,7 +1456,14 @@ class VeilApplication:
             # Read-only prewarm on first partial of an utterance (never executes actions on partial speech).
             if not self.config.dictation_mode and hasattr(self.router, "prewarm_visual_context"):
                 threading.Thread(target=self.router.prewarm_visual_context, daemon=True).start()
-        self.bar.show_live_transcript(text)
+        standby_silent = (
+            self.config.wake_word_enabled
+            and time.monotonic() > self._wake_active_until
+            and not self.config.dictation_mode
+            and not self._chat_dictating
+        )
+        if not standby_silent:
+            self.bar.show_live_transcript(text)
         chat_target = self._chat_dictating or (
             self.config.dictation_mode and self.dashboard.isVisible() and self.dashboard.isActiveWindow()
         )

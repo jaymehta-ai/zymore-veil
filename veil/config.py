@@ -89,6 +89,7 @@ class VeilConfig:
     use_som_overlay: bool = True
     continuous_screen_stream: bool = False  # Background 2.5 FPS ring buffer for instant live visual context
     share_screen_in_conversation: bool = True  # Turn off for pure 1-on-1 voice/text chat without screenshots
+    execution_mode: str = "hybrid"  # hybrid (auto-decide display) | streaming (always screen share) | offline (CLI-only, never touch display)
     screen_stream_fps: float = 2.5  # 2-3 FPS default live capture rate when streaming screen to CLI
     delta_uia_trees: bool = True  # Send changed UIA elements between consecutive steps
     listen_meeting_audio: bool = False

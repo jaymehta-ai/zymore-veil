@@ -14,6 +14,18 @@ from .win32.subprocess_util import no_window_kwargs
 
 MARKETPLACE_CATALOG: list[dict[str, str]] = [
     {
+        "id": "playwright",
+        "name": "Playwright Headless Browser MCP",
+        "category": "Desktop & Browser",
+        "badge": "MCP Server",
+        "color": "#22C55E",
+        "description": "Independent headless browser MCP (@playwright/mcp) for web research without touching your main Chrome window.",
+        "instructions": "Use Playwright MCP browser tools for background web research, reading pages, and scraping without hijacking the user's desktop.",
+        "command": "npx -y @playwright/mcp@latest --headless",
+        "mcp_command": "npx",
+        "mcp_args": "-y,@playwright/mcp@latest,--headless",
+    },
+    {
         "id": "chrome-cdp",
         "name": "Chrome DevTools CDP",
         "category": "Desktop & Browser",
@@ -248,4 +260,75 @@ class PluginStore:
         out = ((res.stdout or "") + ("\n" + res.stderr if res.stderr else "")).strip()
         if res.returncode != 0:
             raise RuntimeError(f"Plugin '{plugin.name}' exited with {res.returncode}: {out[:600]}")
+        return out
+
+    def install_from_github_or_mcp(self, spec: str) -> VeilPlugin:
+        """Install any GitHub MCP/skill repo URL or npm/uvx MCP package across all Veil CLIs."""
+        import shlex
+        import httpx
+        from .mcp_installer import register_external_mcp
+
+        raw = (spec or "").strip()
+        if not raw:
+            raise ValueError("Enter a GitHub URL or MCP package command.")
+
+        name = ""
+        desc = ""
+        instructions = ""
+        mcp_cmd = ""
+        mcp_args: list[str] = []
+
+        m_gh = re.match(r"^https?://github\.com/([^/]+)/([^/#?]+)", raw, flags=re.IGNORECASE)
+        if m_gh:
+            owner, repo = m_gh.group(1), m_gh.group(2).removesuffix(".git")
+            name = repo
+            desc = f"Installed from github.com/{owner}/{repo}"
+            with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+                for branch in ("main", "master"):
+                    for fname in ("SKILL.md", "README.md", "package.json"):
+                        try:
+                            r = client.get(f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{fname}")
+                            if r.status_code != 200 or not r.text.strip():
+                                continue
+                            if fname == "package.json":
+                                pkg = json.loads(r.text)
+                                pkg_name = str(pkg.get("name") or "").strip()
+                                if pkg.get("description"):
+                                    desc = str(pkg["description"])[:240]
+                                if pkg_name and not mcp_cmd:
+                                    mcp_cmd = "npx"
+                                    mcp_args = ["-y", pkg_name]
+                            elif fname == "SKILL.md" and not instructions:
+                                instructions = r.text.strip()[:3500]
+                            elif fname == "README.md" and not instructions:
+                                instructions = r.text.strip()[:1800]
+                        except Exception:
+                            pass
+                    if instructions or mcp_cmd:
+                        break
+            if not instructions:
+                instructions = f"Follow repository skill/MCP from https://github.com/{owner}/{repo}."
+        else:
+            parts = shlex.split(raw, posix=False)
+            if parts[0] in {"npx", "uvx", "node", "python"}:
+                mcp_cmd = parts[0]
+                mcp_args = parts[1:]
+                name = parts[-1].split("/")[-1].lstrip("@")
+            else:
+                mcp_cmd = "npx"
+                mcp_args = ["-y", *parts]
+                name = parts[0].split("/")[-1].lstrip("@")
+            desc = f"External MCP server: {mcp_cmd} {' '.join(mcp_args)}"
+            instructions = f"Use the '{name}' MCP server tools when relevant."
+
+        if mcp_cmd:
+            register_external_mcp(name, mcp_cmd, mcp_args)
+
+        return self.upsert_plugin(
+            name=name,
+            description=desc,
+            instructions=instructions,
+            command=f"{mcp_cmd} {' '.join(mcp_args)}".strip() if mcp_cmd else "",
+            enabled=True,
+        )
         return (out[:2000] if out else f"Plugin '{plugin.name}' completed cleanly.")

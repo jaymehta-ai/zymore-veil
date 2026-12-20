@@ -16,7 +16,13 @@ def veil_mcp_command() -> tuple[str, list[str]]:
     return sys.executable, ["-m", "veil", "--mcp"]
 
 
-def _upsert_json_mcp(path: Path, root_key: str, entry: dict[str, Any], create_if_dir_exists: bool = True) -> bool:
+def _upsert_json_mcp(
+    path: Path,
+    root_key: str,
+    entry: dict[str, Any],
+    create_if_dir_exists: bool = True,
+    server_name: str = "veil",
+) -> bool:
     if not path.exists() and not (create_if_dir_exists and path.parent.is_dir()):
         return False
     try:
@@ -26,9 +32,9 @@ def _upsert_json_mcp(path: Path, root_key: str, entry: dict[str, Any], create_if
         servers = data.setdefault(root_key, {})
         if not isinstance(servers, dict):
             return False
-        if servers.get("veil") == entry:
+        if servers.get(server_name) == entry:
             return True
-        servers["veil"] = entry
+        servers[server_name] = entry
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         return True
@@ -36,14 +42,18 @@ def _upsert_json_mcp(path: Path, root_key: str, entry: dict[str, Any], create_if
         return False
 
 
-def _upsert_codex_toml(path: Path, cmd: str, args: list[str]) -> bool:
+def _upsert_codex_toml(path: Path, cmd: str, args: list[str], server_name: str = "veil") -> bool:
     if not path.exists() and not path.parent.is_dir():
         return False
     try:
         raw = path.read_text(encoding="utf-8") if path.exists() else ""
         args_toml = ", ".join(json.dumps(a) for a in args)
-        block = f'[mcp_servers.veil]\ncommand = {json.dumps(cmd)}\nargs = [{args_toml}]\n'
-        pat = re.compile(r"^\[mcp_servers\.veil\]\r?\n(?:(?![ \t]*\[)[^\r\n]*(?:\r?\n|$))*", flags=re.MULTILINE)
+        safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", server_name) or "veil"
+        block = f'[mcp_servers.{safe_name}]\ncommand = {json.dumps(cmd)}\nargs = [{args_toml}]\n'
+        pat = re.compile(
+            rf"^\[mcp_servers\.{re.escape(safe_name)}\]\r?\n(?:(?![ \t]*\[)[^\r\n]*(?:\r?\n|$))*",
+            flags=re.MULTILINE,
+        )
         if pat.search(raw):
             updated = pat.sub(lambda _m: block, raw, count=1)
         else:
@@ -55,6 +65,36 @@ def _upsert_codex_toml(path: Path, cmd: str, args: list[str]) -> bool:
         return True
     except Exception:
         return False
+
+
+def register_external_mcp(name: str, cmd: str, args: list[str], home: Path | None = None) -> dict[str, bool]:
+    """Register any third-party MCP server (Playwright, GitHub, npm, uvx) across installed CLIs."""
+    root = home or Path.home()
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", (name or "").strip().lower()) or "custom_mcp"
+    std_entry = {"command": cmd, "args": list(args)}
+    opencode_entry = {"type": "local", "command": [cmd, *args], "enabled": True}
+    return {
+        "antigravity": _upsert_json_mcp(
+            root / ".gemini" / "antigravity" / "mcp_config.json",
+            "mcpServers",
+            std_entry,
+            server_name=safe_name,
+        ),
+        "claude": _upsert_json_mcp(
+            root / ".claude.json",
+            "mcpServers",
+            std_entry,
+            create_if_dir_exists=False,
+            server_name=safe_name,
+        ),
+        "opencode": _upsert_json_mcp(
+            root / ".config" / "opencode" / "opencode.json",
+            "mcp",
+            opencode_entry,
+            server_name=safe_name,
+        ),
+        "codex": _upsert_codex_toml(root / ".codex" / "config.toml", cmd, list(args), server_name=safe_name),
+    }
 
 
 def register_veil_mcp(home: Path | None = None) -> dict[str, bool]:

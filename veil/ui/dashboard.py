@@ -39,6 +39,9 @@ class _DashboardBridge(QObject):
     select_perm_req = Signal(str)
     toggle_agent_mode_req = Signal()
     toggle_screen_share_req = Signal()
+    cycle_exec_mode_req = Signal()
+    install_github_plugin_req = Signal(str)
+    install_cli_req = Signal(str)
     refresh_models_req = Signal()
     kill_task_req = Signal(str)
     save_context_req = Signal(str)
@@ -135,6 +138,18 @@ class _DashboardBridge(QObject):
         self.toggle_screen_share_req.emit()
 
     @Slot()
+    def on_cycle_exec_mode(self) -> None:
+        self.cycle_exec_mode_req.emit()
+
+    @Slot(str)
+    def on_install_github_plugin(self, spec: str) -> None:
+        self.install_github_plugin_req.emit(spec)
+
+    @Slot(str)
+    def on_install_cli(self, cli_id: str) -> None:
+        self.install_cli_req.emit(cli_id)
+
+    @Slot()
     def on_refresh_models(self) -> None:
         self.refresh_models_req.emit()
 
@@ -211,6 +226,9 @@ class DashboardDialog(QWidget):
     permission_changed = Signal(str)
     agent_mode_toggled = Signal()
     screen_share_toggled = Signal()
+    exec_mode_cycled = Signal()
+    cli_install_requested = Signal(str)
+    github_plugin_status = Signal(str)
     refresh_models_requested = Signal()
     kill_task_requested = Signal(str)
     context_saved = Signal(str)
@@ -305,6 +323,9 @@ class DashboardDialog(QWidget):
         self._bridge.select_perm_req.connect(self.permission_changed.emit)
         self._bridge.toggle_agent_mode_req.connect(self.agent_mode_toggled.emit)
         self._bridge.toggle_screen_share_req.connect(self.screen_share_toggled.emit)
+        self._bridge.cycle_exec_mode_req.connect(self.exec_mode_cycled.emit)
+        self._bridge.install_github_plugin_req.connect(self._on_install_github_plugin)
+        self._bridge.install_cli_req.connect(self.cli_install_requested.emit)
         self._bridge.refresh_models_req.connect(self.refresh_models_requested.emit)
         self._bridge.kill_task_req.connect(self.kill_task_requested.emit)
         self._bridge.save_context_req.connect(self.context_saved.emit)
@@ -422,6 +443,7 @@ class DashboardDialog(QWidget):
         effort: str = "medium",
         agent_mode: bool = False,
         share_screen: bool | None = None,
+        exec_mode: str | None = None,
     ) -> None:
         st_dicts = [
             s if isinstance(s, dict) else {"id": s.id, "name": s.name, "available": s.available}
@@ -429,11 +451,13 @@ class DashboardDialog(QWidget):
         ]
         if share_screen is None:
             share_screen = bool(self._model_args[7]) if len(self._model_args) > 7 else True
-        self._model_args = (provider, model, fast_model, permission_mode, st_dicts, effort, bool(agent_mode), bool(share_screen))
+        if exec_mode is None:
+            exec_mode = str(self._model_args[8]) if len(self._model_args) > 8 else ("hybrid" if share_screen else "offline")
+        self._model_args = (provider, model, fast_model, permission_mode, st_dicts, effort, bool(agent_mode), bool(share_screen), str(exec_mode))
         if self._page_ready:
             self.view.page().runJavaScript(
                 f"setModelState({json.dumps(provider)}, {json.dumps(model)}, {json.dumps(fast_model)}, "
-                f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)}, {json.dumps(effort)}, {json.dumps(bool(agent_mode))}, {json.dumps(bool(share_screen))})"
+                f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)}, {json.dumps(effort)}, {json.dumps(bool(agent_mode))}, {json.dumps(bool(share_screen))}, {json.dumps(str(exec_mode))})"
             )
 
     def on_step_event(self, evt: dict[str, Any]) -> None:
@@ -510,10 +534,24 @@ class DashboardDialog(QWidget):
         except Exception:
             pass
 
+    def _on_install_github_plugin(self, spec: str) -> None:
+        try:
+            plug = self.plugin_store.install_from_github_or_mcp(spec)
+            self.refresh_plugins()
+            self.plugins_changed.emit()
+            self.github_plugin_status.emit(f"Installed '{plug.name}' across all Veil CLIs.")
+        except Exception as exc:
+            self.github_plugin_status.emit(f"Install failed: {exc}")
+
     def _on_install_catalog_plugin(self, pack_id: str) -> None:
         pack = next((c for c in MARKETPLACE_CATALOG if c["id"] == pack_id), None)
         if pack is None:
             return
+        if pack.get("mcp_command"):
+            from ..mcp_installer import register_external_mcp
+
+            mcp_args = [a for a in (pack.get("mcp_args") or "").split(",") if a]
+            register_external_mcp(pack["id"], pack["mcp_command"], mcp_args)
         self.plugin_store.upsert_plugin(
             name=pack["name"],
             description=pack["description"],

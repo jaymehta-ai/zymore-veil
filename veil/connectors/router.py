@@ -1310,6 +1310,8 @@ class AgentRouter:
             )
 
         last_err: Exception | None = None
+        fast_m = (getattr(self.config, "fast_model", "") or "").strip()
+        has_tier1_fast = bool(fast_m and len(candidates) > 1 and getattr(candidates[0], "model", "") == fast_m)
         for idx, provider in enumerate(candidates):
             try:
                 try:
@@ -1329,9 +1331,12 @@ class AgentRouter:
                             raise
                     else:
                         raise
-                # Tier 1 -> Tier 2 escalation if Tier-1 fast_model produced zero actions on an action request
+                # Tier 1 -> Tier 2 escalation ONLY when fast_model was explicitly tried first;
+                # never re-run a normal completed reply across multiple backup CLIs in `auto` mode.
                 if (
-                    idx + 1 < len(candidates)
+                    idx == 0
+                    and (has_tier1_fast or getattr(candidates[0], "id", "") == "tier1")
+                    and idx + 1 < len(candidates)
                     and not res.verified
                     and not self._cancel_requested
                 ):
@@ -1549,10 +1554,12 @@ class AgentRouter:
                 return ExecutionResult(reply="Screen sharing in conversation resumed.")
 
             mcp_active = self._is_mcp_active_for(getattr(provider, "id", ""))
-            share_screen = bool(getattr(self.config, "share_screen_in_conversation", True))
+            exec_mode = str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").strip().lower()
+            share_screen = bool(getattr(self.config, "share_screen_in_conversation", True)) and exec_mode != "offline"
             call_chat_only = source == "CallVeil" and not needs_action
             use_visual = share_screen and not call_chat_only and (
-                step_idx > 0
+                exec_mode == "streaming"
+                or step_idx > 0
                 or bool(step_feedback)
                 or pending_zoom_shot is not None
                 or _needs_visual_context(

@@ -6,17 +6,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8" />
 <style>
   :root {
-    --bg-app: #090C14;
-    --bg-side: #0D111C;
-    --bg-main: #090C14;
-    --bg-elev: #121726;
-    --bg-card: rgba(255, 255, 255, 0.035);
-    --line: rgba(255, 255, 255, 0.085);
-    --line-strong: rgba(255, 255, 255, 0.16);
-    --text: #F8FAFC;
-    --muted: #8B97AD;
-    --accent: #38BDF8;
-    --indigo: #6366F1;
+    --bg-app: #09090B;
+    --bg-side: #0E0E12;
+    --bg-main: #09090B;
+    --bg-elev: #141418;
+    --bg-card: rgba(255, 255, 255, 0.03);
+    --line: rgba(255, 255, 255, 0.10);
+    --line-strong: rgba(255, 255, 255, 0.22);
+    --text: #FAFAFA;
+    --muted: #A1A1AA;
+    --accent: #FAFAFA;
+    --indigo: #D4D4D8;
     --emerald: #34D399;
     --amber: #FBBF24;
     --red: #F87171;
@@ -876,7 +876,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 </div>
                 <div class="comp-right">
                   <button class="agent-pill" id="speechBtn" title="Cycle Speech Mode: Speak All / Ask Only / Complete Mute" onclick="cycleSpeechMode()">🔊 Speak All</button>
-                  <button class="agent-pill" id="screenShareBtn" title="Toggle Screen Share: when OFF, CLIs answer directly without touching your display" onclick="dashBridge.on_toggle_screen_share()">🖥️ Screen ON</button>
+                  <button class="agent-pill" id="screenShareBtn" title="Cycle Execution Mode: Hybrid (Auto) / Streaming (Screen) / Offline (CLI Only)" onclick="dashBridge.on_cycle_exec_mode()">🔀 Hybrid</button>
                   <button class="agent-pill" id="agentModeBtn" title="Toggle Agent Mode: dictated tasks run autonomously until done" onclick="dashBridge.on_toggle_agent_mode()">⚡ Agent</button>
                   <button class="sel-pill" id="permBtn" onclick="togglePopover('permPopover', event)">
                     <span id="permLabel">🛡 Auto</span>
@@ -918,8 +918,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               </div>
             </div>
 
-            <div class="hub-search-row">
-              <input class="hub-search" id="plugSearch" placeholder="Search plugins across Marketplace &amp; Installed…" oninput="renderPlugins()" />
+            <div class="hub-search-row" style="display:flex;gap:8px;align-items:center;">
+              <input class="hub-search" id="plugSearch" style="flex:1;" placeholder="Search plugins across Marketplace &amp; Installed…" oninput="renderPlugins()" />
+              <input class="hub-search" id="ghMcpInput" style="flex:1.2;" placeholder="GitHub repo URL or npm/uvx MCP (e.g. https://github.com/... or @playwright/mcp@latest)" />
+              <button class="btn btn-primary" onclick="installFromGithub()">Install GitHub / MCP</button>
             </div>
 
             <div id="marketContent">
@@ -1029,7 +1031,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   let browserVisible = false;
   let browserCtrlAllowed = false;
   let chatDictating = false;
-  let modelState = { provider: 'auto', model: '', fast_model: '', permission_mode: 'auto', thinking_effort: 'medium', agent_mode: false, share_screen: true, statuses: [] };
+  let modelState = { provider: 'auto', model: '', fast_model: '', permission_mode: 'auto', thinking_effort: 'medium', agent_mode: false, share_screen: true, exec_mode: 'hybrid', statuses: [] };
   let discoveredModels = [
     { provider: 'auto', model: '', title: 'Auto (Best Available CLI)', sub: 'Refreshing installed CLIs…', available: true, supports_effort: true }
   ];
@@ -1261,7 +1263,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
   }
 
-  function setModelState(provider, model, fastModel, permMode, statuses, effort, agentMode, shareScreen) {
+  function setModelState(provider, model, fastModel, permMode, statuses, effort, agentMode, shareScreen, execMode) {
     modelState = {
       provider: provider || 'auto',
       model: model || '',
@@ -1270,6 +1272,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       thinking_effort: effort || modelState.thinking_effort || 'medium',
       agent_mode: (agentMode !== undefined) ? !!agentMode : !!modelState.agent_mode,
       share_screen: (shareScreen !== undefined) ? !!shareScreen : !!modelState.share_screen,
+      exec_mode: execMode || modelState.exec_mode || 'hybrid',
       statuses: statuses || modelState.statuses || []
     };
     const match = discoveredModels.find(m => m.provider === modelState.provider && m.model === modelState.model)
@@ -1289,8 +1292,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
     const ssb = document.getElementById('screenShareBtn');
     if (ssb) {
-      ssb.classList.toggle('active', !!modelState.share_screen);
-      ssb.textContent = modelState.share_screen ? '🖥️ Screen ON' : '🖥️ Screen OFF';
+      const m = modelState.exec_mode || (modelState.share_screen ? 'hybrid' : 'offline');
+      const labels = { hybrid: '🔀 Hybrid', streaming: '🖥️ Streaming', offline: '🔒 Offline' };
+      ssb.classList.toggle('active', m !== 'offline');
+      ssb.textContent = labels[m] || '🔀 Hybrid';
     }
     ['low', 'medium', 'high', 'extra_high'].forEach(k => {
       const chk = document.getElementById('effchk-' + k);
@@ -1479,8 +1484,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <p>Switch models inline below, automate inside your docked Veil Browser, dictate directly into chat, or attach universal CLI Plugins across Codex, Antigravity &amp; Gemini.</p>
           <div class="chip-row">
             <button class="chip" onclick="sendQuick('Open Chrome and go to YouTube')">Open YouTube</button>
-            <button class="chip" onclick="switchView('plugins')">Browse Plugins</button>
-            <button class="chip" onclick="dashBridge.on_toggle_browser_pane()">Open Built-In Browser</button>
+            <button class="chip" onclick="switchView('plugins')">Browse Plugins &amp; MCP</button>
+            <button class="chip" onclick="dashBridge.on_install_cli('codex')">1-Click Install &amp; Login Codex CLI</button>
+            <button class="chip" onclick="dashBridge.on_install_cli('claude')">Setup Claude CLI</button>
+            <button class="chip" onclick="dashBridge.on_install_cli('antigravity')">Setup Antigravity</button>
           </div>
         </div>
       `;
@@ -1695,6 +1702,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     document.getElementById('lightboxImg').src = img.src;
     document.getElementById('lightbox').classList.add('open');
   }
+  function installFromGithub() {
+    const inp = document.getElementById('ghMcpInput');
+    const spec = (inp && inp.value || '').trim();
+    if (!spec) return;
+    if (dashBridge && dashBridge.on_install_github_plugin) {
+      dashBridge.on_install_github_plugin(spec);
+      inp.value = '';
+    }
+  }
+
   function focusComposer() {
     setTimeout(() => document.getElementById('chatInput').focus(), 40);
   }
