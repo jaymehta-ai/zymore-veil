@@ -126,6 +126,8 @@ class CallVeilClient:
         self._thread: threading.Thread | None = None
         self._ws_send_queue: list[str] = []
         self._ws_lock = threading.Lock()
+        self._active_ws: Any = None
+        self._active_loop: Any = None
         self.phone_available: bool = True
         self.notifications_enabled: bool = True
         self._pending_approvals: dict[str, tuple[threading.Event, list[bool]]] = {}
@@ -141,6 +143,26 @@ class CallVeilClient:
 
     def stop(self) -> None:
         self._stop.set()
+        self._close_active_ws()
+
+    def _close_active_ws(self) -> None:
+        ws = getattr(self, "_active_ws", None)
+        loop = getattr(self, "_active_loop", None)
+        if ws is not None and loop is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(ws.close(), loop)
+            except Exception:
+                pass
+
+    def reconnect(self) -> None:
+        """Reconnect immediately using updated CallVeil credentials/URL from config."""
+        if not getattr(self.config, "callveil_enabled", True):
+            self.stop()
+            return
+        if self._thread is not None and self._thread.is_alive():
+            self._close_active_ws()
+        else:
+            self.start()
 
     def send_pc_state(self, state: dict[str, Any]) -> None:
         self._enqueue({"type": "pc_state", **state})
@@ -224,6 +246,8 @@ class CallVeilClient:
         url = f"{ws_base}/api/signal?device={urllib.parse.quote(dev)}&secret={urllib.parse.quote(sec)}&role=pc"
 
         async with websockets.connect(url, open_timeout=8, ping_interval=25, ping_timeout=15) as ws:
+            self._active_ws = ws
+            self._active_loop = asyncio.get_running_loop()
             if self.get_pc_state:
                 try:
                     await ws.send(json.dumps({"type": "pc_state", **self.get_pc_state()}))
@@ -315,4 +339,6 @@ class CallVeilClient:
                                     "mime": "audio/mpeg",
                                 }))
             finally:
+                self._active_ws = None
+                self._active_loop = None
                 send_task.cancel()

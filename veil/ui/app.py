@@ -1422,6 +1422,12 @@ class VeilApplication:
     def _apply_saved_settings(self, updated: VeilConfig) -> None:
         prev_monitor = getattr(self, "_last_applied_monitor", self.config.target_monitor)
         prev_stt = (self.config.stt_engine, self.config.whisper_model, self.config.whisper_device)
+        prev_cv = (
+            bool(getattr(self.config, "callveil_enabled", True)),
+            str(getattr(self.config, "callveil_url", "") or ""),
+            str(getattr(self.config, "callveil_device_id", "") or ""),
+            str(getattr(self.config, "callveil_secret", "") or ""),
+        )
         self.config = updated
         if self.config.target_monitor != prev_monitor:
             self.bar.place_on_monitor(self.config.target_monitor)
@@ -1432,6 +1438,15 @@ class VeilApplication:
         self._last_applied_monitor = self.config.target_monitor
         self.config.save()
         self.router.update_config(self.config)
+        new_cv = (
+            bool(getattr(self.config, "callveil_enabled", True)),
+            str(getattr(self.config, "callveil_url", "") or ""),
+            str(getattr(self.config, "callveil_device_id", "") or ""),
+            str(getattr(self.config, "callveil_secret", "") or ""),
+        )
+        if getattr(self, "callveil", None) is not None and new_cv != prev_cv:
+            self.callveil.config = self.config
+            self.callveil.reconnect()
         self.bar.set_agent_name(self.config.agent_name)
         self.bar.set_bar_style(getattr(self.config, "bar_style", "island"))
         self.meet_win.set_agent_name(self.config.agent_name)
