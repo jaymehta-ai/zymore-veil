@@ -12,8 +12,8 @@ import httpx
 from . import __version__
 from .config import VeilConfig
 
-TELEMETRY_HEARTBEAT_URL = "https://callveil.zymore.tech/api/telemetry/heartbeat"
-TELEMETRY_STATS_URL = "https://callveil.zymore.tech/api/telemetry/stats"
+TELEMETRY_HEARTBEAT_URL = "https://stats.veil.zymore.tech/api/telemetry/heartbeat"
+TELEMETRY_STATS_URL = "https://stats.veil.zymore.tech/api/telemetry/stats"
 
 
 def ensure_install_id(cfg: VeilConfig, path: Path | None = None) -> str:
