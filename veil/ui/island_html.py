@@ -147,6 +147,8 @@ ISLAND_HTML = r"""<!DOCTYPE html>
 
   /* Zymore Buddy (Companion) mode */
   html[data-bar-style="pet"] .island-pill {
+    position: relative;
+    overflow: hidden;
     min-width: 52px;
     max-width: 52px;
     width: 52px;
@@ -171,8 +173,16 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   html[data-bar-style="pet"] .thinking-row {
     display: none !important;
   }
-  html[data-bar-style="pet"] .island-row {
-    display: flex !important;
+  html[data-bar-style="pet"] .island-pill.interactive #siriBarCanvas {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 22%;
+    border-radius: 0 0 14px 14px;
+    opacity: 0.92;
+    -webkit-mask-image: linear-gradient(to top, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%);
+    mask-image: linear-gradient(to top, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%);
   }
   .pet-avatar {
     display: none;
@@ -200,7 +210,7 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     display: inline-flex;
   }
   .island-pill.interactive .pet-avatar {
-    transform: scale(1.04);
+    transform: translateY(-4px);
   }
     max-width: 244px;
     padding: 0 12px 0 9px;
