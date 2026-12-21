@@ -286,7 +286,7 @@ class CallVeilClient:
                             if reply:
                                 await ws.send(json.dumps({"type": "agent_reply", "text": reply, "has_tts": bool(tts_bytes)}))
                             else:
-                                await ws.send(json.dumps({"type": "turn_ack"}))
+                                await ws.send(json.dumps({"type": "turn_ack", "empty": True}))
                             if tts_bytes:
                                 await ws.send(json.dumps({
                                     "type": "tts_audio",
@@ -307,7 +307,7 @@ class CallVeilClient:
                             if reply:
                                 await ws.send(json.dumps({"type": "agent_reply", "text": reply, "has_tts": bool(tts_bytes)}))
                             else:
-                                await ws.send(json.dumps({"type": "turn_ack"}))
+                                await ws.send(json.dumps({"type": "turn_ack", "empty": True}))
                             if tts_bytes:
                                 await ws.send(json.dumps({
                                     "type": "tts_audio",
