@@ -180,6 +180,8 @@ class VeilApplication:
             agent_name=self.config.agent_name,
             allow_browser_control=self.config.allow_internal_browser,
             show_browser_pane=self.config.show_browser_pane,
+            initial_width=getattr(self.config, "dashboard_width", 980),
+            initial_height=getattr(self.config, "dashboard_height", 700),
         )
         self.meet_win = MeetWindow(
             stealth_enabled=self.config.stealth_capture,
@@ -296,6 +298,10 @@ class VeilApplication:
             agent_mode=self.config.agent_mode,
         )
         self.dashboard.set_context_state(self.config)
+        self.dashboard.set_workspace_state(
+            getattr(self.config, "workspace_dir", ""),
+            getattr(self.config, "recent_workspaces", []),
+        )
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
@@ -577,6 +583,8 @@ class VeilApplication:
         self.dashboard.memory_delete_requested.connect(self._on_workspace_memory_delete)
         self.dashboard.run_macro_requested.connect(self._on_run_macro)
         self.dashboard.save_macro_requested.connect(self._on_save_macro)
+        self.dashboard.workspace_changed.connect(self._on_workspace_dir_changed)
+        self.dashboard.window_resized.connect(self._on_dashboard_resized)
         self.meet_win.ask_question.connect(self._run_meet_question)
         self.meet_win.quit_requested.connect(self.quit_completely)
 
@@ -806,6 +814,10 @@ class VeilApplication:
             agent_mode=self.config.agent_mode,
         )
         self.dashboard.set_context_state(self.config)
+        self.dashboard.set_workspace_state(
+            getattr(self.config, "workspace_dir", ""),
+            getattr(self.config, "recent_workspaces", []),
+        )
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
@@ -831,6 +843,10 @@ class VeilApplication:
             agent_mode=self.config.agent_mode,
         )
         self.dashboard.set_context_state(self.config)
+        self.dashboard.set_workspace_state(
+            getattr(self.config, "workspace_dir", ""),
+            getattr(self.config, "recent_workspaces", []),
+        )
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
@@ -853,6 +869,10 @@ class VeilApplication:
             share_screen=self.config.share_screen_in_conversation,
         )
         self.dashboard.set_context_state(self.config)
+        self.dashboard.set_workspace_state(
+            getattr(self.config, "workspace_dir", ""),
+            getattr(self.config, "recent_workspaces", []),
+        )
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
@@ -1021,6 +1041,10 @@ class VeilApplication:
             agent_mode=self.config.agent_mode,
         )
         self.dashboard.set_context_state(self.config)
+        self.dashboard.set_workspace_state(
+            getattr(self.config, "workspace_dir", ""),
+            getattr(self.config, "recent_workspaces", []),
+        )
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
@@ -1044,6 +1068,30 @@ class VeilApplication:
             description=f"Saved from workspace ({len(steps)} steps)",
         )
         self.dashboard.refresh_macros()
+
+    def _on_dashboard_resized(self, width: int, height: int) -> None:
+        w = max(980, min(1680, int(width)))
+        h = max(700, min(1080, int(height)))
+        if self.config.dashboard_width != w or self.config.dashboard_height != h:
+            self.config.dashboard_width = w
+            self.config.dashboard_height = h
+            self.config.save()
+
+    def _on_workspace_dir_changed(self, folder: str) -> None:
+        clean = (folder or "").strip()
+        self.config.workspace_dir = clean
+        if clean:
+            recents = [p for p in list(getattr(self.config, "recent_workspaces", []) or []) if p and p != clean]
+            self.config.recent_workspaces = [clean, *recents][:6]
+        self.config.save()
+        self.dashboard.set_workspace_state(
+            self.config.workspace_dir,
+            getattr(self.config, "recent_workspaces", []),
+        )
+        if getattr(self.router, "_codex", None) is not None:
+            self.router._codex.workspace_dir = clean
+        label = Path(clean).name if clean else "Global (Any Folder)"
+        self._safe_emit(self.bridge.status_text, f"Workspace set to {label}.")
         self.bar.show_reply(f"Saved zero-LLM macro '{saved.name}'.")
 
     def _on_workspace_onboarding_accepted(self, raw_json: str) -> None:
@@ -1058,6 +1106,10 @@ class VeilApplication:
         self.config.terms_accepted = bool(d.get("terms_accepted", True))
         self.config.save()
         self.dashboard.set_context_state(self.config)
+        self.dashboard.set_workspace_state(
+            getattr(self.config, "workspace_dir", ""),
+            getattr(self.config, "recent_workspaces", []),
+        )
         if self.config.telemetry_enabled:
             send_heartbeat(self.config, event="startup", async_send=True)
 
@@ -1081,6 +1133,10 @@ class VeilApplication:
             if ctx_txt:
                 self.router.memory.upsert_fact("user_profile", ctx_txt, category="profile")
         self.dashboard.set_context_state(self.config)
+        self.dashboard.set_workspace_state(
+            getattr(self.config, "workspace_dir", ""),
+            getattr(self.config, "recent_workspaces", []),
+        )
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
@@ -1103,6 +1159,10 @@ class VeilApplication:
             if ctx_txt:
                 self.router.memory.upsert_fact("user_profile", ctx_txt, category="profile")
         self.dashboard.set_context_state(self.config)
+        self.dashboard.set_workspace_state(
+            getattr(self.config, "workspace_dir", ""),
+            getattr(self.config, "recent_workspaces", []),
+        )
         if getattr(self.router, "memory", None) is not None:
             try:
                 self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)

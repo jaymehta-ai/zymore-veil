@@ -506,6 +506,39 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .dict-strip.active { display: flex; }
 
+  .harness-strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 4px 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .harness-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--muted);
+    user-select: none;
+  }
+  .harness-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 3px 8px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    max-width: 340px;
+  }
+  .harness-btn:hover { background: var(--pill-bg); border-color: var(--line); }
+  .harness-btn span#wsLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
   .composer-box {
     border-radius: 16px;
     border: 1px solid var(--line-strong);
@@ -927,10 +960,31 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <button class="pop-item" onclick="selectPermission('auto')"><span>🛡 Auto (Balanced)</span><span class="pop-meta">Risky gate</span></button>
               <button class="pop-item" onclick="selectPermission('request_review')"><span>🔒 Request Review</span><span class="pop-meta">All steps</span></button>
             </div>
+            <!-- Workspace Folder Popover -->
+            <div class="popover left" id="wsPopover" onclick="event.stopPropagation()">
+              <div class="pop-title">
+                <span>Workspace Folder</span>
+                <button class="refresh-mini" title="Browse folder" onclick="pickWorkspaceFolder()">Browse…</button>
+              </div>
+              <div id="wsActivePath" style="font-size:11px;color:var(--muted);padding:4px 8px 6px;word-break:break-all;">Global / Any Folder</div>
+              <div class="popover-scroll" id="wsRecentList"></div>
+              <button class="pop-item" onclick="clearWorkspaceFolder()" style="margin-top:4px;border-top:1px solid var(--line);padding-top:8px;">
+                <span>🌐 Global (No folder lock)</span>
+              </button>
+            </div>
 
             <div class="dict-strip" id="dictBanner">
               <span id="dictPreview">🎙 Dictating live into chat composer…</span>
               <button class="btn" style="height:22px;font-size:11px;" onclick="dashBridge.on_toggle_chat_dictation()">Stop Dictation</button>
+            </div>
+
+            <div class="harness-strip">
+              <span class="harness-item" title="Running locally on this PC">🖥 This Computer</span>
+              <button class="harness-btn" id="wsPickerBtn" onclick="togglePopover('wsPopover', event)" title="Select workspace folder for Veil harness &amp; CLIs">
+                <span>📁</span>
+                <span id="wsLabel">No Workspace</span>
+                <span style="opacity:0.6;">▾</span>
+              </button>
             </div>
 
             <div class="composer-box">
@@ -1466,8 +1520,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     if (ev) ev.stopPropagation();
     document.getElementById('modelPopover').classList.remove('open');
     document.getElementById('effortPopover').classList.remove('open');
-    ['permPopover'].forEach(pid => {
+    ['permPopover', 'wsPopover'].forEach(pid => {
       const el = document.getElementById(pid);
+      if (!el) return;
       if (pid === id) el.classList.toggle('open');
       else el.classList.remove('open');
     });
@@ -1476,7 +1531,45 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     document.getElementById('modelPopover').classList.remove('open');
     document.getElementById('effortPopover').classList.remove('open');
     document.getElementById('permPopover').classList.remove('open');
+    const wsPop = document.getElementById('wsPopover');
+    if (wsPop) wsPop.classList.remove('open');
   });
+
+  function setWorkspaceState(wsDir, recents) {
+    const clean = (wsDir || '').trim();
+    const parts = clean ? clean.replace(/\\+/g, '/').split('/').filter(Boolean) : [];
+    const name = parts.length ? parts[parts.length - 1] : 'No Workspace';
+    const lbl = document.getElementById('wsLabel');
+    const active = document.getElementById('wsActivePath');
+    const list = document.getElementById('wsRecentList');
+    if (lbl) lbl.textContent = name;
+    if (active) active.textContent = clean || 'Global / Any Folder';
+    if (list) {
+      const arr = Array.isArray(recents) ? recents : [];
+      list.innerHTML = arr.map(p => {
+        const segs = String(p).replace(/\\+/g, '/').split('/').filter(Boolean);
+        const shortName = segs.length ? segs[segs.length - 1] : p;
+        const esc = String(p).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+        const check = p === clean ? '✓' : '';
+        return `<button class="pop-item" onclick="selectWorkspaceFolder('${esc}')"><span>📁 ${shortName}</span><span class="pop-meta">${check}</span></button>`;
+      }).join('');
+    }
+  }
+  function pickWorkspaceFolder() {
+    const wsPop = document.getElementById('wsPopover');
+    if (wsPop) wsPop.classList.remove('open');
+    dashBridge && dashBridge.on_pick_workspace();
+  }
+  function selectWorkspaceFolder(path) {
+    const wsPop = document.getElementById('wsPopover');
+    if (wsPop) wsPop.classList.remove('open');
+    dashBridge && dashBridge.on_select_workspace(path);
+  }
+  function clearWorkspaceFolder() {
+    const wsPop = document.getElementById('wsPopover');
+    if (wsPop) wsPop.classList.remove('open');
+    dashBridge && dashBridge.on_clear_workspace();
+  }
 
   function selectModel(provider, model) {
     document.getElementById('modelPopover').classList.remove('open');

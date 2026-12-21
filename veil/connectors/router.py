@@ -889,6 +889,7 @@ class AgentRouter:
             self._codex.permission_mode = pm
             self._codex.codex_home = codex_home
             self._codex.command_override = cmd_override
+        self._codex.workspace_dir = getattr(self.config, "workspace_dir", "")
         return self._codex
 
     @staticmethod
@@ -1619,6 +1620,9 @@ class AgentRouter:
                 if personal_ctx:
                     ctx = f"{personal_ctx}\n\n{ctx}"
             if step_idx == 0:
+                ws_dir = (getattr(self.config, "workspace_dir", "") or "").strip()
+                if ws_dir:
+                    ctx = f"[Active Workspace Folder: {ws_dir}]\n\n" + ctx
                 if source in {"Voice", "CallVeil"}:
                     ctx = (
                         "[Live Spoken Conversation — respond naturally and crisply like a human talking out loud; "

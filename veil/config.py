@@ -112,6 +112,10 @@ class VeilConfig:
     stealth_capture: bool = True
     start_hidden: bool = False
     open_dashboard_on_start: bool = True  # Open full chat/workspace dashboard when Veil launches
+    dashboard_width: int = 980
+    dashboard_height: int = 700
+    workspace_dir: str = ""  # Active project/workspace folder for Veil harness & CLIs
+    recent_workspaces: list[str] = field(default_factory=list)
     ui_style: str = "obsidian"  # obsidian (Dark B&W) | paper (Light B&W) | midnight (Slate Dark) | contrast (OLED Black)
     bar_style: str = "pet"  # island (Zymore Capsule) | pet (Zymore Buddy)
     permission_mode: str = "auto"  # turbo | auto | request_review

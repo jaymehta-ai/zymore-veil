@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes
 import json
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QHBoxLayout, QSizeGrip, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSizeGrip, QSplitter, QVBoxLayout, QWidget
 
 from ..history import ActivityStore
 from ..macros import MacroStore
@@ -59,6 +62,9 @@ class _DashboardBridge(QObject):
     delete_macro_req = Signal(str)
     save_macro_req = Signal(str)
     dragged = Signal(int, int)
+    pick_workspace_req = Signal()
+    select_workspace_req = Signal(str)
+    clear_workspace_req = Signal()
 
     @Slot()
     def on_ready(self) -> None:
@@ -219,6 +225,18 @@ class _DashboardBridge(QObject):
     def on_drag(self, dx: int, dy: int) -> None:
         self.dragged.emit(dx, dy)
 
+    @Slot()
+    def on_pick_workspace(self) -> None:
+        self.pick_workspace_req.emit()
+
+    @Slot(str)
+    def on_select_workspace(self, path: str) -> None:
+        self.select_workspace_req.emit(path)
+
+    @Slot()
+    def on_clear_workspace(self) -> None:
+        self.clear_workspace_req.emit()
+
 
 class DashboardDialog(QWidget):
     """Antigravity-style Veil Workspace combining Chat, Model Switcher, Full Plugins Hub, Macros & Browser."""
@@ -250,6 +268,13 @@ class DashboardDialog(QWidget):
     memory_delete_requested = Signal(str, str)
     run_macro_requested = Signal(str)
     save_macro_requested = Signal(str)
+    workspace_changed = Signal(str)
+    window_resized = Signal(int, int)
+
+    MIN_WIDTH = 980
+    MIN_HEIGHT = 700
+    MAX_WIDTH = 1680
+    MAX_HEIGHT = 1080
 
     def __init__(
         self,
@@ -260,6 +285,8 @@ class DashboardDialog(QWidget):
         agent_name: str = "Veil",
         allow_browser_control: bool = False,
         show_browser_pane: bool = False,
+        initial_width: int = 980,
+        initial_height: int = 700,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -279,11 +306,22 @@ class DashboardDialog(QWidget):
         self._active_tid: str = ""
         self._discovered_models: list[dict[str, Any]] = []
 
+        self._workspace_dir: str = ""
+        self._recent_workspaces: list[str] = []
+        self._resize_save_timer = QTimer(self)
+        self._resize_save_timer.setSingleShot(True)
+        self._resize_save_timer.setInterval(350)
+        self._resize_save_timer.timeout.connect(self._emit_window_resized)
+
         self.setWindowTitle("Veil Workspace")
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setStyleSheet("background: #090C14;")
-        self.setMinimumSize(780, 520)
-        self.resize(1200 if show_browser_pane else 980, 700)
+        self.setMinimumSize(self.MIN_WIDTH, self.MIN_HEIGHT)
+        start_w = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(initial_width or 980)))
+        start_h = max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, int(initial_height or 700)))
+        if show_browser_pane and start_w < 1200:
+            start_w = 1200
+        self.resize(start_w, start_h)
         screen = QGuiApplication.primaryScreen()
         if screen:
             area = screen.availableGeometry()
@@ -293,7 +331,7 @@ class DashboardDialog(QWidget):
             )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(5, 5, 5, 5)
         layout.setSpacing(0)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -355,6 +393,9 @@ class DashboardDialog(QWidget):
         self._bridge.delete_macro_req.connect(self._on_delete_macro)
         self._bridge.save_macro_req.connect(self.save_macro_requested.emit)
         self._bridge.dragged.connect(self._on_dragged)
+        self._bridge.pick_workspace_req.connect(self._on_pick_workspace)
+        self._bridge.select_workspace_req.connect(self._on_select_workspace)
+        self._bridge.clear_workspace_req.connect(self._on_clear_workspace)
 
         self.view.setHtml(inject_webchannel(DASHBOARD_HTML))
         layout.addWidget(self.splitter, 1)
@@ -398,6 +439,9 @@ class DashboardDialog(QWidget):
             )
         if getattr(self, "_ui_style", None):
             self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+        self.view.page().runJavaScript(
+            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
+        )
         self.refresh_plugins()
         self.refresh_macros()
         self.refresh()
@@ -600,6 +644,9 @@ class DashboardDialog(QWidget):
         )
         if getattr(self, "_ui_style", None):
             self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+        self.view.page().runJavaScript(
+            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
+        )
         self.refresh_plugins()
         self.plugins_changed.emit()
 
@@ -607,6 +654,9 @@ class DashboardDialog(QWidget):
         self.plugin_store.toggle_plugin(plugin_id)
         if getattr(self, "_ui_style", None):
             self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+        self.view.page().runJavaScript(
+            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
+        )
         self.refresh_plugins()
         self.plugins_changed.emit()
 
@@ -614,6 +664,9 @@ class DashboardDialog(QWidget):
         self.plugin_store.delete_plugin(plugin_id)
         if getattr(self, "_ui_style", None):
             self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+        self.view.page().runJavaScript(
+            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
+        )
         self.refresh_plugins()
         self.plugins_changed.emit()
 
@@ -639,6 +692,9 @@ class DashboardDialog(QWidget):
         self.refresh()
         if getattr(self, "_ui_style", None):
             self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+        self.view.page().runJavaScript(
+            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
+        )
         self.refresh_plugins()
         self.refresh_macros()
 
@@ -659,6 +715,79 @@ class DashboardDialog(QWidget):
         self.set_thread_messages([], "")
         self.clear_threads_requested.emit()
         self.refresh()
+
+    def _on_pick_workspace(self) -> None:
+        start_dir = self._workspace_dir if (self._workspace_dir and Path(self._workspace_dir).is_dir()) else str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "Select Workspace Folder for Veil", start_dir)
+        if chosen:
+            self.workspace_changed.emit(chosen)
+
+    def _on_select_workspace(self, path: str) -> None:
+        clean = (path or "").strip()
+        if clean:
+            self.workspace_changed.emit(clean)
+
+    def _on_clear_workspace(self) -> None:
+        self.workspace_changed.emit("")
+
+    def set_workspace_state(self, workspace_dir: str, recent_workspaces: list[str] | None = None) -> None:
+        self._workspace_dir = (workspace_dir or "").strip()
+        self._recent_workspaces = list(recent_workspaces or [])
+        if self._page_ready:
+            self.view.page().runJavaScript(
+                f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
+            )
+
+    def _emit_window_resized(self) -> None:
+        if not self.isMaximized():
+            self.window_resized.emit(self.width(), self.height())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if not self.isMaximized():
+            cw = max(self.MIN_WIDTH, min(self.MAX_WIDTH, self.width()))
+            ch = max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, self.height()))
+            if cw != self.width() or ch != self.height():
+                self.resize(cw, ch)
+                return
+            self._resize_save_timer.start()
+
+    def nativeEvent(self, event_type, message):  # noqa: N802
+        if event_type in (b"windows_generic_MSG", "windows_generic_MSG") and not self.isMaximized():
+            try:
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0084:  # WM_NCHITTEST
+                    lp = int(msg.lParam)
+                    gx = ctypes.c_short(lp & 0xFFFF).value
+                    gy = ctypes.c_short((lp >> 16) & 0xFFFF).value
+                    pos = self.mapFromGlobal(self.screen().virtualGeometry().topLeft())  # fallback unused
+                    pt = self.mapFromGlobal(self.cursor().pos())
+                    x, y = pt.x(), pt.y()
+                    w, h = self.width(), self.height()
+                    b = 7
+                    left = x < b
+                    right = x >= w - b
+                    top = y < b
+                    bottom = y >= h - b
+                    if top and left:
+                        return True, 13
+                    if top and right:
+                        return True, 14
+                    if bottom and left:
+                        return True, 16
+                    if bottom and right:
+                        return True, 17
+                    if left:
+                        return True, 10
+                    if right:
+                        return True, 11
+                    if top:
+                        return True, 12
+                    if bottom:
+                        return True, 15
+            except Exception:
+                pass
+        return super().nativeEvent(event_type, message)
 
     def focus_composer(self) -> None:
         if self._page_ready:

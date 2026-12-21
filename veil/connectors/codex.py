@@ -365,7 +365,11 @@ class CodexConnector:
             cmd = [str(exe)]
 
         allow_shell = self.permission_mode in {"turbo", "auto"}
-        work_dir = str(Path.cwd()) if allow_shell else tempfile.gettempdir()
+        ws_dir = (getattr(self, "workspace_dir", "") or "").strip()
+        if allow_shell:
+            work_dir = ws_dir if (ws_dir and Path(ws_dir).is_dir()) else str(Path.cwd())
+        else:
+            work_dir = tempfile.gettempdir()
         proc_env = {**os.environ, **self.extra_env} if (self.extra_env or self.codex_home) else None
         if self.codex_home:
             Path(self.codex_home).mkdir(parents=True, exist_ok=True)
