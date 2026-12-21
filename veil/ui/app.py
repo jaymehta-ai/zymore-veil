@@ -383,6 +383,9 @@ class VeilApplication:
             pass
 
     def _handle_mcp_rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        exec_mode = str(getattr(getattr(self, "config", None), "execution_mode", "hybrid") or "hybrid").strip().lower()
+        if exec_mode == "offline" and method in {"screenshot", "ui_controls", "desktop_act", "cdp_eval"}:
+            raise RuntimeError("Display/screen-share MCP tools are disabled in Offline mode.")
         if method == "get_profile":
             return {"profile": self.config.format_personal_context(), "agent_name": self.config.agent_name}
         if method == "screenshot":

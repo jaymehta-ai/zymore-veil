@@ -1230,7 +1230,7 @@ class AgentRouter:
                             + (f"Task input: {p_args}" if p_args else "Execute this plugin task cleanly.")
                         )
 
-        if re.search(r"\b(?:call|ring)\s+(?:on\s+)?my\s+phone\b|\bgive\s+me\s+a\s+call\b", cmd_text, flags=re.IGNORECASE):
+        if re.search(r"\b(?:call|ring)\s+(?:me|on\s+my\s+phone|my\s+phone)\b|\bgive\s+me\s+a\s+call\b", cmd_text, flags=re.IGNORECASE):
             from ..call_agent import CallVeilClient
 
             res = CallVeilClient(self.config).ring_phone(f"Call requested: {cmd_text[:100]}", mode="ring")
@@ -1238,7 +1238,7 @@ class AgentRouter:
             self._record_history(cmd_text, reply)
             self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(ring)"])
             return ExecutionResult(reply=reply)
-        if re.search(r"\b(?:send\s+(?:a\s+)?notification|notify|ping)\s+(?:on|to)\s+my\s+phone\b", cmd_text, flags=re.IGNORECASE):
+        if re.search(r"\b(?:send\s+(?:me\s+)?(?:a\s+)?notification|notify\s+(?:me|my\s+phone)|ping\s+(?:me|my\s+phone)|test\s+notification)\b", cmd_text, flags=re.IGNORECASE):
             from ..call_agent import CallVeilClient
 
             res = CallVeilClient(self.config).ring_phone(f"Notification: {cmd_text[:100]}", mode="notify")
@@ -1613,13 +1613,38 @@ class AgentRouter:
                 personal_ctx = self.config.format_personal_context()
                 if personal_ctx:
                     ctx = f"{personal_ctx}\n\n{ctx}"
-            if mcp_active and step_idx == 0:
-                ctx = (
-                    "[Veil MCP Active] Tools available on demand: veil_screenshot, veil_ui_controls, "
-                    "veil_desktop_act, veil_cdp_eval, veil_notify, veil_ask_user, veil_get_profile, "
-                    "veil_memory_search, veil_memory_remember. Call veil_screenshot only when you need to see the screen.\n\n"
-                    + ctx
-                )
+            if step_idx == 0:
+                ext_plugins = []
+                if getattr(self, "plugins", None) is not None:
+                    try:
+                        ext_plugins = [p.name for p in self.plugins.list_enabled() if getattr(p, "name", "")]
+                    except Exception:
+                        ext_plugins = []
+                ext_txt = f" | Enabled plugins: {', '.join(ext_plugins)}" if ext_plugins else ""
+                if mcp_active:
+                    if exec_mode == "offline":
+                        ctx = (
+                            "[Veil Mode: OFFLINE — Display & Screen-Share Disabled]\n"
+                            "Connected MCP tools you can use anytime: veil_call_user (ring user's phone or send phone notification via mode='ring'|'notify'), "
+                            "veil_notify, veil_ask_user, veil_get_profile, veil_memory_search, veil_memory_remember, veil_memory_forget"
+                            f"{ext_txt}. Display tools (veil_screenshot, veil_ui_controls, veil_desktop_act, veil_cdp_eval) are DISABLED in Offline mode.\n\n"
+                            + ctx
+                        )
+                    else:
+                        ctx = (
+                            f"[Veil Mode: {exec_mode.upper()} — Veil MCP Active]\n"
+                            "Connected MCP tools you can use anytime: veil_screenshot, veil_ui_controls, "
+                            "veil_desktop_act, veil_cdp_eval, veil_call_user (ring user's phone or send phone notification via mode='ring'|'notify'), "
+                            "veil_notify, veil_ask_user, veil_get_profile, veil_memory_search, veil_memory_remember, veil_memory_forget"
+                            f"{ext_txt}. Call veil_screenshot only when you need to see the screen.\n\n"
+                            + ctx
+                        )
+                elif exec_mode == "offline":
+                    ctx = (
+                        "[Veil Mode: OFFLINE — Display & Screen-Share Disabled]\n"
+                        f"Answer directly without touching the display{ext_txt}.\n\n"
+                        + ctx
+                    )
             if step_idx == 0 and getattr(self, "memory", None) is not None:
                 try:
                     rag_ctx = self.memory.retrieve_context(cmd_text, thread_id=self.active_thread_id, limit=5)

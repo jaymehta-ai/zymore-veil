@@ -284,7 +284,7 @@ class CallVeilClient:
                             except Exception:
                                 reply, tts_bytes = "", b""
                             if reply:
-                                await ws.send(json.dumps({"type": "agent_reply", "text": reply}))
+                                await ws.send(json.dumps({"type": "agent_reply", "text": reply, "has_tts": bool(tts_bytes)}))
                             else:
                                 await ws.send(json.dumps({"type": "turn_ack"}))
                             if tts_bytes:
@@ -305,7 +305,7 @@ class CallVeilClient:
                             if u_txt:
                                 await ws.send(json.dumps({"type": "user_transcript", "text": u_txt}))
                             if reply:
-                                await ws.send(json.dumps({"type": "agent_reply", "text": reply}))
+                                await ws.send(json.dumps({"type": "agent_reply", "text": reply, "has_tts": bool(tts_bytes)}))
                             else:
                                 await ws.send(json.dumps({"type": "turn_ack"}))
                             if tts_bytes:
