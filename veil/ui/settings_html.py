@@ -786,8 +786,8 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
       <div class="card">
         <div class="row">
           <div>
-            <div class="row-label">Auto-check for updates on launch</div>
-            <div class="row-sub" id="updateStatusLine">Checking version…</div>
+            <div class="row-label">Auto-update on launch</div>
+            <div class="row-sub" id="updateStatusLine">Automatically downloads &amp; installs lightweight patches on launch…</div>
             <div id="updateProgressWrap" style="display:none; margin-top:6px; width:260px; height:6px; border-radius:999px; background:rgba(255,255,255,0.1); overflow:hidden;">
               <div id="updateProgressBar" style="width:0%; height:100%; background:linear-gradient(90deg,#38BDF8,#818CF8); transition:width 140ms linear;"></div>
             </div>
