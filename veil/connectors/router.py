@@ -1635,6 +1635,8 @@ class AgentRouter:
                 personal_ctx = self.config.format_personal_context()
                 if personal_ctx:
                     ctx = f"{personal_ctx}\n\n{ctx}"
+            if step_idx == 0 and isinstance(provider, CodexConnector) and hasattr(provider, "reset_thread"):
+                provider.reset_thread()
             if step_idx == 0:
                 ws_dir = (getattr(self.config, "workspace_dir", "") or "").strip()
                 if ws_dir:
@@ -1793,6 +1795,13 @@ class AgentRouter:
                                 display_spec=format_display_spec(fresh_shot, quality=getattr(self.config, "screenshot_quality", "balanced")),
                                 shot=fresh_shot,
                             ) + unchanged_note
+                            if multi_step:
+                                done_txt = ", ".join(executed_labels[-8:]) if executed_labels else "none yet"
+                                fresh_ctx = (
+                                    f"[ACTIVE MULTI-STEP GOAL — DO NOT STOP EARLY]\n"
+                                    f"Full user request: {cmd_text}\n"
+                                    f"Actions executed so far ({len(executed_labels)}): {done_txt}\n\n{fresh_ctx}"
+                                )
                             return True, f"{' '.join(summaries)} [{paused_reason}]", fresh_model_shot, fresh_ctx
 
                         return True, " ".join(summaries), None, ""

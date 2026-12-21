@@ -97,7 +97,8 @@ def build_codex_instructions(compact: bool = False, agent_name: str = "Veil", sp
         "Keep `done: false` whenever more steps remain and NEVER claim a task is complete until verified on the fresh screenshot. "
         "Windows file & copy-paste reliability: NEVER double-click a file when copying or selecting it (single `click` + `ctrl+c`, "
         "or use your shell tool `powershell -NoProfile -Command \"Set-Clipboard -LiteralPath '<full_path>'\"` / `explorer.exe /select,\"<full_path>\"`). "
-        "Before pasting into WhatsApp or any chat app with `ctrl+v`, ALWAYS click inside the target message input box first, wait for focus, then `press(\"ctrl+v\")` and verify the attachment preview appears before hitting Enter."
+        "Before pasting into WhatsApp or any chat app with `ctrl+v`, ALWAYS click inside the target message input box first, wait for focus, then `press(\"ctrl+v\")` and verify the attachment preview appears before hitting Enter. "
+        "Work step-by-step like a careful visual operator: emit 1-2 deterministic actions per `desktop` call, inspect the fresh screenshot returned, and continue until every step is verified."
     )
 
 
@@ -280,6 +281,7 @@ class CodexConnector:
         self._events: list[dict[str, Any]] = []
         self._cond = threading.Condition()
         self._thread_id: str | None = None
+        self._thread_params: dict[str, Any] | None = None
         self._active_turn_id: str | None = None
         self._meet_thread_id: str | None = None
         self._started_profile: tuple[bool, str, str] | None = None
@@ -446,27 +448,26 @@ class CodexConnector:
                 if self.permission_mode == "turbo"
                 else ("workspace-write" if self.permission_mode == "auto" else "read-only")
             )
-            thread_res = self._request(
-                "thread/start",
-                {
-                    "model": model_id,
-                    "modelProvider": "openai",
-                    "ephemeral": True,
-                    "cwd": work_dir,
-                    "sandbox": sandbox_mode,
-                    "approvalPolicy": "never",
-                    "environments": [],
-                    "baseInstructions": build_codex_instructions(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode),
-                    "dynamicTools": [
-                        {
-                            "type": "function",
-                            "name": "desktop",
-                            "description": "Execute Windows desktop actions (open apps, click, click_number, zoom, type, shortcuts, scroll).",
-                            "inputSchema": DESKTOP_TOOL_SCHEMA,
-                        }
-                    ],
-                },
-            )
+            thread_params = {
+                "model": model_id,
+                "modelProvider": "openai",
+                "ephemeral": True,
+                "cwd": work_dir,
+                "sandbox": sandbox_mode,
+                "approvalPolicy": "never",
+                "environments": [],
+                "baseInstructions": build_codex_instructions(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode),
+                "dynamicTools": [
+                    {
+                        "type": "function",
+                        "name": "desktop",
+                        "description": "Execute Windows desktop actions (open apps, click, click_number, zoom, type, shortcuts, scroll).",
+                        "inputSchema": DESKTOP_TOOL_SCHEMA,
+                    }
+                ],
+            }
+            self._thread_params = thread_params
+            thread_res = self._request("thread/start", thread_params)
             self._thread_id = str((thread_res.get("thread") or {}).get("id") or "")
             if not self._thread_id:
                 raise RuntimeError("Codex failed to open an interactive thread.")
@@ -618,6 +619,17 @@ class CodexConnector:
             elif method == "turn/completed":
                 return "".join(chunks).strip()
         return "".join(chunks).strip()
+
+    def reset_thread(self) -> None:
+        """Start a fresh ephemeral Codex thread for a new command (prevents stale screenshot/error buildup)."""
+        if self._proc and self._proc.poll() is None and self._thread_params:
+            try:
+                res = self._request("thread/start", self._thread_params, timeout=15.0)
+                tid = str((res.get("thread") or {}).get("id") or "")
+                if tid:
+                    self._thread_id = tid
+            except Exception:
+                pass
 
     def interrupt(self) -> None:
         """Cancel any active Codex turn immediately."""
