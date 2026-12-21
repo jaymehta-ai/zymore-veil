@@ -172,6 +172,8 @@ class OpenCodeCLIConnector:
                 tmp_img = None
         args.append(prompt_text)
 
+        ws_dir = (getattr(self, "workspace_dir", "") or "").strip()
+        cwd_arg = ws_dir if (ws_dir and os.path.isdir(ws_dir)) else None
         try:
             proc = subprocess.run(
                 args,
@@ -180,6 +182,7 @@ class OpenCodeCLIConnector:
                 encoding="utf-8",
                 errors="replace",
                 timeout=300,
+                cwd=cwd_arg,
                 env=({**os.environ, **self.extra_env} if self.extra_env else None),
                 **no_window_kwargs(),
             )

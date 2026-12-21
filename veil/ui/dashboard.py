@@ -717,8 +717,17 @@ class DashboardDialog(QWidget):
         self.refresh()
 
     def _on_pick_workspace(self) -> None:
+        QTimer.singleShot(0, self._open_workspace_dialog)
+
+    def _open_workspace_dialog(self) -> None:
         start_dir = self._workspace_dir if (self._workspace_dir and Path(self._workspace_dir).is_dir()) else str(Path.home())
-        chosen = QFileDialog.getExistingDirectory(self, "Select Workspace Folder for Veil", start_dir)
+        self.activateWindow()
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Select Workspace Folder for Veil",
+            start_dir,
+            QFileDialog.Option.ShowDirsOnly,
+        )
         if chosen:
             self.workspace_changed.emit(chosen)
 

@@ -960,31 +960,37 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <button class="pop-item" onclick="selectPermission('auto')"><span>🛡 Auto (Balanced)</span><span class="pop-meta">Risky gate</span></button>
               <button class="pop-item" onclick="selectPermission('request_review')"><span>🔒 Request Review</span><span class="pop-meta">All steps</span></button>
             </div>
-            <!-- Workspace Folder Popover -->
-            <div class="popover left" id="wsPopover" onclick="event.stopPropagation()">
-              <div class="pop-title">
-                <span>Workspace Folder</span>
-                <button class="refresh-mini" title="Browse folder" onclick="pickWorkspaceFolder()">Browse…</button>
+            <!-- Workspace Folder Strip + Popover (Anchored directly above strip) -->
+            <div class="harness-wrap" style="position:relative;">
+              <div class="popover left" id="wsPopover" onclick="event.stopPropagation()" style="bottom:calc(100% + 6px);left:0;">
+                <div class="pop-title">
+                  <span>Workspace Folder</span>
+                  <button class="refresh-mini" title="Open File Explorer" onclick="pickWorkspaceFolder()">Browse…</button>
+                </div>
+                <div id="wsActivePath" style="font-size:11px;color:var(--muted);padding:4px 8px 6px;word-break:break-all;">Global / Any Folder</div>
+                <button class="pop-item" onclick="pickWorkspaceFolder()" style="font-weight:600;">
+                  <span>📂 Open File Explorer…</span><span class="pop-meta">Choose</span>
+                </button>
+                <div class="popover-scroll" id="wsRecentList"></div>
+                <button class="pop-item" onclick="clearWorkspaceFolder()" style="margin-top:4px;border-top:1px solid var(--line);padding-top:8px;">
+                  <span>🌐 Global (No folder lock)</span>
+                </button>
               </div>
-              <div id="wsActivePath" style="font-size:11px;color:var(--muted);padding:4px 8px 6px;word-break:break-all;">Global / Any Folder</div>
-              <div class="popover-scroll" id="wsRecentList"></div>
-              <button class="pop-item" onclick="clearWorkspaceFolder()" style="margin-top:4px;border-top:1px solid var(--line);padding-top:8px;">
-                <span>🌐 Global (No folder lock)</span>
-              </button>
+
+              <div class="harness-strip">
+                <span class="harness-item" title="Running locally on this PC">🖥 This Computer</span>
+                <button class="harness-btn" id="wsPickerBtn" onclick="togglePopover('wsPopover', event)" title="Select or switch workspace folder">
+                  <span>📁</span>
+                  <span id="wsLabel">No Workspace</span>
+                  <span style="opacity:0.6;">▾</span>
+                </button>
+                <button class="harness-btn" id="wsBrowseBtn" onclick="pickWorkspaceFolder()" title="Open File Explorer to choose a folder" style="padding:2px 7px;font-size:11px;opacity:0.85;">Browse…</button>
+              </div>
             </div>
 
             <div class="dict-strip" id="dictBanner">
               <span id="dictPreview">🎙 Dictating live into chat composer…</span>
               <button class="btn" style="height:22px;font-size:11px;" onclick="dashBridge.on_toggle_chat_dictation()">Stop Dictation</button>
-            </div>
-
-            <div class="harness-strip">
-              <span class="harness-item" title="Running locally on this PC">🖥 This Computer</span>
-              <button class="harness-btn" id="wsPickerBtn" onclick="togglePopover('wsPopover', event)" title="Select workspace folder for Veil harness &amp; CLIs">
-                <span>📁</span>
-                <span id="wsLabel">No Workspace</span>
-                <span style="opacity:0.6;">▾</span>
-              </button>
             </div>
 
             <div class="composer-box">

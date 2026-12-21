@@ -996,17 +996,19 @@ class AgentRouter:
             self._antigravity.agent_name = self.config.agent_name
             self._antigravity.effort = getattr(self.config, "thinking_effort", "medium")
             self._antigravity.speech_mode = sm
+        self._antigravity.workspace_dir = getattr(self.config, "workspace_dir", "")
         return self._antigravity
 
     def _build_provider(self, name: str, model_override: str | None = None):
         chosen_model = self.config.model if model_override is None else model_override
         eff = getattr(self.config, "thinking_effort", "medium")
+        ws_dir = getattr(self.config, "workspace_dir", "")
         if name == "codex":
             if model_override is not None:
                 _, codex_home, cmd_override = (
                     self.config.resolve_codex_target() if hasattr(self.config, "resolve_codex_target") else ("", "", "")
                 )
-                return CodexConnector(
+                prov = CodexConnector(
                     model=chosen_model,
                     low_token=self.config.low_token_mode,
                     agent_name=self.config.agent_name,
@@ -1016,9 +1018,11 @@ class AgentRouter:
                     codex_home=codex_home,
                     command_override=cmd_override,
                 )
+                prov.workspace_dir = ws_dir
+                return prov
             return self._get_codex()
         if name == "claude_cli":
-            return ClaudeCLIConnector(
+            prov = ClaudeCLIConnector(
                 model=chosen_model,
                 effort=eff,
                 low_token=self.config.low_token_mode,
@@ -1026,14 +1030,18 @@ class AgentRouter:
                 agent_name=self.config.agent_name,
                 extra_env=self._mcp_caller_env("claude_cli"),
             )
+            prov.workspace_dir = ws_dir
+            return prov
         if name == "opencode_cli":
-            return OpenCodeCLIConnector(
+            prov = OpenCodeCLIConnector(
                 model=chosen_model,
                 low_token=self.config.low_token_mode,
                 permission_mode=self._effective_permission_mode(),
                 agent_name=self.config.agent_name,
                 extra_env=self._mcp_caller_env("opencode_cli"),
             )
+            prov.workspace_dir = ws_dir
+            return prov
         if name == "antigravity":
             if model_override is not None:
                 return AntigravityConnector(

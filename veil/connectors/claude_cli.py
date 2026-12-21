@@ -131,6 +131,8 @@ class ClaudeCLIConnector:
             args.extend(["--model", self.model])
         if self.permission_mode == "turbo":
             args.append("--dangerously-skip-permissions")
+        ws_dir = (getattr(self, "workspace_dir", "") or "").strip()
+        cwd_arg = ws_dir if (ws_dir and os.path.isdir(ws_dir)) else None
         try:
             proc = subprocess.run(
                 args,
@@ -138,6 +140,7 @@ class ClaudeCLIConnector:
                 text=True,
                 encoding="utf-8",
                 timeout=300,
+                cwd=cwd_arg,
                 env=({**os.environ, **self.extra_env} if self.extra_env else None),
                 **no_window_kwargs(),
             )

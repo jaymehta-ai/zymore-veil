@@ -444,12 +444,15 @@ class AntigravityConnector:
             self.last_backend = "agy_cli_oneshot"
             t0 = time.monotonic()
             args = [cli, "-p", full_prompt, "--disable-slash-commands", "--output-format", "text", *extra_flags]
+            ws_dir = (getattr(self, "workspace_dir", "") or "").strip()
+            cwd_arg = ws_dir if (ws_dir and os.path.isdir(ws_dir)) else None
             proc = subprocess.run(
                 args,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 timeout=300,
+                cwd=cwd_arg,
                 env=({**os.environ, **self.extra_env} if self.extra_env else None),
                 **no_window_kwargs(),
             )
