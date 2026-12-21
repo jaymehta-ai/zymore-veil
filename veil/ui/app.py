@@ -1563,6 +1563,8 @@ class VeilApplication:
         threading.Thread(target=_bg, daemon=True).start()
 
     def _synthesize_call_mp3(self, text: str) -> bytes:
+        import asyncio
+        import edge_tts
         from ..voice.tts import clean_speech_text
 
         spoken = clean_speech_text(text)
@@ -1570,7 +1572,16 @@ class VeilApplication:
             return b""
         try:
             voice, rate, pitch = self.tts._resolved_edge_params()
-            return self.tts._fetch_edge_mp3(spoken, voice, rate, pitch, self.tts._utterance_seq)
+
+            async def _fetch() -> bytes:
+                comm = edge_tts.Communicate(spoken, voice, rate=rate, pitch=pitch)
+                chunks: list[bytes] = []
+                async for msg in comm.stream():
+                    if msg.get("type") == "audio":
+                        chunks.append(msg["data"])
+                return b"".join(chunks)
+
+            return asyncio.run(_fetch())
         except Exception:
             return b""
 
