@@ -233,11 +233,6 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   .island-pill.interactive .pet-avatar {
     transform: translateY(-4px);
   }
-    max-width: 244px;
-    padding: 0 12px 0 9px;
-    border-color: rgba(125, 211, 252, 0.72);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
-  }
   .island-pill.interactive.warn {
     border-color: rgba(251, 191, 36, 0.88);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
@@ -836,6 +831,7 @@ ISLAND_HTML = r"""<!DOCTYPE html>
 <script>
 let bridge = null;
 let currentMode = "island";
+let barStyle = "pet";
 let state = {
   agent_name: "Veil",
   stealth: true,
@@ -1292,6 +1288,7 @@ function scheduleBuddyBlink() {
 
 function setBarStyle(style) {
   const s = ["island", "pet"].includes(style) ? style : "pet";
+  barStyle = s;
   document.documentElement.setAttribute("data-bar-style", s);
   const host = document.getElementById("petAvatar");
   if (host) {

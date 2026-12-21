@@ -209,7 +209,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     grid-template-columns: 244px minmax(0, 1fr);
     background: var(--bg-app);
   }
-  .workspace.no-sidebar { grid-template-columns: 0px minmax(0, 1fr); }
+  .workspace.no-sidebar { grid-template-columns: minmax(0, 1fr); }
   .workspace.no-sidebar .sidebar { display: none; }
 
   /* ── LEFT ANTIGRAVITY SIDEBAR ──────────────────────────────────────────── */
