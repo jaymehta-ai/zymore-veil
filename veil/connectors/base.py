@@ -79,7 +79,10 @@ _BASE_SCHEMA_RULES = """Return ONLY a JSON object matching this schema:
 
 
 COMPACT_SYSTEM_PROMPT = (
-    "You are Veil, a Windows voice/vision assistant. Reply in 1-2 short sentences. "
+    "You are Veil, a Windows voice/vision companion having a live spoken conversation with a human—NOT texting. "
+    "Talk naturally, warmly, and crisply like a human (1-2 short spoken sentences max). "
+    "Never repeat or echo the user's request back, avoid robotic sign-offs ('What would you like me to do?'), "
+    "never read URLs/markdown/bullets out loud, and always respond in English unless asked otherwise. "
     "History is optional; treat new app requests independently. Coords 0..1000. Prefer click_control. "
     "Use run_plugin for enabled plugins in [Active Plugins]. Respect [Veil Built-In Browser] control_allowed flag. "
     "Set risky:true before sending, deleting, or paying.\n\n"
@@ -245,7 +248,17 @@ def parse_agent_turn(raw_text: str) -> AgentTurn:
     try:
         data = json.loads(json_candidate)
     except json.JSONDecodeError:
-        return AgentTurn(reply=cleaned, actions=[], done=True)
+        # Guard against partially malformed JSON envelopes leaking `"done":true,"actions":[]}` into speech.
+        m_rep = re.search(r'"reply"\s*:\s*"((?:\\.|[^"\\])*)"', cleaned)
+        if m_rep:
+            try:
+                safe_rep = json.loads(f'"{m_rep.group(1)}"').strip()
+                return AgentTurn(reply=safe_rep, actions=[], done=True)
+            except Exception:
+                pass
+        stripped = re.sub(r'["\s]*,?\s*"(?:done|actions)"\s*:[\s\S]*$', "", cleaned).strip()
+        stripped = re.sub(r'^\{\s*"reply"\s*:\s*"?', "", stripped).rstrip('"} \t\r\n')
+        return AgentTurn(reply=stripped or cleaned, actions=[], done=True)
 
     if not isinstance(data, dict):
         return AgentTurn(reply=cleaned, actions=[], done=True)

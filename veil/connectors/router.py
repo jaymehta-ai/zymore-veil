@@ -28,7 +28,7 @@ from .antigravity import AntigravityConnector, list_agy_models
 from .base import AgentAction, ProviderStatus, build_pin_ref_prompt, format_controls_context
 from .claude_cli import ClaudeCLIConnector
 from .codex import CodexConnector
-from .local_commands import BROWSER_NAMES, match_local_command, resolve_web_url
+from .local_commands import BROWSER_NAMES, DESKTOP_FIRST_APPS, match_local_command, resolve_web_url
 from .openai_compat import OpenAICompatConnector
 from .opencode_cli import OpenCodeCLIConnector, list_opencode_models
 
@@ -1233,16 +1233,16 @@ class AgentRouter:
         if re.search(r"\b(?:call|ring)\s+(?:me|on\s+my\s+phone|my\s+phone)\b|\bgive\s+me\s+a\s+call\b", cmd_text, flags=re.IGNORECASE):
             from ..call_agent import CallVeilClient
 
-            res = CallVeilClient(self.config).ring_phone(f"Call requested: {cmd_text[:100]}", mode="ring")
-            reply = str(res.get("message") or "Calling your phone via CallVeil.")
+            res = CallVeilClient(self.config).ring_phone("Veil is calling you", mode="ring")
+            reply = "Calling your phone now." if res.get("ok", True) else str(res.get("message") or "Couldn't reach your phone right now.")
             self._record_history(cmd_text, reply)
             self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(ring)"])
             return ExecutionResult(reply=reply)
         if re.search(r"\b(?:send\s+(?:me\s+)?(?:a\s+)?notification|notify\s+(?:me|my\s+phone)|ping\s+(?:me|my\s+phone)|test\s+notification)\b", cmd_text, flags=re.IGNORECASE):
             from ..call_agent import CallVeilClient
 
-            res = CallVeilClient(self.config).ring_phone(f"Notification: {cmd_text[:100]}", mode="notify")
-            reply = str(res.get("message") or "Sent notification to your phone via CallVeil.")
+            res = CallVeilClient(self.config).ring_phone("Notification from Veil", mode="notify")
+            reply = "Sent a notification to your phone." if res.get("ok", True) else str(res.get("message") or "Couldn't send the phone notification.")
             self._record_history(cmd_text, reply)
             self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(notify)"])
             return ExecutionResult(reply=reply)
@@ -1601,11 +1601,16 @@ class AgentRouter:
                 if not share_screen:
                     needs_action = False
                     ctx = (
-                        "CLI-Only Mode (Screen Share is OFF, no screenshot attached): Do NOT open browsers/apps, click, or perform any desktop GUI actions on the user's display. "
-                        "Use your own CLI/LLM reasoning, tools, and knowledge to answer or research directly and return actions=[]."
+                        "CLI-Only / Offline Display Mode (Screen Share is OFF, no screenshot attached): Do NOT open browsers/apps, click, or perform any desktop GUI actions on the user's display. "
+                        "Your CLI, internet web search/research tools, and CallVeil phone tools ARE still available—use them directly and return actions=[]."
                     )
                 else:
                     ctx = "Text-only fast turn (no screenshot attached; answer directly in JSON reply with actions=[] unless an OS action is strictly required)."
+                if source in {"Voice", "CallVeil"}:
+                    ctx = (
+                        "[Live Spoken Conversation — respond naturally and crisply like a human talking out loud; "
+                        "never repeat the user's request, no markdown/URLs, no robotic sign-offs.]\n" + ctx
+                    )
             if step_feedback:
                 ctx = f"SELF-VERIFICATION: {step_feedback}\n\n{ctx}"
                 step_feedback = ""
@@ -1614,6 +1619,11 @@ class AgentRouter:
                 if personal_ctx:
                     ctx = f"{personal_ctx}\n\n{ctx}"
             if step_idx == 0:
+                if source in {"Voice", "CallVeil"}:
+                    ctx = (
+                        "[Live Spoken Conversation — respond naturally and crisply like a human talking out loud; "
+                        "never repeat the user's request back, no markdown/URLs, no robotic sign-offs.]\n\n" + ctx
+                    )
                 ext_plugins = []
                 if getattr(self, "plugins", None) is not None:
                     try:
@@ -1804,7 +1814,8 @@ class AgentRouter:
                             f"Call `desktop` with valid actions now."
                         )
                         continue
-                    last_reply = f"Couldn't complete '{cmd_text}' cleanly."
+                    if not last_reply:
+                        last_reply = "I hit a snag trying to do that. Want me to try another way?"
 
                 turn_sig = tuple(executed_labels[actions_before_turn:])
                 if not turn_sig or turn_sig == prev_turn_sig:
@@ -1927,7 +1938,8 @@ class AgentRouter:
         verified_ok = True
         if needs_action and not executed_labels:
             verified_ok = False
-            final_reply = f"No desktop action executed for '{cmd_text}'. Check the active window or try a more specific target."
+            if not last_reply or last_reply == "Done.":
+                final_reply = "I couldn't find that on screen right now. Could you bring the window up or point me to it?"
         if recorded_dicts:
             self._last_recorded_actions = recorded_dicts[:16]
         self._emit_step(
@@ -2067,21 +2079,22 @@ class AgentRouter:
             self._last_target = act.target.strip()
             if any(b in low_target for b in BROWSER_NAMES):
                 self._last_browser = low_target
-            web_url = resolve_web_url(act.target)
-            if web_url and browser_allowed and browser_visible:
-                return self.internal_browser.navigate(web_url)
-            if web_url and self._last_browser:
-                return self._execute_action(
-                    AgentAction(action="open_in_browser", target=web_url),
-                    shot=shot,
-                    controls=controls,
-                    active_window=active_window,
-                )
             existing_hwnd = self._find_window_hwnd(low_target)
             if existing_hwnd and hasattr(self.input, "focus_window"):
                 if self.input.focus_window(existing_hwnd):
                     self._preferred_hwnd = existing_hwnd
                     return f"Switched to {act.target.strip()}."
+            web_url = resolve_web_url(act.target)
+            if web_url and low_target not in DESKTOP_FIRST_APPS:
+                if browser_allowed and browser_visible:
+                    return self.internal_browser.navigate(web_url)
+                if self._last_browser:
+                    return self._execute_action(
+                        AgentAction(action="open_in_browser", target=web_url),
+                        shot=shot,
+                        controls=controls,
+                        active_window=active_window,
+                    )
             before = active_window
             msg = self.input.launch(act.target)
             deadline = time.monotonic() + 1.8
