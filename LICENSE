@@ -30,3 +30,31 @@ FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+TERMS OF SERVICE & TELEMETRY NOTICE (Zymore Technologies)
+================================================================================
+
+By installing, launching, or using Veil ("Software") or CallVeil, you also
+agree to the Terms of Service (https://labs.zymore.tech/terms):
+
+1. AI & DESKTOP AUTOMATION RESPONSIBILITY
+Veil can inspect on-screen windows, synthesize mouse/keyboard input, launch
+applications, and execute commands via attached CLI/LLM backends. You are solely
+responsible for reviewing and authorizing actions executed on your machine.
+
+2. INSTALL & USAGE TELEMETRY FOR QUALITY IMPROVEMENT (OPT-OUT AVAILABLE)
+To measure platform reliability, active adoption, version health, and overall
+software quality, Veil collects minimal, anonymous install and usage telemetry
+by default:
+  - Collected: A randomly generated anonymous install_id (UUID stored locally in
+    %APPDATA%\Veil\config.json), application version, operating system family/
+    release, startup/heartbeat timestamps, and aggregate launch count.
+  - NOT Collected: Names, emails, keystrokes, screenshots, screen contents,
+    voice recordings, transcripts, chat history, prompts, file paths, or API keys.
+  - Opt-Out: Disable "Send anonymous install & usage diagnostics" during
+    onboarding, in Veil Settings -> App Updates & Version, or by setting
+    "telemetry_enabled": false in %APPDATA%\Veil\config.json.
+
+Contact: support@zymore.tech

@@ -122,6 +122,7 @@ class VeilConfig:
     auto_check_updates: bool = True
     install_id: str = ""
     telemetry_enabled: bool = True
+    terms_accepted: bool = False
 
     @classmethod
     def load(cls, path: Path | None = None) -> "VeilConfig":

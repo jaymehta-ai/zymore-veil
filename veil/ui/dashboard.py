@@ -46,6 +46,7 @@ class _DashboardBridge(QObject):
     refresh_models_req = Signal()
     kill_task_req = Signal(str)
     save_context_req = Signal(str)
+    accept_onboarding_req = Signal(str)
     speech_mode_req = Signal(str)
     select_thread_req = Signal(str)
     search_memory_req = Signal(str)
@@ -167,6 +168,10 @@ class _DashboardBridge(QObject):
         self.save_context_req.emit(payload)
 
     @Slot(str)
+    def on_accept_onboarding(self, payload: str) -> None:
+        self.accept_onboarding_req.emit(payload)
+
+    @Slot(str)
     def on_select_speech_mode(self, mode: str) -> None:
         self.speech_mode_req.emit(mode)
 
@@ -238,6 +243,7 @@ class DashboardDialog(QWidget):
     refresh_models_requested = Signal()
     kill_task_requested = Signal(str)
     context_saved = Signal(str)
+    onboarding_accepted = Signal(str)
     speech_mode_changed = Signal(str)
     thread_selected = Signal(str)
     memory_search_requested = Signal(str)
@@ -336,6 +342,7 @@ class DashboardDialog(QWidget):
         self._bridge.refresh_models_req.connect(self.refresh_models_requested.emit)
         self._bridge.kill_task_req.connect(self.kill_task_requested.emit)
         self._bridge.save_context_req.connect(self.context_saved.emit)
+        self._bridge.accept_onboarding_req.connect(self.onboarding_accepted.emit)
         self._bridge.speech_mode_req.connect(self.speech_mode_changed.emit)
         self._bridge.select_thread_req.connect(self.thread_selected.emit)
         self._bridge.search_memory_req.connect(self.memory_search_requested.emit)
@@ -485,6 +492,9 @@ class DashboardDialog(QWidget):
             "phone": getattr(config, "profile_phone", ""),
             "personal_context": getattr(config, "personal_context", ""),
             "speech_mode": getattr(config, "speech_mode", "all"),
+            "user_nickname": getattr(config, "user_nickname", ""),
+            "telemetry_enabled": bool(getattr(config, "telemetry_enabled", True)),
+            "terms_accepted": bool(getattr(config, "terms_accepted", False)),
         }
         self._context_payload = payload
         if self._page_ready:

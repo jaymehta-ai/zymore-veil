@@ -556,6 +556,7 @@ class VeilApplication:
         self.dashboard.refresh_models_requested.connect(self._refresh_workspace_models)
         self.dashboard.kill_task_requested.connect(self.kill_task_by_id)
         self.dashboard.context_saved.connect(self._on_workspace_context_saved)
+        self.dashboard.onboarding_accepted.connect(self._on_workspace_onboarding_accepted)
         self.dashboard.speech_mode_changed.connect(self._on_workspace_speech_mode_changed)
         self.dashboard.thread_selected.connect(self._on_workspace_thread_selected)
         self.dashboard.memory_search_requested.connect(self._on_workspace_memory_search)
@@ -1030,6 +1031,21 @@ class VeilApplication:
         )
         self.dashboard.refresh_macros()
         self.bar.show_reply(f"Saved zero-LLM macro '{saved.name}'.")
+
+    def _on_workspace_onboarding_accepted(self, raw_json: str) -> None:
+        try:
+            d = json.loads(raw_json or "{}")
+        except json.JSONDecodeError:
+            d = {}
+        nick = str(d.get("user_nickname") or "").strip()
+        if nick:
+            self.config.user_nickname = nick
+        self.config.telemetry_enabled = bool(d.get("telemetry_enabled", True))
+        self.config.terms_accepted = bool(d.get("terms_accepted", True))
+        self.config.save()
+        self.dashboard.set_context_state(self.config)
+        if self.config.telemetry_enabled:
+            send_heartbeat(self.config, event="startup", async_send=True)
 
     def _on_workspace_context_saved(self, raw_json: str) -> None:
         try:

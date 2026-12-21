@@ -1278,6 +1278,28 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     document.getElementById('ctxPhone').value = ctx.phone || '';
     document.getElementById('ctxNotes').value = ctx.personal_context || '';
     setSpeechModeUI(ctx.speech_mode || 'all');
+    const onboardModal = document.getElementById('onboardingModal');
+    if (onboardModal) {
+      const nickInput = document.getElementById('onboardNickname');
+      const telCheck = document.getElementById('onboardTelemetry');
+      if (nickInput && !nickInput.value) nickInput.value = ctx.user_nickname || '';
+      if (telCheck) telCheck.checked = ctx.telemetry_enabled !== false;
+      onboardModal.style.display = ctx.terms_accepted ? 'none' : 'flex';
+    }
+  }
+
+  function submitOnboarding() {
+    const nick = (document.getElementById('onboardNickname')?.value || '').trim();
+    const tel = !!document.getElementById('onboardTelemetry')?.checked;
+    const modal = document.getElementById('onboardingModal');
+    if (modal) modal.style.display = 'none';
+    if (window.dashBridge && dashBridge.on_accept_onboarding) {
+      dashBridge.on_accept_onboarding(JSON.stringify({
+        user_nickname: nick,
+        telemetry_enabled: tel,
+        terms_accepted: true
+      }));
+    }
   }
 
   let _ctxSaveTimer = null;
@@ -1841,6 +1863,34 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     });
   });
 </script>
+  <div id="onboardingModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(5,5,7,0.82); backdrop-filter:blur(8px); align-items:center; justify-content:center; padding:24px;">
+    <div style="width:min(560px, 100%); background:var(--panel, #0e1015); color:var(--text, #f4f4f6); border:1px solid var(--border, rgba(255,255,255,0.14)); border-radius:16px; padding:24px; display:flex; flex-direction:column; gap:14px; box-shadow:0 24px 64px rgba(0,0,0,0.5);">
+      <div style="display:flex; align-items:center; justify-content:space-between;">
+        <div>
+          <div style="font-size:11px; letter-spacing:0.08em; text-transform:uppercase; opacity:0.65;">Welcome to Veil</div>
+          <h2 style="margin:4px 0 0; font-size:20px;">Onboarding &amp; Terms of Service</h2>
+        </div>
+      </div>
+      <div>
+        <label for="onboardNickname" style="display:block; font-size:12px; opacity:0.8; margin-bottom:6px;">What should Veil call you?</label>
+        <input id="onboardNickname" type="text" placeholder="e.g. Jay" style="width:100%; padding:9px 12px; border-radius:8px; border:1px solid var(--border, rgba(255,255,255,0.16)); background:rgba(255,255,255,0.04); color:inherit; font-size:13px;" />
+      </div>
+      <div style="max-height:190px; overflow-y:auto; padding:12px; border-radius:10px; border:1px solid var(--border, rgba(255,255,255,0.12)); background:rgba(0,0,0,0.22); font-size:12px; line-height:1.58; opacity:0.9;">
+        <strong>1. Personal Non-Commercial License:</strong> Veil is provided by Zymore Technologies (Jay Abhay Mehta) strictly for personal, non-commercial desktop use, research, and evaluation.<br/><br/>
+        <strong>2. Desktop Automation &amp; AI Disclaimers:</strong> Veil can inspect on-screen windows, synthesize input, and invoke attached CLI/LLM backends. You are responsible for reviewing and authorizing actions executed on your machine. Software is provided &ldquo;AS IS&rdquo;.<br/><br/>
+        <strong>3. CallVeil &amp; Third-Party Credentials:</strong> Your API keys remain local. CallVeil signaling uses your locally generated <code>device_id</code> and <code>call_secret</code>.<br/><br/>
+        <strong>4. Install &amp; Usage Telemetry (Opt-Out Available):</strong> For quality improvement and reliability metrics, Veil collects a random anonymous <code>install_id</code>, app version, OS version, and launch/heartbeat timestamps by default. We never collect prompts, screenshots, audio, transcripts, files, or API keys.
+      </div>
+      <label style="display:flex; align-items:flex-start; gap:10px; font-size:12.5px; cursor:pointer; line-height:1.45;">
+        <input id="onboardTelemetry" type="checkbox" checked style="margin-top:2px;" />
+        <span>Send anonymous install &amp; usage diagnostics for quality improvement (you can opt out anytime here or in Settings).</span>
+      </label>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:4px;">
+        <a href="https://labs.zymore.tech/terms" target="_blank" style="font-size:12px; color:inherit; opacity:0.75; text-decoration:underline;">Full Terms of Service</a>
+        <button type="button" onclick="submitOnboarding()" style="padding:9px 18px; border-radius:9px; border:none; background:#ffffff; color:#09090b; font-weight:600; font-size:13px; cursor:pointer;">Accept &amp; Continue</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
 """
