@@ -13,7 +13,7 @@ from ..config import default_config_dir
 
 # Common Whisper phonetic approximations for default/popular agent names.
 _PHONETIC_ALIASES: dict[str, tuple[str, ...]] = {
-    "veil": ("veil", "whale", "vail", "vale", "veal", "weil", "bail", "well"),
+    "veil": ("veil", "whale", "vail", "vale", "veal", "weil", "bail", "well", "will", "wail", "fail", "veils", "veil's", "wheel", "bell", "bill", "we'll"),
     "jarvis": ("jarvis", "jarvus", "jervis", "garvis", "charvis", "jar vis", "jarvis's"),
     "friday": ("friday", "fri day", "freeday", "frida", "fridays", "friday's", "fray"),
 }
@@ -225,17 +225,36 @@ class WakeEnrollmentStore:
             self._save()
         return {"wake_word": key, "samples": len(vecs), "aliases": aliases}
 
-    def matches_audio(self, wake_word: str, wav_bytes: bytes, threshold: float = 0.90) -> bool:
+    def matches_audio(self, wake_word: str, wav_bytes: bytes, threshold: float = 0.82) -> bool:
         entry = self._data.get(normalize_wake_word(wake_word))
         if not entry or not entry.get("centroid"):
             return False
-        vec = extract_voice_fingerprint(wav_bytes)
-        if vec is None:
-            return False
         centroid = np.asarray(entry["centroid"], dtype=np.float32)
-        if centroid.shape != vec.shape:
-            return False
-        return float(np.dot(vec, centroid)) >= float(threshold)
+        for cand_wav in (wav_bytes,):
+            vec = extract_voice_fingerprint(cand_wav)
+            if vec is not None and centroid.shape == vec.shape and float(np.dot(vec, centroid)) >= float(threshold):
+                return True
+        # Also check the leading ~1.2s prefix in case a full command followed the wake word
+        try:
+            import io, wave
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                sr = wf.getframerate()
+                nch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                prefix_frames = wf.readframes(int(sr * 1.25))
+            if prefix_frames and len(prefix_frames) < len(wav_bytes) - 64:
+                pbuf = io.BytesIO()
+                with wave.open(pbuf, "wb") as pwf:
+                    pwf.setnchannels(nch)
+                    pwf.setsampwidth(sw)
+                    pwf.setframerate(sr)
+                    pwf.writeframes(prefix_frames)
+                pvec = extract_voice_fingerprint(pbuf.getvalue())
+                if pvec is not None and centroid.shape == pvec.shape and float(np.dot(pvec, centroid)) >= float(threshold):
+                    return True
+        except Exception:
+            pass
+        return False
 
     def status(self, wake_word: str) -> dict[str, object]:
         entry = self._data.get(normalize_wake_word(wake_word)) or {}

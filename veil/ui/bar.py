@@ -169,6 +169,7 @@ class FloatingBar(QWidget):
         self._listening = False  # True = active interactive Siri mode inside the pill
         self._thinking = False
         self._speaking = False
+        self._has_subtitle = False
         self._mode = "island"
         self._bar_style = "pet"
         self._card_opened_by_user = False
@@ -276,17 +277,17 @@ class FloatingBar(QWidget):
 
     def _resize_for_mode(self, mode: str, height_hint: int | None = None, recenter: bool = True) -> None:
         prev_center_x = self.x() + self.width() // 2 if self.isVisible() else None
-        # Subtitle slot (41px) sits cleanly above the pill so subtitles never shift the bar.
-        slot_h = 41
+        show_sub = bool(self._speaking or getattr(self, "_has_subtitle", False))
+        slot_h = 68 if show_sub else 41
         if mode in {"island", "listening", "thinking"} and getattr(self, "_bar_style", "pet") == "pet":
-            w, h = (356 if self._speaking else 114), 88
+            w, h = (356, 56 + slot_h) if show_sub else (114, 88)
         elif mode == "island":
-            w, h = (356 if self._speaking else 196), 38 + slot_h
+            w, h = (356 if show_sub else 196), 38 + slot_h
         elif mode == "listening":
             # Same capsule pill shape, slightly wider for Siri wave + agent countdown text (no tall circle!)
-            w, h = (356 if self._speaking else 256), 42 + slot_h
+            w, h = (356 if show_sub else 256), 42 + slot_h
         elif mode == "thinking":
-            w, h = (356 if self._speaking else 306), 44 + slot_h
+            w, h = (356 if show_sub else 306), 44 + slot_h
         else:
             w = 456
             h = max(192, min(560, height_hint or 212))
@@ -422,6 +423,7 @@ class FloatingBar(QWidget):
         clean = (text or "").strip()
         if self._speaking:
             return
+        self._has_subtitle = bool(clean)
         prefix = "Dictating: " if self._dictation else "Heard: "
         self._run_js(
             f"setSpeakingSubtitle({json.dumps(bool(clean))}, {json.dumps(prefix + clean if clean else '')})"
@@ -430,6 +432,7 @@ class FloatingBar(QWidget):
 
     def set_speaking(self, speaking: bool, text: str = "") -> None:
         self._speaking = speaking
+        self._has_subtitle = bool(speaking and (text or "").strip())
         self._run_js(f"setSpeakingSubtitle({json.dumps(speaking)}, {json.dumps(text)})")
         self._resize_for_mode(self._mode)
         self._sync_flags()

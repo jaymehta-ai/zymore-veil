@@ -2001,7 +2001,8 @@ class VeilApplication:
             wake_needed = self.config.wake_word_enabled and time.monotonic() > self._wake_active_until
             if wake_needed:
                 wake_target = self.config.effective_wake_word
-                aliases = getattr(self.config, "wake_word_aliases", [])
+                enrolled_aliases = list(self.wake_store.status(wake_target).get("aliases") or [])
+                aliases = list(dict.fromkeys(list(getattr(self.config, "wake_word_aliases", []) or []) + enrolled_aliases))
                 wm = match_wake_word(transcript, wake_target, enabled=True, extra_aliases=aliases)
                 if not wm.matched and wake_target.lower() != "veil":
                     wm = match_wake_word(transcript, "Veil", enabled=True, extra_aliases=aliases)

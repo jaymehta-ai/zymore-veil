@@ -89,14 +89,26 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     100% { transform: scaleY(1.0); opacity: 1.0; }
   }
 
+  .subtitle-pill {
+    max-width: 344px;
+    padding: 6px 12px;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
   .subtitle-text {
     font-size: 11.5px;
     font-weight: 500;
+    line-height: 1.32;
     letter-spacing: -0.005em;
     color: #F1F5F9;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    word-break: break-word;
+    max-height: 54px;
+    overflow-y: auto;
   }
 
   /* ── UNIFIED DYNAMIC ISLAND PILL (IDLE & IN-BAR SIRI INTERACTIVE MODE) ─── */
@@ -141,8 +153,10 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   }
 
   html[data-bar-style="pet"] .subtitle-slot {
-    height: 22px;
-    margin-bottom: 4px;
+    height: auto;
+    min-height: 22px;
+    max-height: 64px;
+    margin-bottom: 6px;
   }
 
   /* Zymore Buddy (Companion) mode */
@@ -205,6 +219,13 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   .island-pill.interactive .pet-avatar .buddy-eye {
     height: 15px;
     background: #FFFBEB;
+  }
+  .island-pill.thinking .pet-avatar .buddy-eye {
+    animation: petThinkPulse 700ms ease-in-out infinite alternate;
+  }
+  @keyframes petThinkPulse {
+    from { opacity: 1; transform: scaleY(1); }
+    to { opacity: 0.45; transform: scaleY(0.55); }
   }
   html[data-bar-style="pet"] .pet-avatar {
     display: inline-flex;
@@ -871,9 +892,10 @@ function liveTitleText(who) {
 
 function setMode(mode, text) {
   currentMode = mode;
-  const inPill = mode === "island" || mode === "listening";
+  const inPill = mode === "island" || mode === "listening" || (barStyle === "pet" && mode === "thinking");
   islandRow.style.display = inPill ? "flex" : "none";
   islandPill.classList.toggle("interactive", mode === "listening");
+  islandPill.classList.toggle("thinking", barStyle === "pet" && mode === "thinking");
   islandPill.classList.toggle("warn", mode === "listening" && !!state.idle_warning);
   thinkingRow.style.display = mode === "thinking" ? "flex" : "none";
   glassCard.style.display = (mode === "popover" || mode === "reply") ? "flex" : "none";
