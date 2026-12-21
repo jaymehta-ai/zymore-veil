@@ -158,46 +158,38 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     width: 28px;
     height: 28px;
   }
-  html[data-bar-style="pet"] .island-pill,
-  html[data-bar-style="aqua"] .island-pill,
-  html[data-bar-style="pikachu"] .island-pill,
-  html[data-bar-style="jigglypuff"] .island-pill,
-  html[data-bar-style="charizard"] .island-pill {
-    min-width: 60px;
-    max-width: 60px;
-    width: 60px;
-    height: 60px;
+  html[data-bar-style="pet"] .island-pill {
+    min-width: 62px;
+    max-width: 62px;
+    width: 62px;
+    height: 62px;
     padding: 0;
     justify-content: center;
     border-radius: 50%;
-    background: #0A0A0A;
-    border: 1.5px solid rgba(255, 255, 255, 0.28);
+    background: transparent;
+    border: none;
+    box-shadow: none;
   }
   html[data-bar-style="pet"] .island-pill .island-left,
-  html[data-bar-style="aqua"] .island-pill .island-left,
-  html[data-bar-style="pikachu"] .island-pill .island-left,
-  html[data-bar-style="jigglypuff"] .island-pill .island-left,
-  html[data-bar-style="charizard"] .island-pill .island-left,
-  html[data-bar-style="pet"] .island-pill .status-dots,
-  html[data-bar-style="aqua"] .island-pill .status-dots,
-  html[data-bar-style="pikachu"] .island-pill .status-dots,
-  html[data-bar-style="jigglypuff"] .island-pill .status-dots,
-  html[data-bar-style="charizard"] .island-pill .status-dots {
+  html[data-bar-style="pet"] .island-pill .status-dots {
     display: none;
   }
   .pet-avatar {
     display: none;
-    width: 52px;
-    height: 52px;
+    width: 58px;
+    height: 58px;
     align-items: center;
     justify-content: center;
     animation: petFloat 3.2s ease-in-out infinite;
   }
-  html[data-bar-style="pet"] .pet-avatar,
-  html[data-bar-style="aqua"] .pet-avatar,
-  html[data-bar-style="pikachu"] .pet-avatar,
-  html[data-bar-style="jigglypuff"] .pet-avatar,
-  html[data-bar-style="charizard"] .pet-avatar {
+  .pet-avatar img {
+    width: 58px;
+    height: 58px;
+    object-fit: contain;
+    border-radius: 50%;
+    pointer-events: none;
+  }
+  html[data-bar-style="pet"] .pet-avatar {
     display: inline-flex;
   }
   .island-pill.interactive .pet-avatar {
@@ -1199,20 +1191,19 @@ window.addEventListener("mouseup", () => {
   dragging = false;
 });
 
-const PET_SVGS = {
-  pet: `<svg viewBox="0 0 64 64" width="48" height="48"><path d="M16 54 C14 34, 18 14, 32 14 C46 14, 50 34, 48 54 Z" fill="#F2E4D2"/><rect x="21" y="21" width="22" height="16" rx="8" fill="#FBE8D3"/><circle class="pet-eye" cx="27" cy="28" r="2.2" fill="#18181B"/><circle class="pet-eye" cx="37" cy="28" r="2.2" fill="#18181B"/><ellipse cx="24" cy="31" rx="2.5" ry="1.4" fill="#FDA4AF" opacity="0.65"/><ellipse cx="40" cy="31" rx="2.5" ry="1.4" fill="#FDA4AF" opacity="0.65"/><path d="M29 31.5 Q32 34 35 31.5" stroke="#18181B" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>`,
-  aqua: `<svg viewBox="0 0 64 64" width="48" height="48"><path d="M32 16 Q32 9 35 7" stroke="#5EEAD4" stroke-width="2.5" fill="none" stroke-linecap="round"/><circle cx="35" cy="7" r="4" fill="#FACC15"/><circle cx="32" cy="37" r="19" fill="#6EE7B7"/><ellipse cx="32" cy="41" rx="13" ry="11" fill="#A7F3D0" opacity="0.55"/><circle class="pet-eye" cx="25.5" cy="34" r="3" fill="#0F172A"/><circle class="pet-eye" cx="38.5" cy="34" r="3" fill="#0F172A"/><circle cx="24.5" cy="33" r="1" fill="#FFF"/><circle cx="37.5" cy="33" r="1" fill="#FFF"/><ellipse cx="21" cy="39" rx="3" ry="1.6" fill="#FB7185" opacity="0.6"/><ellipse cx="43" cy="39" rx="3" ry="1.6" fill="#FB7185" opacity="0.6"/><path d="M29 39 Q32 42 35 39" stroke="#0F172A" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>`,
-  pikachu: `<svg viewBox="0 0 64 64" width="48" height="48"><polygon points="15,24 10,8 24,18" fill="#FACC15"/><polygon points="12,13 10,8 16,12" fill="#18181B"/><polygon points="49,24 54,8 40,18" fill="#FACC15"/><polygon points="52,13 54,8 48,12" fill="#18181B"/><circle cx="32" cy="36" r="18" fill="#FACC15"/><circle class="pet-eye" cx="25" cy="33" r="2.7" fill="#18181B"/><circle class="pet-eye" cx="39" cy="33" r="2.7" fill="#18181B"/><circle cx="24.2" cy="32" r="0.9" fill="#FFF"/><circle cx="38.2" cy="32" r="0.9" fill="#FFF"/><circle cx="20" cy="39" r="3.4" fill="#EF4444"/><circle cx="44" cy="39" r="3.4" fill="#EF4444"/><path d="M29.5 38 Q32 40.5 34.5 38" stroke="#18181B" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>`,
-  jigglypuff: `<svg viewBox="0 0 64 64" width="48" height="48"><polygon points="16,24 12,11 26,18" fill="#FBCFE8"/><polygon points="48,24 52,11 38,18" fill="#FBCFE8"/><circle cx="32" cy="36" r="19" fill="#F9A8D4"/><path d="M31 19 Q36 13 38 19 Q36 24 31 23" fill="#FBCFE8" stroke="#EC4899" stroke-width="1.2"/><circle class="pet-eye" cx="24.5" cy="34" r="4.2" fill="#FFF"/><circle class="pet-eye" cx="39.5" cy="34" r="4.2" fill="#FFF"/><circle cx="24.5" cy="34" r="2.7" fill="#06B6D4"/><circle cx="39.5" cy="34" r="2.7" fill="#06B6D4"/><circle cx="23.5" cy="32.8" r="1" fill="#FFF"/><circle cx="38.5" cy="32.8" r="1" fill="#FFF"/><path d="M29.5 41 Q32 43.5 34.5 41" stroke="#831843" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>`,
-  charizard: `<svg viewBox="0 0 64 64" width="48" height="48"><polygon points="20,21 16,10 26,17" fill="#FB923C"/><polygon points="44,21 48,10 38,17" fill="#FB923C"/><circle cx="32" cy="36" r="18" fill="#FB923C"/><ellipse cx="32" cy="43" rx="12" ry="9" fill="#FDE68A"/><circle class="pet-eye" cx="25.5" cy="32" r="2.8" fill="#0F172A"/><circle class="pet-eye" cx="38.5" cy="32" r="2.8" fill="#0F172A"/><circle cx="24.7" cy="31" r="0.9" fill="#FFF"/><circle cx="37.7" cy="31" r="0.9" fill="#FFF"/><path d="M28 38.5 Q32 41 36 38.5" stroke="#7C2D12" stroke-width="1.7" fill="none" stroke-linecap="round"/><path d="M51 47 Q57 42 54 35 Q50 40 48 45 Z" fill="#F97316"/><circle cx="53" cy="38" r="2.5" fill="#FACC15"/></svg>`
-};
+const FALLBACK_BUDDY_SVG = `<svg viewBox="0 0 64 64" width="54" height="54"><circle cx="32" cy="32" r="28" fill="#18181B" stroke="#3F3F46" stroke-width="2"/><path d="M18 52 C16 35, 20 17, 32 17 C44 17, 48 35, 46 52 Z" fill="#F2E4D2"/><rect x="22" y="23" width="20" height="15" rx="7.5" fill="#FBE8D3"/><circle class="pet-eye" cx="28" cy="30" r="2.1" fill="#18181B"/><circle class="pet-eye" cx="36" cy="30" r="2.1" fill="#18181B"/><ellipse cx="25" cy="33" rx="2.3" ry="1.3" fill="#FDA4AF" opacity="0.65"/><ellipse cx="39" cy="33" rx="2.3" ry="1.3" fill="#FDA4AF" opacity="0.65"/><path d="M29.5 33.5 Q32 36 34.5 33.5" stroke="#18181B" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>`;
 
-function setBarStyle(style) {
-  const valid = ["island", "orb", "pet", "aqua", "pikachu", "jigglypuff", "charizard"];
-  const s = valid.includes(style) ? style : "island";
+function setBarStyle(style, buddyUrl) {
+  const s = ["island", "orb", "pet"].includes(style) ? style : "island";
   document.documentElement.setAttribute("data-bar-style", s);
   const host = document.getElementById("petAvatar");
-  if (host) host.innerHTML = PET_SVGS[s] || "";
+  if (host) {
+    if (s === "pet") {
+      host.innerHTML = buddyUrl ? `<img src="${buddyUrl}" alt="Zymore Buddy" />` : FALLBACK_BUDDY_SVG;
+    } else {
+      host.innerHTML = "";
+    }
+  }
 }
 
 new QWebChannel(qt.webChannelTransport, (channel) => {

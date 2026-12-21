@@ -246,10 +246,21 @@ class FloatingBar(QWidget):
 
     def set_bar_style(self, style: str) -> None:
         clean = (style or "island").strip().lower()
-        if clean not in {"island", "orb", "pet", "aqua", "pikachu", "jigglypuff", "charizard"}:
+        if clean not in {"island", "orb", "pet"}:
             clean = "island"
         self._bar_style = clean
-        self._run_js(f"setBarStyle({json.dumps(clean)})")
+        buddy_url = ""
+        if clean == "pet":
+            try:
+                import base64
+                from ..resources import find_resource
+
+                p = find_resource("veil/assets/zymore_buddy.png")
+                if p and p.is_file():
+                    buddy_url = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode("ascii")
+            except Exception:
+                buddy_url = ""
+        self._run_js(f"setBarStyle({json.dumps(clean)}, {json.dumps(buddy_url)})")
         self._resize_for_mode(self._mode, recenter=False)
 
     def _sync_flags(self) -> None:

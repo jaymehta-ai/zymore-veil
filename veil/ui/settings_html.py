@@ -702,17 +702,13 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
-            <div class="row-label">Floating Bar Appearance</div>
-            <div class="row-sub">Dynamic Island Bar, Siri-style Side Circle, or Cute Companion Pet</div>
+            <div class="row-label">Zymore Floating Style</div>
+            <div class="row-sub">Choose Zymore Capsule, Zymore Pulse orb, or Zymore Buddy companion</div>
           </div>
           <select id="bar_style">
-            <option value="island">Dynamic Island Bar</option>
-            <option value="orb">Siri Circle (Side Orb)</option>
-            <option value="pet">Fluffy Companion (Muse Pod)</option>
-            <option value="aqua">Aqua Bot (Cute Orb)</option>
-            <option value="pikachu">Baby Pikachu</option>
-            <option value="jigglypuff">Baby Jigglypuff</option>
-            <option value="charizard">Baby Charizard</option>
+            <option value="island">Zymore Capsule (Bar)</option>
+            <option value="orb">Zymore Pulse (Side Orb)</option>
+            <option value="pet">Zymore Buddy (Companion)</option>
           </select>
         </div>
         <div class="row">

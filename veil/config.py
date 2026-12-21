@@ -110,7 +110,7 @@ class VeilConfig:
     start_hidden: bool = False
     open_dashboard_on_start: bool = True  # Open full chat/workspace dashboard when Veil launches
     ui_style: str = "obsidian"  # obsidian (Dark B&W) | paper (Light B&W) | midnight (Slate Dark) | contrast (OLED Black)
-    bar_style: str = "island"  # island | orb | pet | aqua | pikachu | jigglypuff | charizard
+    bar_style: str = "island"  # island (Zymore Capsule) | orb (Zymore Pulse) | pet (Zymore Buddy)
     permission_mode: str = "auto"  # turbo | auto | request_review
     confirm_risky_actions: bool = True
     hardware_override_pause: bool = True  # Abort loop immediately if physical mouse/double-Esc intervenes

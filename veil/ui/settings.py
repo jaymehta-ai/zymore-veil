@@ -349,7 +349,7 @@ class SettingsDialog(QWidget):
         us = str(d.get("ui_style") or "obsidian").strip().lower()
         self._config.ui_style = us if us in {"obsidian", "paper", "midnight", "contrast"} else "obsidian"
         bs = str(d.get("bar_style") or "island").strip().lower()
-        self._config.bar_style = bs if bs in {"island", "orb", "pet", "aqua", "pikachu", "jigglypuff", "charizard"} else "island"
+        self._config.bar_style = bs if bs in {"island", "orb", "pet"} else "island"
         self._config.redact_pii_in_history = bool(d.get("redact_pii_in_history", True))
         self._config.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", True))
         self._config.update_manifest_url = str(d.get("update_manifest_url") or "").strip()
