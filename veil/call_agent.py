@@ -76,7 +76,11 @@ def decode_audio_to_wav16k(audio_bytes: bytes, mime: str = "") -> bytes:
 
         fmt = "webm" if "webm" in (mime or "").lower() else None
         pcm_parts: list[np.ndarray] = []
-        with av.open(io.BytesIO(audio_bytes), format=fmt) as container:
+        try:
+            container = av.open(io.BytesIO(audio_bytes), format=fmt)
+        except Exception:
+            container = av.open(io.BytesIO(audio_bytes))
+        with container:
             stream = next((s for s in container.streams if s.type == "audio"), None)
             if stream is None:
                 return b""
@@ -275,8 +279,14 @@ class CallVeilClient:
                     elif mtype == "voice_text" and self.on_voice_text:
                         txt = str(msg.get("text") or "").strip()
                         if txt:
-                            reply, tts_bytes = await asyncio.to_thread(self.on_voice_text, txt)
-                            await ws.send(json.dumps({"type": "agent_reply", "text": reply}))
+                            try:
+                                reply, tts_bytes = await asyncio.to_thread(self.on_voice_text, txt)
+                            except Exception:
+                                reply, tts_bytes = "", b""
+                            if reply:
+                                await ws.send(json.dumps({"type": "agent_reply", "text": reply}))
+                            else:
+                                await ws.send(json.dumps({"type": "turn_ack"}))
                             if tts_bytes:
                                 await ws.send(json.dumps({
                                     "type": "tts_audio",
@@ -288,11 +298,16 @@ class CallVeilClient:
                         mime = str(msg.get("mime") or "audio/webm")
                         if b64:
                             raw_audio = base64.b64decode(b64)
-                            u_txt, reply, tts_bytes = await asyncio.to_thread(self.on_voice_audio, raw_audio, mime)
+                            try:
+                                u_txt, reply, tts_bytes = await asyncio.to_thread(self.on_voice_audio, raw_audio, mime)
+                            except Exception:
+                                u_txt, reply, tts_bytes = "", "", b""
                             if u_txt:
                                 await ws.send(json.dumps({"type": "user_transcript", "text": u_txt}))
                             if reply:
                                 await ws.send(json.dumps({"type": "agent_reply", "text": reply}))
+                            else:
+                                await ws.send(json.dumps({"type": "turn_ack"}))
                             if tts_bytes:
                                 await ws.send(json.dumps({
                                     "type": "tts_audio",

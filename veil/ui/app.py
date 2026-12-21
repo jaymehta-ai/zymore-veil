@@ -1835,6 +1835,10 @@ class VeilApplication:
         self._pending_update = info
         msg = f"Update available: v{info.version} (current v{__version__})"
         self.settings_win.set_update_status(msg, True)
+        if silent_auto and can_use_patch(info):
+            self.bar.show_reply(f"Installing Veil v{info.version} patch…")
+            self.install_pending_update()
+            return
         if not self.settings_win.isVisible() and self.bar.isVisible():
             self.bar.show_reply(f"{msg}. Open Settings → App Updates to install.")
 
