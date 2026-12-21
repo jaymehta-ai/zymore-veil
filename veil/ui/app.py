@@ -976,6 +976,19 @@ class VeilApplication:
             self._safe_emit(self.bridge.status_text, "Stopping active task from CallVeil phone…")
             QTimer.singleShot(0, self.cancel_active_task)
             return self._callveil_pc_state()
+        if msg.get("action") == "reset_session":
+            def _do_reset() -> None:
+                self.router.reset_session()
+                if getattr(self.router, "memory", None) is not None:
+                    try:
+                        self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                        self.dashboard.set_thread_messages([], self.router.active_thread_id)
+                    except Exception:
+                        pass
+                self._safe_emit(self.bridge.status_text, "Started fresh context from CallVeil phone.")
+
+            QTimer.singleShot(0, _do_reset)
+            return self._callveil_pc_state()
         changed = False
         if "exec_mode" in msg and str(msg["exec_mode"]).lower() in {"hybrid", "streaming", "offline"}:
             em = str(msg["exec_mode"]).lower()
