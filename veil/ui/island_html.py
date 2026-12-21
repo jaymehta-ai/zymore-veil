@@ -140,71 +140,68 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     min-width: 204px;
   }
 
-  /* Siri Circle & Cute Companion Pet modes */
-  html[data-bar-style="orb"] .island-pill {
+  html[data-bar-style="pet"] .subtitle-slot {
+    height: 22px;
+    margin-bottom: 4px;
+  }
+
+  /* Zymore Buddy (Companion) mode */
+  html[data-bar-style="pet"] .island-pill {
     min-width: 52px;
     max-width: 52px;
     width: 52px;
     height: 52px;
     padding: 0;
     justify-content: center;
-    border-radius: 50%;
-  }
-  html[data-bar-style="orb"] .island-pill .island-title,
-  html[data-bar-style="orb"] .island-pill .status-dots {
-    display: none;
-  }
-  html[data-bar-style="orb"] .island-pill .mini-orb {
-    width: 28px;
-    height: 28px;
-  }
-  html[data-bar-style="pet"] .island-pill {
-    min-width: 62px;
-    max-width: 62px;
-    width: 62px;
-    height: 62px;
-    padding: 0;
-    justify-content: center;
-    border-radius: 50%;
-    background: transparent;
-    border: none;
+    border-radius: 16px;
+    background: #0A0A0A;
+    border: 1.5px solid rgba(255, 255, 255, 0.26);
     box-shadow: none;
   }
+  html[data-bar-style="pet"] .island-pill:hover {
+    transform: none;
+  }
+  html[data-bar-style="pet"] .island-pill.interactive {
+    height: 52px;
+    min-width: 52px;
+    max-width: 52px;
+  }
   html[data-bar-style="pet"] .island-pill .island-left,
-  html[data-bar-style="pet"] .island-pill .status-dots {
-    display: none;
+  html[data-bar-style="pet"] .island-pill .status-dots,
+  html[data-bar-style="pet"] .thinking-row {
+    display: none !important;
+  }
+  html[data-bar-style="pet"] .island-row {
+    display: flex !important;
   }
   .pet-avatar {
     display: none;
-    width: 58px;
-    height: 58px;
+    width: 34px;
+    height: 22px;
     align-items: center;
-    justify-content: center;
-    animation: petFloat 3.2s ease-in-out infinite;
+    justify-content: space-between;
+    padding: 0 3px;
   }
-  .pet-avatar img {
-    width: 58px;
-    height: 58px;
-    object-fit: contain;
-    border-radius: 50%;
-    pointer-events: none;
+  .pet-avatar .buddy-eye {
+    width: 8px;
+    height: 13px;
+    border-radius: 999px;
+    background: #FAFAFA;
+    transition: background 180ms ease, height 180ms ease, transform 120ms ease;
+  }
+  .pet-avatar .buddy-eye.closed {
+    transform: scaleY(0.14);
+  }
+  .island-pill.interactive .pet-avatar .buddy-eye {
+    height: 15px;
+    background: #FFFBEB;
   }
   html[data-bar-style="pet"] .pet-avatar {
     display: inline-flex;
   }
   .island-pill.interactive .pet-avatar {
-    transform: scale(1.06);
-    filter: drop-shadow(0 0 8px rgba(250, 250, 250, 0.45));
+    transform: scale(1.04);
   }
-  @keyframes petFloat {
-    0%, 100% { transform: translateY(0px); }
-    50% { transform: translateY(-2px); }
-  }
-  @keyframes petBlink {
-    0%, 92%, 100% { transform: scaleY(1); }
-    96% { transform: scaleY(0.15); }
-  }
-  .pet-eye { transform-origin: center; transform-box: fill-box; animation: petBlink 4.2s infinite; }
     max-width: 244px;
     padding: 0 12px 0 9px;
     border-color: rgba(125, 211, 252, 0.72);
@@ -1191,20 +1188,33 @@ window.addEventListener("mouseup", () => {
   dragging = false;
 });
 
-const FALLBACK_BUDDY_SVG = `<svg viewBox="0 0 64 64" width="54" height="54"><circle cx="32" cy="32" r="28" fill="#18181B" stroke="#3F3F46" stroke-width="2"/><path d="M18 52 C16 35, 20 17, 32 17 C44 17, 48 35, 46 52 Z" fill="#F2E4D2"/><rect x="22" y="23" width="20" height="15" rx="7.5" fill="#FBE8D3"/><circle class="pet-eye" cx="28" cy="30" r="2.1" fill="#18181B"/><circle class="pet-eye" cx="36" cy="30" r="2.1" fill="#18181B"/><ellipse cx="25" cy="33" rx="2.3" ry="1.3" fill="#FDA4AF" opacity="0.65"/><ellipse cx="39" cy="33" rx="2.3" ry="1.3" fill="#FDA4AF" opacity="0.65"/><path d="M29.5 33.5 Q32 36 34.5 33.5" stroke="#18181B" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>`;
+let _blinkTimer = null;
+function scheduleBuddyBlink() {
+  if (_blinkTimer) { clearTimeout(_blinkTimer); _blinkTimer = null; }
+  const delay = 30000 + Math.floor(Math.random() * 25000);
+  _blinkTimer = setTimeout(() => {
+    const eyes = document.querySelectorAll("#petAvatar .buddy-eye");
+    if (eyes.length) {
+      const dur = 140 + Math.floor(Math.random() * 110);
+      eyes.forEach(e => e.classList.add("closed"));
+      setTimeout(() => {
+        eyes.forEach(e => e.classList.remove("closed"));
+      }, dur);
+    }
+    scheduleBuddyBlink();
+  }, delay);
+}
 
-function setBarStyle(style, buddyUrl) {
-  const s = ["island", "orb", "pet"].includes(style) ? style : "island";
+function setBarStyle(style) {
+  const s = ["island", "pet"].includes(style) ? style : "pet";
   document.documentElement.setAttribute("data-bar-style", s);
   const host = document.getElementById("petAvatar");
   if (host) {
-    if (s === "pet") {
-      host.innerHTML = buddyUrl ? `<img src="${buddyUrl}" alt="Zymore Buddy" />` : FALLBACK_BUDDY_SVG;
-    } else {
-      host.innerHTML = "";
-    }
+    host.innerHTML = s === "pet" ? '<span class="buddy-eye"></span><span class="buddy-eye"></span>' : "";
   }
+  if (s === "pet") scheduleBuddyBlink();
 }
+setBarStyle("pet");
 
 new QWebChannel(qt.webChannelTransport, (channel) => {
   bridge = channel.objects.veilBridge;

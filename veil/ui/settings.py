@@ -348,8 +348,8 @@ class SettingsDialog(QWidget):
         self._config.continuous_screen_stream = self._config.execution_mode == "streaming"
         us = str(d.get("ui_style") or "obsidian").strip().lower()
         self._config.ui_style = us if us in {"obsidian", "paper", "midnight", "contrast"} else "obsidian"
-        bs = str(d.get("bar_style") or "island").strip().lower()
-        self._config.bar_style = bs if bs in {"island", "orb", "pet"} else "island"
+        bs = str(d.get("bar_style") or "pet").strip().lower()
+        self._config.bar_style = bs if bs in {"island", "pet"} else "pet"
         self._config.redact_pii_in_history = bool(d.get("redact_pii_in_history", True))
         self._config.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", True))
         self._config.update_manifest_url = str(d.get("update_manifest_url") or "").strip()

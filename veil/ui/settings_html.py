@@ -703,12 +703,11 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div>
             <div class="row-label">Zymore Floating Style</div>
-            <div class="row-sub">Choose Zymore Capsule, Zymore Pulse orb, or Zymore Buddy companion</div>
+            <div class="row-sub">Choose Zymore Buddy companion or Zymore Capsule bar</div>
           </div>
           <select id="bar_style">
-            <option value="island">Zymore Capsule (Bar)</option>
-            <option value="orb">Zymore Pulse (Side Orb)</option>
             <option value="pet">Zymore Buddy (Companion)</option>
+            <option value="island">Zymore Capsule (Bar)</option>
           </select>
         </div>
         <div class="row">
@@ -810,9 +809,12 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <div class="footer">
-    <button class="btn" id="btnCancel">Cancel</button>
-    <button class="btn btn-primary" id="btnSave">Save Changes</button>
+  <div class="footer" style="justify-content:space-between; align-items:center;">
+    <span style="font-size:11px; color:var(--sub); opacity:0.75;">Developed by Zymore Technologies (Jay Mehta)</span>
+    <div style="display:flex; gap:8px;">
+      <button class="btn" id="btnCancel">Cancel</button>
+      <button class="btn btn-primary" id="btnSave">Save Changes</button>
+    </div>
   </div>
 </div>
 

@@ -170,7 +170,7 @@ class FloatingBar(QWidget):
         self._thinking = False
         self._speaking = False
         self._mode = "island"
-        self._bar_style = "island"
+        self._bar_style = "pet"
         self._card_opened_by_user = False
         self._page_ready = False
         self._pending_js: list[str] = []
@@ -237,6 +237,7 @@ class FloatingBar(QWidget):
 
     def _on_page_ready(self) -> None:
         self._page_ready = True
+        self.set_bar_style(self._bar_style)
         self._sync_flags()
         if self._mode != "island":
             self._run_js(f"setMode({json.dumps(self._mode)})")
@@ -245,22 +246,11 @@ class FloatingBar(QWidget):
         self._pending_js.clear()
 
     def set_bar_style(self, style: str) -> None:
-        clean = (style or "island").strip().lower()
-        if clean not in {"island", "orb", "pet"}:
-            clean = "island"
+        clean = (style or "pet").strip().lower()
+        if clean not in {"island", "pet"}:
+            clean = "pet"
         self._bar_style = clean
-        buddy_url = ""
-        if clean == "pet":
-            try:
-                import base64
-                from ..resources import find_resource
-
-                p = find_resource("veil/assets/zymore_buddy.png")
-                if p and p.is_file():
-                    buddy_url = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode("ascii")
-            except Exception:
-                buddy_url = ""
-        self._run_js(f"setBarStyle({json.dumps(clean)}, {json.dumps(buddy_url)})")
+        self._run_js(f"setBarStyle({json.dumps(clean)})")
         self._resize_for_mode(self._mode, recenter=False)
 
     def _sync_flags(self) -> None:
@@ -288,11 +278,10 @@ class FloatingBar(QWidget):
         prev_center_x = self.x() + self.width() // 2 if self.isVisible() else None
         # Subtitle slot (41px) sits cleanly above the pill so subtitles never shift the bar.
         slot_h = 41
-        if mode == "island":
-            if getattr(self, "_bar_style", "island") != "island":
-                w, h = (356 if self._speaking else 108), 64 + slot_h
-            else:
-                w, h = (356 if self._speaking else 196), 38 + slot_h
+        if mode in {"island", "listening", "thinking"} and getattr(self, "_bar_style", "pet") == "pet":
+            w, h = (356 if self._speaking else 114), 88
+        elif mode == "island":
+            w, h = (356 if self._speaking else 196), 38 + slot_h
         elif mode == "listening":
             # Same capsule pill shape, slightly wider for Siri wave + agent countdown text (no tall circle!)
             w, h = (356 if self._speaking else 256), 42 + slot_h

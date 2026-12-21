@@ -892,6 +892,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <button class="side-item" onclick="dashBridge.on_open_settings()">
           <span class="side-item-l"><span class="side-ic">⚙</span>Settings</span>
         </button>
+        <div style="font-size:10.5px; color:var(--muted); opacity:0.68; padding:6px 10px 2px;">Developed by Zymore Technologies (Jay Mehta)</div>
       </div>
     </aside>
 
