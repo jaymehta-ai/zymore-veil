@@ -265,11 +265,23 @@ def launch_patch_updater_detached(
     exe_path = target_dir / exe_name
     script_text = f"""$ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = {pid}
-for ($i = 0; $i -lt 40; $i++) {{
+for ($i = 0; $i -lt 50; $i++) {{
     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 300
 }}
-Copy-Item -Path "{stage_dir}\\*" -Destination "{target_dir}" -Recurse -Force
+if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{
+    Stop-Process -Id $pidToWait -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 400
+}}
+Get-Process -Name "QtWebEngineProcess" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+for ($try = 0; $try -lt 6; $try++) {{
+    try {{
+        Copy-Item -Path "{stage_dir}\\*" -Destination "{target_dir}" -Recurse -Force -ErrorAction Stop
+        break
+    }} catch {{
+        Start-Sleep -Milliseconds 500
+    }}
+}}
 Remove-Item -Path "{stage_dir}" -Recurse -Force
 Remove-Item -Path "{patch_zip}" -Force
 Start-Process -FilePath "{exe_path}"
@@ -277,13 +289,15 @@ Remove-Item -Path $PSCommandPath -Force
 """
     ps_script.write_text(script_text, encoding="utf-8")
     flags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
     subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_script)],
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_script)],
         creationflags=flags,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         close_fds=True,
     )
     return ps_script
