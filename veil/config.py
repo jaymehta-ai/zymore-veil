@@ -120,6 +120,8 @@ class VeilConfig:
     bar_y: int | None = None
     update_manifest_url: str = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
     auto_check_updates: bool = True
+    install_id: str = ""
+    telemetry_enabled: bool = True
 
     @classmethod
     def load(cls, path: Path | None = None) -> "VeilConfig":

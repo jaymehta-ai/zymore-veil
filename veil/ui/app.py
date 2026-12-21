@@ -23,6 +23,7 @@ from ..history import ActivityStore
 from ..macros import MacroStore
 from ..plugins import PluginStore
 from ..resources import find_brand_icon
+from ..telemetry import ensure_install_id, send_heartbeat
 from ..updater import (
     DEFAULT_UPDATE_MANIFEST_URL,
     can_use_patch,
@@ -309,6 +310,7 @@ class VeilApplication:
             if getattr(self.config, "open_dashboard_on_start", True):
                 self.open_dashboard()
         ensure_callveil_credentials(self.config)
+        ensure_install_id(self.config)
         self._callveil_lock = threading.Lock()
         self.callveil = CallVeilClient(
             self.config,
@@ -332,6 +334,13 @@ class VeilApplication:
                     self.config.update_manifest_url or DEFAULT_UPDATE_MANIFEST_URL,
                     silent_auto=True,
                 )
+            send_heartbeat(self.config, event="startup", async_send=True)
+            self._telemetry_timer = QTimer(self.qt_app)
+            self._telemetry_timer.setInterval(20 * 60 * 1000)
+            self._telemetry_timer.timeout.connect(
+                lambda: send_heartbeat(self.config, event="heartbeat", async_send=True)
+            )
+            self._telemetry_timer.start()
 
     def _start_standby_mic(self) -> None:
         if not self.mic.is_running:
