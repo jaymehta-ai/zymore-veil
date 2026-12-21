@@ -2,26 +2,35 @@
 
 **Veil** is an open-source, Windows-native, meeting-stealth voice and vision desktop AI agent built from scratch in Python 3.12 + PySide6 + Win32.
 
-- **Direct Windows Installer (`v0.2.4`):** [Download `VeilSetup-0.2.4.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.4/VeilSetup-0.2.4.exe) (first-time install) · [App Patch `VeilPatch-0.2.4.zip` (`13.6 MB`)](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.4/VeilPatch-0.2.4.zip)
-- **Technical Specification:** Read [`SPEC.md`](SPEC.md) for the full architecture, subsystems, configuration schema, and verification summary.
+- **Direct Windows Installer (`v0.2.18`):** [Download `VeilSetup-0.2.18.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.18/VeilSetup-0.2.18.exe) (first-time install) · [App Patch `VeilPatch-0.2.18.zip`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.18/VeilPatch-0.2.18.zip) · [All Releases](https://github.com/jaymehta-ai/zymore-veil/releases)
+- **CallVeil (Phone Remote):** [callveil.zymore.tech](https://callveil.zymore.tech)
+- **Zymore:** [zymore.tech](https://www.zymore.tech) · [labs.zymore.tech](https://labs.zymore.tech)
+- **Technical Specification:** Read [`SPEC.md`](SPEC.md) for the architecture, subsystems, and configuration schema.
 
 ## Key Features
-- **Smart No-Screenshot Filter & OpenCode CLI (`v0.2.2`):** Skips screen capture, UIA walking, and temp JPEG uploads for casual chat and non-visual questions (huge speedup for CLI backends like Antigravity), adds **OpenCode CLI (`opencode`)** with live `opencode models` discovery, **Claude CLI**, **Agent Mode** auto-run, **Pin-Reference Mode** (`PIN_REF_AGENT.md`), console-flash suppression (`no_window_kwargs`), expressive neural breathing TTS, minimal single-row pill icons, and fixes the Settings auto-update hydration race condition.
-- **Zero-Hallucination Grounding & CDP (`v0.2.1`):** Exact physical Display Spec + DPI scale injection on every vision turn, Delta-Encoded UIA trees, optional Chrome/Edge CDP DOM fast-path (`:9222`), 3-tier latency routing (`Tier 0 / Tier 1 / Tier 2`), and physical mouse / double-`Esc` kill switch.
-- **Universal CLI Plugins (`v0.2.0`):** Create prompt skills or executable `/plugin` CLI tools in the Workspace **Plugins** tab that work seamlessly across Codex CLI, Google Antigravity, Gemini, OpenAI, OpenRouter, and Ollama.
-- **Built-In Stealth Veil Browser (`v0.2.0`):** Docked Chromium pane side-by-side inside Veil Workspace with an explicit **`Veil Control: Allowed / Off`** permission toggle so Veil only automates pages inside its built-in browser when you explicitly allow it.
-- **Reliable One-Click Auto-Update (`v0.2.0`):** Live progress bar (MB + `%`), automatic GitHub Releases fallback, streaming 256 KB downloads with SHA-256 verification, and silent `/CLOSEAPPLICATIONS` + `/RESTARTAPPLICATIONS` relaunch.
-- **Meeting Stealth (`WDA_EXCLUDEFROMCAPTURE`):** All Veil windows (borderless shadow-free floating pill, overlay badges, workspace panel, settings, approval dialogs) stay invisible to Discord, Google Meet, Zoom, Teams, and OBS screen shares.
-- **Background Tray Mode:** Hide the floating bar completely into the Windows system tray with one click (`—`) or voice (`"hide"`), and summon it anytime with `Ctrl+Space`.
-- **Two-Way Voice & Continuous Conversation Mode:**
-  - **Speech-to-Text:** Adaptive noise-floor VAD + `faster-whisper` (local CPU/CUDA) or OpenAI/Gemini cloud transcription.
-  - **Conversation Mode (5-Minute Idle Countdown):** Stays continuously listening between turns after waking (`Hey Veil` / `Hey Friday`) with a live pill countdown, speaks a warning if idle near expiry, and automatically returns to wake-word standby after 5 minutes.
-  - **Text-to-Speech:** Instant offline Windows SAPI or Microsoft Edge neural voices with barge-in interruption (just start speaking to interrupt Veil).
-- **Direct Windows-Native Control:** In-process `IUIAutomation` COM inspection (no PowerShell spawning), DPI-aware Win32 `SendInput` mouse/keyboard control, Start Menu app launching, and safety confirmation dialogs before risky actions.
-- **Flexible AI Connectors:**
-  - **OpenAI / ChatGPT (Codex CLI):** Auto-detects an installed `codex.exe` / `@openai/codex` session via stdio JSON-RPC.
-  - **Google Antigravity:** Connects via `ConversationService`, the `google-antigravity` Python SDK, or the `agy` CLI when installed.
-  - **Direct APIs & Local AI:** Google Gemini API, OpenAI API, OpenRouter, and Ollama local vision models.
+- **Connect Anything (Multi-CLI & Multi-Model Router):**
+  - **Codex CLI:** Auto-detects installed `codex.exe` / `@openai/codex`, with multi-account `CODEX_HOME` profile switching, custom `docker exec` container overrides, and automatic rate-limit failover.
+  - **Google Antigravity, Claude CLI & OpenCode CLI:** Native connectors with **1-Click CLI Setup & Login** directly inside Veil.
+  - **Direct APIs & Local AI:** Google Gemini, OpenAI, OpenRouter, and local Ollama vision models.
+- **Universal Plugins & MCP Ecosystem:**
+  - 1-click **Playwright** and **GitHub MCP** installers, plus custom prompt skills and executable `/plugin` CLI tools shared across Codex, Antigravity, Gemini, OpenAI, OpenRouter, and Ollama.
+- **3 Execution Modes:**
+  - **Hybrid Mode:** Automatically decides whether a task needs your display or can run silently via CLI.
+  - **Streaming Mode:** Continuous live desktop capture (`2.5 FPS` ring buffer), DPI-aware Win32 `SendInput`, in-process `IUIAutomation` COM trees, Chrome/Edge CDP DOM fast-path (`:9222`), and Set-of-Marks (`show numbers`) targeting.
+  - **Offline / CLI-Only Mode:** Runs tasks purely in the background without touching your display or mouse while keeping CallVeil phone calls and notifications active.
+- **True Meeting Stealth (`WDA_EXCLUDEFROMCAPTURE`):**
+  - All Veil windows (Zymore Buddy / Capsule companion, subtitles, Workspace chat, Settings, approval dialogs, and docked Stealth Browser) stay invisible on Discord, Google Meet, Zoom, Teams, and OBS screen shares.
+  - **Built-In Stealth Veil Browser:** Docked Chromium pane side-by-side inside Workspace with an explicit `Allowed / Off` automation toggle.
+- **CallVeil (Live Phone Calls & Remote Control From Anywhere):**
+  - Talk to your desktop agent in real time from your phone ([callveil.zymore.tech](https://callveil.zymore.tech)), switch execution modes (`Hybrid / Streaming / Offline`) and permissions (`Turbo / Auto / Review`) remotely, and receive **Away Phone Alerts** (rings your phone or sends a notification when a task needs approval).
+- **Meeting Audio Intelligence & Two-Way Voice:**
+  - **Speech-to-Text:** Local `faster-whisper` (CPU/CUDA) or cloud STT with Silero VAD, Smart Turn detection, custom vocabulary, and voice-enrolled wake words (`Hey Veil`, `Hey Friday`, or custom aliases).
+  - **Continuous Conversation & Barge-In:** 5-minute idle countdown with live barge-in interruption and context-aware voice dictation.
+  - **Text-to-Speech:** Windows SAPI, Microsoft Edge neural voices (`Jarvis` preset), Kokoro, ElevenLabs, and Chatterbox with live chunk streaming.
+  - **Meeting Audio:** Listens to live meeting audio and can assist or act on spoken requests.
+- **Safety, Companion UX & Auto-Updates:**
+  - **Zymore Buddy & Zymore Capsule** companions with 4 monochrome themes (`Obsidian`, `Paper Light`, `Midnight`, `OLED Contrast`), tray background mode (`Ctrl+Space`), SurrealDB session memory with PII redaction, and an instant physical mouse / double-`Esc` kill switch.
+  - **Reliable Auto-Updates:** Atomic config persistence across updates, SHA-256 verified patch downloads, and automatic relaunch.
 
 ## Quick Start
 
