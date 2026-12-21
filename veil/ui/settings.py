@@ -354,6 +354,7 @@ class SettingsDialog(QWidget):
         self._config.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", True))
         self._config.update_manifest_url = str(d.get("update_manifest_url") or "").strip()
         self._config.auto_check_updates = bool(d.get("auto_check_updates", True))
+        self._config.telemetry_enabled = bool(d.get("telemetry_enabled", True))
         pmode = str(d.get("permission_mode") or "auto")
         if pmode not in {"turbo", "auto", "request_review"}:
             pmode = "auto"

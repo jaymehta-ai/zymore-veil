@@ -796,6 +796,13 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
+            <div class="row-label">Send anonymous install &amp; usage diagnostics</div>
+            <div class="row-sub">Shares only an anonymous install ID, app version, and OS for quality improvement. <a href="https://labs.zymore.tech/terms" target="_blank" style="color:inherit;text-decoration:underline;">Terms &amp; Privacy</a></div>
+          </div>
+          <label class="switch"><input id="telemetry_enabled" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
             <div class="row-label">Update manifest / Releases URL</div>
             <div class="row-sub">Host a JSON manifest or GitHub Releases latest API URL</div>
           </div>
@@ -858,7 +865,7 @@ function hydrate(payload) {
     const ct = document.getElementById("conversation_timeout_sec");
     if (ct) ct.value = String(c.conversation_timeout_sec);
   }
-  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates","telemetry_enabled"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -918,7 +925,7 @@ function collect() {
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 1500);
   data.conversation_timeout_sec = Number(document.getElementById("conversation_timeout_sec").value || 300);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates","telemetry_enabled"]) {
     data[id] = document.getElementById(id).checked;
   }
   return data;
