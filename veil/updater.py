@@ -273,7 +273,8 @@ if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{
     Stop-Process -Id $pidToWait -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
 }}
-Get-Process -Name "QtWebEngineProcess" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process -Name "Veil","QtWebEngineProcess" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
 for ($try = 0; $try -lt 6; $try++) {{
     try {{
         Copy-Item -Path "{stage_dir}\\*" -Destination "{target_dir}" -Recurse -Force -ErrorAction Stop

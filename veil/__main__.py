@@ -2,13 +2,42 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import sys
 
+_INSTANCE_MUTEX_HANDLE = None
+
+
+def _acquire_single_instance_mutex() -> bool:
+    """Return True if this is the primary Veil GUI instance on Windows."""
+    global _INSTANCE_MUTEX_HANDLE
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, False, "Local\\Zymore.Veil.SingleInstance")
+        if not handle:
+            return True
+        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        _INSTANCE_MUTEX_HANDLE = handle
+    except Exception:
+        pass
+    return True
+
+
 def main() -> int:
+    multiprocessing.freeze_support()
     if "--mcp" in sys.argv[1:]:
         from veil.mcp_server import run_mcp_stdio
 
         return run_mcp_stdio()
+
+    if not _acquire_single_instance_mutex():
+        return 0
 
     from veil.win32.dpi import ensure_dpi_aware
     from veil.ui.app import VeilApplication
@@ -19,4 +48,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     raise SystemExit(main())

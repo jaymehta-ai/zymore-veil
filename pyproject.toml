@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "veil-desktop"
-version = "0.2.14"
+version = "0.2.15"
 description = "Veil — Windows-native, meeting-stealth, two-way voice & vision desktop AI agent."
 readme = "README.md"
 requires-python = ">=3.11"
