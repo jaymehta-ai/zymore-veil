@@ -1168,24 +1168,77 @@ cmdInput.addEventListener("keydown", (e) => {
 });
 
 let dragging = false;
+let pillPress = false;
+let pillMoved = false;
+let pillHoldReady = false;
+let pillHoldTimer = null;
 let lastScreenX = 0, lastScreenY = 0;
+
 document.getElementById("dragHeader").addEventListener("mousedown", (e) => {
   if (e.target.closest("button")) return;
   dragging = true;
   lastScreenX = e.screenX;
   lastScreenY = e.screenY;
 });
-window.addEventListener("mousemove", (e) => {
-  if (!dragging || !bridge) return;
-  const dx = e.screenX - lastScreenX;
-  const dy = e.screenY - lastScreenY;
+
+const islandPillEl = document.getElementById("islandPill");
+islandPillEl.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || e.target.closest("button")) return;
+  pillPress = true;
+  pillMoved = false;
+  pillHoldReady = false;
   lastScreenX = e.screenX;
   lastScreenY = e.screenY;
-  if (dx || dy) bridge.on_drag(dx, dy);
+  clearTimeout(pillHoldTimer);
+  pillHoldTimer = setTimeout(() => {
+    if (pillPress) {
+      pillHoldReady = true;
+      islandPillEl.style.cursor = "grabbing";
+    }
+  }, 180);
 });
+
+islandPillEl.addEventListener("click", (e) => {
+  if (window._suppressNextPillClick) {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  }
+}, true);
+
+window.addEventListener("mousemove", (e) => {
+  if (!bridge) return;
+  const dx = e.screenX - lastScreenX;
+  const dy = e.screenY - lastScreenY;
+  if (dragging) {
+    lastScreenX = e.screenX;
+    lastScreenY = e.screenY;
+    if (dx || dy) bridge.on_drag(dx, dy);
+    return;
+  }
+  if (pillPress) {
+    const dist = Math.hypot(dx, dy);
+    if (pillHoldReady || dist >= 4) {
+      pillMoved = true;
+      lastScreenX = e.screenX;
+      lastScreenY = e.screenY;
+      if (dx || dy) bridge.on_drag(dx, dy);
+    }
+  }
+});
+
 window.addEventListener("mouseup", () => {
+  clearTimeout(pillHoldTimer);
+  islandPillEl.style.cursor = "";
   if (dragging && bridge) bridge.on_drag_end();
+  if (pillPress && pillMoved) {
+    window._suppressNextPillClick = true;
+    setTimeout(() => { window._suppressNextPillClick = false; }, 100);
+    if (bridge) bridge.on_drag_end();
+  }
   dragging = false;
+  pillPress = false;
+  pillMoved = false;
+  pillHoldReady = false;
 });
 
 let _blinkTimer = null;

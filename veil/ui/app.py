@@ -101,8 +101,15 @@ class _Bridge(QObject):
 def _create_tray_icon() -> QIcon:
     from ..resources import find_resource
 
-    # Build a crisp multi-resolution QIcon from the official Veil PNG mark first (avoids blurry ICO frames)
-    for rel in ("veil/assets/logo_mark.png", "veil/assets/logo.png", "assets/logo_mark.png", "assets/logo.png"):
+    # Prefer the multi-frame Windows .ico first for sharp 16/24/32/48/256px tray & taskbar rendering.
+    for rel in ("veil/assets/veil.ico", "assets/veil.ico", "veil.ico"):
+        ico_path = find_resource(rel)
+        if ico_path is not None:
+            ic = QIcon(str(ico_path))
+            if not ic.isNull() and ic.availableSizes():
+                return ic
+
+    for rel in ("veil/assets/logo.png", "veil/assets/logo_mark.png", "assets/logo.png", "assets/logo_mark.png"):
         png_path = find_resource(rel)
         if png_path is not None:
             base = QPixmap(str(png_path))
@@ -296,6 +303,10 @@ class VeilApplication:
             except Exception:
                 pass
         self._setup_tray()
+        self.bar.setWindowIcon(self._app_icon)
+        self.dashboard.setWindowIcon(self._app_icon)
+        self.settings_win.setWindowIcon(self._app_icon)
+        self.meet_win.setWindowIcon(self._app_icon)
         self._register_global_hotkey()
 
         self.qt_app.aboutToQuit.connect(self.cleanup)

@@ -1,6 +1,6 @@
 ; Inno Setup script for Veil Windows Standalone Installer
 #define MyAppName "Veil"
-#define MyAppVersion "0.2.13"
+#define MyAppVersion "0.2.14"
 #define MyAppPublisher "Zymore Technologies"
 #define MyAppExeName "Veil.exe"
 
@@ -30,6 +30,7 @@ CloseApplications=yes
 RestartApplications=yes
 UninstallDisplayIcon={app}\veil.ico
 UninstallDisplayName={#MyAppName}
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
