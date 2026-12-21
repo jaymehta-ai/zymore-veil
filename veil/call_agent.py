@@ -128,6 +128,7 @@ class CallVeilClient:
         self._ws_lock = threading.Lock()
         self._active_ws: Any = None
         self._active_loop: Any = None
+        self._send_wake: asyncio.Event | None = None
         self.phone_available: bool = True
         self.notifications_enabled: bool = True
         self._pending_approvals: dict[str, tuple[threading.Event, list[bool]]] = {}
@@ -176,7 +177,9 @@ class CallVeilClient:
 
     def clear_approval_request(self, req_id: str) -> None:
         with self._ws_lock:
-            self._pending_approvals.pop(req_id, None)
+            removed = self._pending_approvals.pop(req_id, None)
+        if removed is not None and req_id:
+            self._enqueue({"type": "approval_resolved", "id": req_id})
 
     def ring_phone(self, reason: str = "", mode: str | None = None) -> dict[str, Any]:
         """Ring or notify the user's paired CallVeil PWA on their phone."""
@@ -222,6 +225,13 @@ class CallVeilClient:
     def _enqueue(self, payload: dict[str, Any]) -> None:
         with self._ws_lock:
             self._ws_send_queue.append(json.dumps(payload))
+        loop = getattr(self, "_active_loop", None)
+        wake = getattr(self, "_send_wake", None)
+        if loop is not None and wake is not None:
+            try:
+                loop.call_soon_threadsafe(wake.set)
+            except Exception:
+                pass
 
     def _run_loop(self) -> None:
         while not self._stop.is_set():
@@ -248,6 +258,7 @@ class CallVeilClient:
         async with websockets.connect(url, open_timeout=8, ping_interval=25, ping_timeout=15) as ws:
             self._active_ws = ws
             self._active_loop = asyncio.get_running_loop()
+            self._send_wake = asyncio.Event()
             if self.get_pc_state:
                 try:
                     await ws.send(json.dumps({"type": "pc_state", **self.get_pc_state()}))
@@ -262,9 +273,54 @@ class CallVeilClient:
                             self._ws_send_queue.clear()
                     for item in out:
                         await ws.send(item)
-                    await asyncio.sleep(0.05)
+                    if self._send_wake is not None:
+                        self._send_wake.clear()
+                        with self._ws_lock:
+                            has_more = bool(self._ws_send_queue)
+                        if not has_more:
+                            try:
+                                await asyncio.wait_for(self._send_wake.wait(), timeout=0.15)
+                            except asyncio.TimeoutError:
+                                pass
+                    else:
+                        await asyncio.sleep(0.05)
+
+            async def _handle_voice_text(txt: str) -> None:
+                try:
+                    reply, tts_bytes = await asyncio.to_thread(self.on_voice_text, txt)
+                except Exception:
+                    reply, tts_bytes = "", b""
+                if reply:
+                    self._enqueue({"type": "agent_reply", "text": reply, "has_tts": bool(tts_bytes)})
+                else:
+                    self._enqueue({"type": "turn_ack", "empty": True})
+                if tts_bytes:
+                    self._enqueue({
+                        "type": "tts_audio",
+                        "audio_b64": base64.b64encode(tts_bytes).decode("ascii"),
+                        "mime": "audio/mpeg",
+                    })
+
+            async def _handle_voice_audio(raw_audio: bytes, mime: str) -> None:
+                try:
+                    u_txt, reply, tts_bytes = await asyncio.to_thread(self.on_voice_audio, raw_audio, mime)
+                except Exception:
+                    u_txt, reply, tts_bytes = "", "", b""
+                if u_txt:
+                    self._enqueue({"type": "user_transcript", "text": u_txt})
+                if reply:
+                    self._enqueue({"type": "agent_reply", "text": reply, "has_tts": bool(tts_bytes)})
+                else:
+                    self._enqueue({"type": "turn_ack", "empty": True})
+                if tts_bytes:
+                    self._enqueue({
+                        "type": "tts_audio",
+                        "audio_b64": base64.b64encode(tts_bytes).decode("ascii"),
+                        "mime": "audio/mpeg",
+                    })
 
             send_task = asyncio.create_task(_sender())
+            bg_tasks: set[asyncio.Task[Any]] = set()
             try:
                 async for raw in ws:
                     if self._stop.is_set():
@@ -291,54 +347,33 @@ class CallVeilClient:
                     elif mtype == "control" and self.on_control:
                         new_state = await asyncio.to_thread(self.on_control, msg)
                         if isinstance(new_state, dict):
-                            await ws.send(json.dumps({"type": "pc_state", **new_state}))
+                            self._enqueue({"type": "pc_state", **new_state})
                     elif mtype == "call_start":
                         play_ring_chime(cycles=1)
                         if self.on_call_state:
                             self.on_call_state(True, "Phone connected on CallVeil")
-                        await ws.send(json.dumps({"type": "call_accepted"}))
+                        self._enqueue({"type": "call_accepted"})
                     elif mtype == "call_end":
                         if self.on_call_state:
                             self.on_call_state(False, "CallVeil ended")
                     elif mtype == "voice_text" and self.on_voice_text:
                         txt = str(msg.get("text") or "").strip()
                         if txt:
-                            try:
-                                reply, tts_bytes = await asyncio.to_thread(self.on_voice_text, txt)
-                            except Exception:
-                                reply, tts_bytes = "", b""
-                            if reply:
-                                await ws.send(json.dumps({"type": "agent_reply", "text": reply, "has_tts": bool(tts_bytes)}))
-                            else:
-                                await ws.send(json.dumps({"type": "turn_ack", "empty": True}))
-                            if tts_bytes:
-                                await ws.send(json.dumps({
-                                    "type": "tts_audio",
-                                    "audio_b64": base64.b64encode(tts_bytes).decode("ascii"),
-                                    "mime": "audio/mpeg",
-                                }))
+                            t = asyncio.create_task(_handle_voice_text(txt))
+                            bg_tasks.add(t)
+                            t.add_done_callback(bg_tasks.discard)
                     elif mtype == "voice_audio" and self.on_voice_audio:
                         b64 = str(msg.get("audio_b64") or "")
                         mime = str(msg.get("mime") or "audio/webm")
                         if b64:
                             raw_audio = base64.b64decode(b64)
-                            try:
-                                u_txt, reply, tts_bytes = await asyncio.to_thread(self.on_voice_audio, raw_audio, mime)
-                            except Exception:
-                                u_txt, reply, tts_bytes = "", "", b""
-                            if u_txt:
-                                await ws.send(json.dumps({"type": "user_transcript", "text": u_txt}))
-                            if reply:
-                                await ws.send(json.dumps({"type": "agent_reply", "text": reply, "has_tts": bool(tts_bytes)}))
-                            else:
-                                await ws.send(json.dumps({"type": "turn_ack", "empty": True}))
-                            if tts_bytes:
-                                await ws.send(json.dumps({
-                                    "type": "tts_audio",
-                                    "audio_b64": base64.b64encode(tts_bytes).decode("ascii"),
-                                    "mime": "audio/mpeg",
-                                }))
+                            t = asyncio.create_task(_handle_voice_audio(raw_audio, mime))
+                            bg_tasks.add(t)
+                            t.add_done_callback(bg_tasks.discard)
             finally:
                 self._active_ws = None
                 self._active_loop = None
+                self._send_wake = None
+                for t in list(bg_tasks):
+                    t.cancel()
                 send_task.cancel()

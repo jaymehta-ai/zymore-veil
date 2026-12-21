@@ -968,9 +968,14 @@ class VeilApplication:
             "agent_mode": bool(getattr(self.config, "agent_mode", False)),
             "provider": str(getattr(self.config, "provider", "auto") or "auto"),
             "permission_mode": str(getattr(self.config, "permission_mode", "auto") or "auto"),
+            "busy": bool(getattr(self, "_busy", False) or getattr(self, "_callveil_command_active", False)),
         }
 
     def _on_callveil_control(self, msg: dict) -> dict[str, object]:
+        if msg.get("action") == "cancel_task":
+            self._safe_emit(self.bridge.status_text, "Stopping active task from CallVeil phone…")
+            QTimer.singleShot(0, self.cancel_active_task)
+            return self._callveil_pc_state()
         changed = False
         if "exec_mode" in msg and str(msg["exec_mode"]).lower() in {"hybrid", "streaming", "offline"}:
             em = str(msg["exec_mode"]).lower()
@@ -998,6 +1003,19 @@ class VeilApplication:
             self.config.save()
             self.router.update_config(self.config)
             self._safe_emit(self.bridge.status_text, "Updated Veil mode from CallVeil phone.")
+            QTimer.singleShot(
+                0,
+                lambda: self.dashboard.set_model_state(
+                    self.config.provider,
+                    self.config.model,
+                    self.config.fast_model,
+                    self.config.permission_mode,
+                    effort=self.config.thinking_effort,
+                    agent_mode=self.config.agent_mode,
+                    share_screen=getattr(self.config, "share_screen_in_conversation", True),
+                    exec_mode=getattr(self.config, "execution_mode", "hybrid"),
+                ),
+            )
         return self._callveil_pc_state()
 
     def pin_reference_screenshot(self, label: str = "") -> None:
@@ -2159,9 +2177,18 @@ class VeilApplication:
         return box[0]
 
     def _show_approval_dialog(self, description: str, evt: threading.Event, box: list[bool]) -> None:
+        if evt.is_set():
+            return
         dlg = ApprovalDialog(description, stealth_enabled=self.config.stealth_capture)
-        box[0] = dlg.exec() == ApprovalDialog.DialogCode.Accepted
-        evt.set()
+        poll = QTimer(dlg)
+        poll.setInterval(100)
+        poll.timeout.connect(lambda: dlg.done(ApprovalDialog.DialogCode.Accepted if box[0] else ApprovalDialog.DialogCode.Rejected) if evt.is_set() else None)
+        poll.start()
+        res = dlg.exec()
+        poll.stop()
+        if not evt.is_set():
+            box[0] = res == ApprovalDialog.DialogCode.Accepted
+            evt.set()
 
     def _on_task_finished(self, result: ExecutionResult | None, error: str) -> None:
         self._busy = False

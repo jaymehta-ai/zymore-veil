@@ -62,14 +62,14 @@ _BASE_SCHEMA_RULES = """Return ONLY a JSON object matching this schema:
   "done": true or false (false if you need another screenshot after executing actions),
   "actions": [
     {
-      "action": "open | open_in_browser | run_plugin | click | double_click | right_click | move | type | press | scroll | click_control | click_number | highlight | zoom | wait",
+      "action": "open | open_in_browser | run_plugin | call_user | click | double_click | right_click | move | type | press | scroll | click_control | click_number | highlight | zoom | wait",
       "x": 0-1000,
       "y": 0-1000,
       "w": 0-1000,
       "h": 0-1000,
-      "text": "text to type, plugin arguments (for run_plugin), or highlight label",
+      "text": "text to type, plugin arguments (for run_plugin), reason/message (for call_user), or highlight label",
       "shortcut": "ctrl+c | enter | alt+tab | ctrl+t ...",
-      "target": "app/folder/URL, plugin id (for run_plugin), UIA control name, or SoM badge number",
+      "target": "app/folder/URL, plugin id (for run_plugin), 'ring' or 'notify' (for call_user), UIA control name, or SoM badge number",
       "delta": 3,
       "risky": false,
       "reason": ""
@@ -85,6 +85,7 @@ COMPACT_SYSTEM_PROMPT = (
     "never read URLs/markdown/bullets out loud, and always respond in English unless asked otherwise. "
     "History is optional; treat new app requests independently. Coords 0..1000. Prefer click_control. "
     "Use run_plugin for enabled plugins in [Active Plugins]. Respect [Veil Built-In Browser] control_allowed flag. "
+    "You can call or notify the user's phone anytime via veil_call_user (when MCP active) or action:'call_user' (target:'ring'|'notify', text:'reason'). "
     "Set risky:true before sending, deleting, or paying.\n\n"
     f"{_BASE_SCHEMA_RULES}"
 )

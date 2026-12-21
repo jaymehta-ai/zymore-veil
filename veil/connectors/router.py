@@ -1126,15 +1126,21 @@ class AgentRouter:
         except Exception:
             pass
 
-    def run_macro_by_id(self, macro_id: str, source: str = "Macro") -> ExecutionResult:
+    def run_macro_by_id(
+        self,
+        macro_id: str,
+        source: str = "Macro",
+        params: dict[str, str] | None = None,
+    ) -> ExecutionResult:
         if self.macro_store is None:
             return ExecutionResult(reply="No macro store configured.")
         macro = self.macro_store.get(macro_id)
         if macro is None:
             return ExecutionResult(reply=f"Macro '{macro_id}' not found.")
+        rendered_steps = macro.render_steps(params) if hasattr(macro, "render_steps") else macro.steps
         labels: list[str] = []
         active_win = self._active_title()
-        for raw_step in macro.steps:
+        for raw_step in rendered_steps:
             if self._cancel_requested:
                 return ExecutionResult(reply=f"Macro '{macro.name}' stopped.")
             act = AgentAction(
@@ -1156,9 +1162,14 @@ class AgentRouter:
                     return ExecutionResult(reply=f"Macro '{macro.name}' cancelled.")
             labels.append(f"{act.action}({act.target or act.shortcut or act.text or act.delta})")
             self._execute_action(act, shot=None, active_window=active_win)
-            time.sleep(0.06)
+            if act.action in {"open", "open_in_browser"}:
+                time.sleep(0.65)
+            elif act.action == "press" and act.shortcut.lower() in {"enter", "ctrl+f", "ctrl+l", "ctrl+v"}:
+                time.sleep(0.25)
+            else:
+                time.sleep(0.08)
         self.macro_store.bump_run_count(macro.id)
-        reply = f"Ran macro '{macro.name}' ({len(macro.steps)} steps)."
+        reply = f"Ran macro '{macro.name}' ({len(rendered_steps)} steps)."
         self._record_history(f"run macro {macro.name}", reply)
         self._save_activity(source, "Macro (0ms)", f"run macro {macro.name}", reply, labels)
         return ExecutionResult(reply=reply)
@@ -1200,11 +1211,15 @@ class AgentRouter:
             self._save_activity(source, "Permission Gate", cmd_text, msg, [])
             return ExecutionResult(reply=msg)
 
-        # Macro saving / replaying (/macro <name>, "run macro <name>", "save macro as <name>")
+        # Macro saving / replaying (/macro <name>, "run macro <name>", "save macro as <name>", "convert this into a macro")
         if self.macro_store is not None:
-            m_save = re.match(r"^(?:save|record)\s+(?:last\s+)?macro\s+(?:as|named)\s+(.+)$", cmd_text, flags=re.IGNORECASE)
+            m_save = re.match(
+                r"^(?:(?:save|record)\s+(?:last\s+)?macro\s+(?:as|named)|convert\s+(?:this|last(?:\s+task)?)\s+(?:to|into)\s+(?:a\s+)?macro(?:\s+(?:as|named))?)\s*(.*)$",
+                cmd_text,
+                flags=re.IGNORECASE,
+            )
             if m_save:
-                m_name = m_save.group(1).strip().strip("'\"")
+                m_name = (m_save.group(1) or "").strip().strip("'\"") or "Routine Macro"
                 if not self._last_recorded_actions:
                     return ExecutionResult(reply="Run a multi-step task first, then say 'save macro as <name>'.")
                 saved = self.macro_store.save_macro(
@@ -1213,6 +1228,17 @@ class AgentRouter:
                     description=f"Recorded workflow ({len(self._last_recorded_actions)} steps)",
                 )
                 return ExecutionResult(reply=f"Saved zero-LLM macro '{saved.name}' with {len(saved.steps)} steps.")
+            m_wa_macro = re.match(
+                r"^(?:run\s+macro\s+whatsapp[- ]send|/macro\s+whatsapp[- ]send)\s+(?:to|for)?\s*(.+?)\s+(?:saying|message|:)\s+(.+)$",
+                cmd_text,
+                flags=re.IGNORECASE,
+            )
+            if m_wa_macro:
+                return self.run_macro_by_id(
+                    "whatsapp-send",
+                    source=source,
+                    params={"contact": m_wa_macro.group(1).strip(), "message": m_wa_macro.group(2).strip()},
+                )
             m_run_macro = re.match(r"^(?:/macro\s+|run\s+macro\s+)(.+)$", cmd_text, flags=re.IGNORECASE)
             if m_run_macro:
                 return self.run_macro_by_id(m_run_macro.group(1).strip().strip("'\""), source=source)
@@ -1674,7 +1700,13 @@ class AgentRouter:
                 elif exec_mode == "offline":
                     ctx = (
                         "[Veil Mode: OFFLINE — Display & Screen-Share Disabled]\n"
+                        "Phone calling/notification available: use action:'call_user' (target:'ring'|'notify', text:'reason') anytime to ring or notify the user's phone.\n"
                         f"Answer directly without touching the display{ext_txt}.\n\n"
+                        + ctx
+                    )
+                else:
+                    ctx = (
+                        "[CallVeil Phone Tool Available]: Use action:'call_user' (target:'ring'|'notify', text:'reason') anytime you need to call or notify the user's phone.\n\n"
                         + ctx
                     )
             if step_idx == 0 and getattr(self, "memory", None) is not None:
@@ -2048,6 +2080,14 @@ class AgentRouter:
             and any(b in (active_window or "").lower() for b in ("chrome", "edge", "brave"))
             and self.cdp.is_available()
         )
+
+        if kind == "call_user":
+            from ..call_agent import CallVeilClient
+
+            mode_arg = act.target.strip().lower() if act.target else ""
+            eff_mode = mode_arg if mode_arg in {"ring", "notify"} else None
+            res = CallVeilClient(self.config).ring_phone(act.text or act.reason or "Veil needs your attention.", mode=eff_mode)
+            return str(res.get("message") or "Called your phone via CallVeil.")
 
         if kind == "run_plugin" and act.target:
             if self.plugin_store is None:

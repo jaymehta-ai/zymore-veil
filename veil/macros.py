@@ -18,6 +18,7 @@ class VeilMacro:
     name: str
     description: str = ""
     steps: list[dict[str, Any]] = field(default_factory=list)
+    params: list[str] = field(default_factory=list)
     created_at: float = 0.0
     run_count: int = 0
 
@@ -25,6 +26,40 @@ class VeilMacro:
     def sanitize_id(cls, raw: str) -> str:
         slug = re.sub(r"[^a-z0-9_-]+", "-", (raw or "").strip().lower()).strip("-")
         return slug[:48] or "macro"
+
+    def render_steps(self, values: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        vals = {str(k).lower(): str(v) for k, v in (values or {}).items()}
+        out: list[dict[str, Any]] = []
+        for raw_step in self.steps:
+            step = dict(raw_step)
+            for field_name in ("target", "text", "shortcut", "reason"):
+                val = step.get(field_name)
+                if isinstance(val, str) and "{{" in val:
+                    step[field_name] = re.sub(
+                        r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}",
+                        lambda m: vals.get(m.group(1).lower(), m.group(0)),
+                        val,
+                    )
+            out.append(step)
+        return out
+
+
+BUILTIN_ROUTINE_MACROS: list[dict[str, Any]] = [
+    {
+        "id": "whatsapp-send",
+        "name": "WhatsApp Send",
+        "description": "Open WhatsApp Desktop, search contact, focus chat, type message, and send.",
+        "params": ["contact", "message"],
+        "steps": [
+            {"action": "open", "target": "WhatsApp"},
+            {"action": "press", "shortcut": "ctrl+f"},
+            {"action": "type", "text": "{{contact}}"},
+            {"action": "press", "shortcut": "enter"},
+            {"action": "type", "text": "{{message}}"},
+            {"action": "press", "shortcut": "enter", "risky": True, "reason": "Send WhatsApp message to {{contact}}"},
+        ],
+    },
+]
 
 
 class MacroStore:
@@ -58,6 +93,28 @@ class MacroStore:
             filtered.setdefault("name", mid)
             loaded.append(VeilMacro(**filtered))
         self._macros = loaded
+        self.ensure_builtin_routines()
+
+    def ensure_builtin_routines(self) -> None:
+        existing = {m.id for m in self._macros}
+        added = False
+        for tpl in BUILTIN_ROUTINE_MACROS:
+            if tpl["id"] in existing:
+                continue
+            self._macros.append(
+                VeilMacro(
+                    id=tpl["id"],
+                    name=tpl["name"],
+                    description=tpl["description"],
+                    steps=list(tpl["steps"]),
+                    params=list(tpl.get("params") or []),
+                    created_at=time.time(),
+                    run_count=0,
+                )
+            )
+            added = True
+        if added and self.path.exists():
+            self._save()
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -80,6 +137,7 @@ class MacroStore:
         steps: list[dict[str, Any]],
         description: str = "",
         macro_id: str = "",
+        params: list[str] | None = None,
     ) -> VeilMacro:
         clean = (name or "").strip()[:80]
         if not clean:
@@ -87,11 +145,23 @@ class MacroStore:
         if not steps:
             raise ValueError("Macro requires at least one recorded step.")
         mid = VeilMacro.sanitize_id(macro_id or clean)
+        detected_params = list(params or [])
+        if not detected_params:
+            seen_p: list[str] = []
+            for st in steps:
+                for k in ("target", "text", "reason"):
+                    v = st.get(k)
+                    if isinstance(v, str):
+                        for pname in re.findall(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}", v):
+                            if pname not in seen_p:
+                                seen_p.append(pname)
+            detected_params = seen_p
         macro = VeilMacro(
             id=mid,
             name=clean,
             description=(description or "").strip()[:240],
             steps=list(steps),
+            params=detected_params,
             created_at=time.time(),
             run_count=0,
         )
