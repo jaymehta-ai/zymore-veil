@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+_CONFIG_LOCK = threading.RLock()
 
 
 def default_config_dir() -> Path:
@@ -126,36 +129,43 @@ class VeilConfig:
 
     @classmethod
     def load(cls, path: Path | None = None) -> "VeilConfig":
-        target = path or (default_config_dir() / "config.json")
-        if not target.exists():
-            return cls()
-        try:
-            raw = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return cls()
-        if not isinstance(raw, dict):
-            return cls()
-        valid_fields = {f for f in cls.__dataclass_fields__}
-        filtered = {k: v for k, v in raw.items() if k in valid_fields}
-        cfg = cls(**filtered)
-        # Upgrade older configs once to fluent Edge neural voice, Silero VAD & GitHub updater defaults.
-        if raw.get("config_version", 1) < 7:
-            if cfg.tts_engine == "sapi":
-                cfg.tts_engine = "edge"
-            if not cfg.tts_voice:
-                cfg.tts_voice = "en-GB-OliverNeural"
-            if cfg.whisper_model == "small" and raw.get("config_version", 1) == 2:
-                cfg.whisper_model = "base"
-            if cfg.vad_silence_ms < 1400:
-                cfg.vad_silence_ms = 1500
-            if not cfg.update_manifest_url:
-                cfg.update_manifest_url = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
-            cfg.config_version = 7
-            try:
-                cfg.save(target)
-            except OSError:
-                pass
-        return cfg
+        with _CONFIG_LOCK:
+            target = path or (default_config_dir() / "config.json")
+            bak = target.with_suffix(".json.bak")
+            raw = None
+            for candidate in (target, bak):
+                if not candidate.exists():
+                    continue
+                try:
+                    parsed = json.loads(candidate.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        raw = parsed
+                        break
+                except (OSError, json.JSONDecodeError):
+                    continue
+            if raw is None:
+                return cls()
+            valid_fields = {f for f in cls.__dataclass_fields__}
+            filtered = {k: v for k, v in raw.items() if k in valid_fields}
+            cfg = cls(**filtered)
+            # Upgrade older configs once to fluent Edge neural voice, Silero VAD & GitHub updater defaults.
+            if raw.get("config_version", 1) < 7:
+                if cfg.tts_engine == "sapi":
+                    cfg.tts_engine = "edge"
+                if not cfg.tts_voice:
+                    cfg.tts_voice = "en-GB-OliverNeural"
+                if cfg.whisper_model == "small" and raw.get("config_version", 1) == 2:
+                    cfg.whisper_model = "base"
+                if cfg.vad_silence_ms < 1400:
+                    cfg.vad_silence_ms = 1500
+                if not cfg.update_manifest_url:
+                    cfg.update_manifest_url = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
+                cfg.config_version = 7
+                try:
+                    cfg.save(target)
+                except OSError:
+                    pass
+            return cfg
 
     @property
     def effective_wake_word(self) -> str:
@@ -196,10 +206,21 @@ class VeilConfig:
         return (1280, 78) if self.low_token_mode else (1440, 84)
 
     def save(self, path: Path | None = None) -> Path:
-        target = path or (default_config_dir() / "config.json")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
-        return target
+        with _CONFIG_LOCK:
+            target = path or (default_config_dir() / "config.json")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(asdict(self), indent=2)
+            if target.exists():
+                try:
+                    existing = target.read_text(encoding="utf-8")
+                    if existing.strip():
+                        target.with_suffix(".json.bak").write_text(existing, encoding="utf-8")
+                except OSError:
+                    pass
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, target)
+            return target
 
     def format_personal_context(self) -> str:
         """Build a concise user profile & personal context block for attached CLIs and autofill."""

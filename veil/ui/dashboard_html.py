@@ -1270,6 +1270,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     selectSpeechMode(next);
   }
 
+  window._ctxHydrated = false;
   function setContextState(ctx) {
     if (!ctx) return;
     document.getElementById('ctxFirstName').value = ctx.first_name || '';
@@ -1278,6 +1279,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     document.getElementById('ctxPhone').value = ctx.phone || '';
     document.getElementById('ctxNotes').value = ctx.personal_context || '';
     setSpeechModeUI(ctx.speech_mode || 'all');
+    window._ctxHydrated = true;
     const onboardModal = document.getElementById('onboardingModal');
     if (onboardModal) {
       const nickInput = document.getElementById('onboardNickname');
@@ -1309,6 +1311,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
 
   function savePersonalContext(silent) {
+    if (silent && !window._ctxHydrated) return;
     const payload = {
       first_name: (document.getElementById('ctxFirstName').value || '').trim(),
       last_name: (document.getElementById('ctxLastName').value || '').trim(),
