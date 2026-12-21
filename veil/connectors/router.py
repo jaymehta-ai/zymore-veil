@@ -1239,22 +1239,30 @@ class AgentRouter:
                             + (f"Task input: {p_args}" if p_args else "Execute this plugin task cleanly.")
                         )
 
+        self._call_after_done: str | None = None
+        is_pure_call = len(cmd_text.split()) <= 10 and not _ACTION_VERB_RE.search(
+            re.sub(r"\b(?:call|ring|notify|ping|send\s+(?:me\s+)?(?:a\s+)?notification)\b", "", cmd_text, flags=re.IGNORECASE)
+        )
         if re.search(r"\b(?:call|ring)\s+(?:me|on\s+my\s+phone|my\s+phone)\b|\bgive\s+me\s+a\s+call\b", cmd_text, flags=re.IGNORECASE):
-            from ..call_agent import CallVeilClient
+            if is_pure_call:
+                from ..call_agent import CallVeilClient
 
-            res = CallVeilClient(self.config).ring_phone("Veil is calling you", mode="ring")
-            reply = "Calling your phone now." if res.get("ok", True) else str(res.get("message") or "Couldn't reach your phone right now.")
-            self._record_history(cmd_text, reply)
-            self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(ring)"])
-            return ExecutionResult(reply=reply)
-        if re.search(r"\b(?:send\s+(?:me\s+)?(?:a\s+)?notification|notify\s+(?:me|my\s+phone)|ping\s+(?:me|my\s+phone)|test\s+notification)\b", cmd_text, flags=re.IGNORECASE):
-            from ..call_agent import CallVeilClient
+                res = CallVeilClient(self.config).ring_phone("Veil is calling you", mode="ring")
+                reply = "Calling your phone now." if res.get("ok", True) else str(res.get("message") or "Couldn't reach your phone right now.")
+                self._record_history(cmd_text, reply)
+                self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(ring)"])
+                return ExecutionResult(reply=reply)
+            self._call_after_done = "ring"
+        elif re.search(r"\b(?:send\s+(?:me\s+)?(?:a\s+)?notification|notify\s+(?:me|my\s+phone)|ping\s+(?:me|my\s+phone)|test\s+notification)\b", cmd_text, flags=re.IGNORECASE):
+            if is_pure_call:
+                from ..call_agent import CallVeilClient
 
-            res = CallVeilClient(self.config).ring_phone("Notification from Veil", mode="notify")
-            reply = "Sent a notification to your phone." if res.get("ok", True) else str(res.get("message") or "Couldn't send the phone notification.")
-            self._record_history(cmd_text, reply)
-            self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(notify)"])
-            return ExecutionResult(reply=reply)
+                res = CallVeilClient(self.config).ring_phone("Notification from Veil", mode="notify")
+                reply = "Sent a notification to your phone." if res.get("ok", True) else str(res.get("message") or "Couldn't send the phone notification.")
+                self._record_history(cmd_text, reply)
+                self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(notify)"])
+                return ExecutionResult(reply=reply)
+            self._call_after_done = "notify"
 
         active_win = self._active_title()
         local = match_local_command(
@@ -1924,21 +1932,35 @@ class AgentRouter:
             only_opened = bool(executed_labels) and all(
                 lbl.startswith(("open(", "open_in_browser(", "new_tab(")) for lbl in executed_labels
             )
+            admitted_fail = bool(
+                re.search(
+                    r"\b(?:couldn't|could not|unable|failed|hasn't been|haven't sent|not attached|didn't attach)\b",
+                    turn.reply or "",
+                    flags=re.IGNORECASE,
+                )
+            )
             if (
                 multi_step
+                and (only_opened or admitted_fail)
                 and len(_ACTION_VERB_RE.findall(cmd_text)) >= 3
-                and only_opened
                 and turn.done
                 and multi_step_retries < 2
                 and step_idx + 1 < steps
             ):
                 multi_step_retries += 1
-                step_feedback = (
-                    f"You returned done=true after only {executed_labels or ['no actions']}, "
-                    f"which does NOT complete the full multi-step goal: '{cmd_text}'. "
-                    f"Inspect this fresh screenshot and execute the NEXT step now."
-                )
-                self._emit_step(task_id, task_title, "running", step_idx + 1, steps, "Continuing multi-step task…", task_started)
+                if only_opened:
+                    step_feedback = (
+                        f"You returned done=true after only {executed_labels or ['no actions']}, "
+                        f"which does NOT complete the full multi-step goal: '{cmd_text}'. "
+                        f"Inspect this fresh screenshot and execute the NEXT step now."
+                    )
+                else:
+                    step_feedback = (
+                        f"Do NOT give up early after {executed_labels or ['no actions']}; "
+                        f"this does NOT complete the full multi-step goal: '{cmd_text}'. "
+                        f"Try an alternative method (for file copy/paste: single click + ctrl+c or shell `Set-Clipboard -LiteralPath`, then click inside the destination input box before ctrl+v)."
+                    )
+                self._emit_step(task_id, task_title, "running", step_idx + 1, steps, "Retrying multi-step path…", task_started)
                 time.sleep(0.35)
                 continue
 
@@ -1965,6 +1987,15 @@ class AgentRouter:
         )
         self._record_history(cmd_text, final_reply)
         self._save_activity(source, provider.name, cmd_text, final_reply, executed_labels, last_shot_b64)
+        pending_call = getattr(self, "_call_after_done", None)
+        self._call_after_done = None
+        if pending_call:
+            try:
+                from ..call_agent import CallVeilClient
+
+                CallVeilClient(self.config).ring_phone(final_reply[:160], mode=pending_call)
+            except Exception:
+                pass
         if getattr(self, "memory", None) is not None:
             try:
                 self.active_thread_id = self.memory.remember_turn(

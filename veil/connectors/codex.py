@@ -94,7 +94,10 @@ def build_codex_instructions(compact: bool = False, agent_name: str = "Veil", sp
     return (
         f"{base}\n\n"
         "Execution rule: You may execute OS actions via the `desktop` tool OR return them in JSON `actions: [...]`. "
-        "Keep `done: false` whenever more steps remain and NEVER claim a task is complete until verified on the fresh screenshot."
+        "Keep `done: false` whenever more steps remain and NEVER claim a task is complete until verified on the fresh screenshot. "
+        "Windows file & copy-paste reliability: NEVER double-click a file when copying or selecting it (single `click` + `ctrl+c`, "
+        "or use your shell tool `powershell -NoProfile -Command \"Set-Clipboard -LiteralPath '<full_path>'\"` / `explorer.exe /select,\"<full_path>\"`). "
+        "Before pasting into WhatsApp or any chat app with `ctrl+v`, ALWAYS click inside the target message input box first, wait for focus, then `press(\"ctrl+v\")` and verify the attachment preview appears before hitting Enter."
     )
 
 
