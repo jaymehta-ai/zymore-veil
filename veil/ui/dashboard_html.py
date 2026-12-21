@@ -17,6 +17,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     --text: #FAFAFA;
     --muted: #A1A1AA;
     --accent: #FAFAFA;
+    --accent-ink: #09090B;
+    --pill-bg: rgba(255, 255, 255, 0.06);
+    --pill-hover: rgba(255, 255, 255, 0.12);
+    --composer-bg: #111115;
     --indigo: #D4D4D8;
     --emerald: #34D399;
     --amber: #FBBF24;
@@ -34,6 +38,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     --text: #0A0A0A;
     --muted: #52525B;
     --accent: #0A0A0A;
+    --accent-ink: #FAFAFA;
+    --pill-bg: rgba(10, 10, 10, 0.06);
+    --pill-hover: rgba(10, 10, 10, 0.11);
+    --composer-bg: #FFFFFF;
     --indigo: #27272A;
     --emerald: #15803D;
     --amber: #B45309;
@@ -51,6 +59,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     --text: #F4F4F5;
     --muted: #94A3B8;
     --accent: #F4F4F5;
+    --accent-ink: #09090B;
+    --pill-bg: rgba(255, 255, 255, 0.06);
+    --pill-hover: rgba(255, 255, 255, 0.12);
+    --composer-bg: #141923;
     --indigo: #CBD5E1;
     --emerald: #34D399;
     --amber: #FBBF24;
@@ -68,6 +80,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     --text: #FFFFFF;
     --muted: #B3B3B3;
     --accent: #FFFFFF;
+    --accent-ink: #000000;
+    --pill-bg: rgba(255, 255, 255, 0.08);
+    --pill-hover: rgba(255, 255, 255, 0.16);
+    --composer-bg: #0A0A0A;
     --indigo: #E5E5E5;
     --emerald: #4ADE80;
     --amber: #FACC15;
@@ -117,7 +133,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    background: conic-gradient(from 0deg, #38BDF8, #818CF8, #F472B6, #FBBF24, #38BDF8);
+    background: var(--accent);
+    border: 1px solid var(--line-strong);
     flex-shrink: 0;
   }
   .crumb {
@@ -126,7 +143,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     gap: 7px;
     font-size: 13px;
     font-weight: 600;
-    color: #E2E8F0;
+    color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -153,8 +170,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     padding: 0 11px;
     border-radius: 999px;
     border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.05);
-    color: #CBD5E1;
+    background: var(--pill-bg);
+    color: var(--text);
     font-family: inherit;
     font-size: 11.5px;
     font-weight: 600;
@@ -163,8 +180,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     align-items: center;
     gap: 6px;
   }
-  .tb-pill:hover { background: rgba(255, 255, 255, 0.11); color: #FFFFFF; }
-  .tb-pill.active { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.16); color: #7DD3FC; }
+  .tb-pill:hover { background: var(--pill-hover); color: var(--text); }
+  .tb-pill.active { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
   .tb-pill.ctrl-on { border-color: rgba(52, 211, 153, 0.55); background: rgba(16, 185, 129, 0.18); color: #6EE7B7; }
 
   .win-btn {
@@ -218,7 +235,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     border-radius: 8px;
     border: 1px solid transparent;
     background: transparent;
-    color: #CBD5E1;
+    color: var(--text);
     font-family: inherit;
     font-size: 12.5px;
     font-weight: 500;
@@ -228,16 +245,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     justify-content: space-between;
     text-align: left;
   }
-  .side-item:hover { background: rgba(255, 255, 255, 0.055); color: #FFFFFF; }
-  .side-item.active { background: rgba(255, 255, 255, 0.09); border-color: var(--line); color: #FFFFFF; font-weight: 600; }
+  .side-item:hover { background: var(--pill-bg); color: var(--text); }
+  .side-item.active { background: var(--pill-hover); border-color: var(--line-strong); color: var(--text); font-weight: 600; }
   .side-item-l { display: flex; align-items: center; gap: 9px; min-width: 0; }
   .side-ic { font-size: 13px; width: 16px; text-align: center; opacity: 0.9; }
   .side-badge {
     font-size: 10.5px;
     padding: 1px 6px;
     border-radius: 999px;
-    background: rgba(56, 189, 248, 0.16);
-    color: #7DD3FC;
+    background: var(--pill-bg);
+    color: var(--text);
     font-weight: 700;
   }
 
@@ -246,14 +263,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     height: 30px;
     border-radius: 8px;
     border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.035);
+    background: var(--bg-card);
     color: var(--text);
     font-family: inherit;
     font-size: 12px;
     padding: 0 9px;
     outline: none;
   }
-  .search:focus { border-color: rgba(56, 189, 248, 0.6); }
+  .search:focus { border-color: var(--accent); }
 
   .sec-hdr {
     display: flex;
@@ -280,7 +297,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     border-radius: 8px;
     border: 1px solid transparent;
     background: transparent;
-    color: #CBD5E1;
+    color: var(--text);
     text-align: left;
     cursor: pointer;
     display: flex;
@@ -289,9 +306,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     gap: 8px;
     font-family: inherit;
   }
-  .thread-row:hover { background: rgba(255, 255, 255, 0.05); }
+  .thread-row:hover { background: var(--pill-bg); }
   .thread-row.running { background: rgba(52, 211, 153, 0.08); border-color: rgba(52, 211, 153, 0.25); }
-  .thread-row.selected { background: rgba(255, 255, 255, 0.085); border-color: var(--line); color: #FFFFFF; }
+  .thread-row.selected { background: var(--pill-hover); border-color: var(--line-strong); color: var(--text); font-weight: 600; }
   .thread-title {
     font-size: 12px;
     white-space: nowrap;
@@ -362,13 +379,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     padding: 6px 11px;
     border-radius: 999px;
     border: 1px solid var(--line);
-    background: rgba(255, 255, 255, 0.045);
-    color: #E2E8F0;
+    background: var(--pill-bg);
+    color: var(--text);
     font-size: 11.5px;
     cursor: pointer;
     font-family: inherit;
   }
-  .chip:hover { border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.14); }
+  .chip:hover { border-color: var(--line-strong); background: var(--pill-hover); }
 
   .turn { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
   .user-bubble {
@@ -377,13 +394,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     height: auto;
     flex-shrink: 0;
     overflow: visible;
-    background: rgba(255, 255, 255, 0.075);
+    background: var(--pill-hover);
     border: 1px solid var(--line-strong);
     border-radius: 16px 16px 4px 16px;
     padding: 11px 15px;
     font-size: 13.5px;
     line-height: 1.5;
-    color: #F8FAFC;
+    color: var(--text);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     word-break: break-word;
@@ -409,13 +426,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     align-items: center;
     justify-content: space-between;
   }
-  .step-acc-hdr:hover { color: #E2E8F0; background: rgba(255, 255, 255, 0.03); }
+  .step-acc-hdr:hover { color: var(--text); background: var(--pill-bg); }
   .step-acc-body {
     display: none;
     padding: 8px 12px 10px;
     border-top: 1px solid var(--line);
     font-size: 11.5px;
-    color: #94A3B8;
+    color: var(--muted);
     line-height: 1.5;
   }
   .step-accordion.open .step-acc-body { display: block; }
@@ -424,15 +441,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     font-size: 10.5px;
     padding: 2px 8px;
     border-radius: 6px;
-    border: 1px solid rgba(56, 189, 248, 0.25);
-    background: rgba(56, 189, 248, 0.09);
-    color: #BAE6FD;
+    border: 1px solid var(--line-strong);
+    background: var(--pill-bg);
+    color: var(--text);
   }
 
   .assistant-msg {
     font-size: 13.5px;
     line-height: 1.62;
-    color: #E2E8F0;
+    color: var(--text);
     padding: 2px 4px;
     white-space: pre-wrap;
   }
@@ -492,13 +509,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .composer-box {
     border-radius: 16px;
     border: 1px solid var(--line-strong);
-    background: #111622;
+    background: var(--composer-bg);
     padding: 12px 14px 10px;
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
-  .composer-box:focus-within { border-color: rgba(56, 189, 248, 0.55); }
+  .composer-box:focus-within { border-color: var(--accent); }
   .composer-box textarea {
     width: 100%;
     min-height: 28px;
@@ -539,9 +556,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     height: 28px;
     padding: 0 10px;
     border-radius: 8px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: #CBD5E1;
+    border: 1px solid var(--line);
+    background: var(--pill-bg);
+    color: var(--text);
     font-family: inherit;
     font-size: 12px;
     font-weight: 500;
@@ -550,19 +567,19 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     align-items: center;
     gap: 6px;
   }
-  .sel-pill:hover { background: rgba(255, 255, 255, 0.07); color: #FFFFFF; }
-  .sparkle { color: #38BDF8; font-size: 12px; }
+  .sel-pill:hover { background: var(--pill-hover); color: var(--text); }
+  .sparkle { color: var(--text); font-size: 12px; }
 
   .mic-circle {
     width: 30px; height: 30px; border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.06);
-    color: #E2E8F0;
+    border: 1px solid var(--line-strong);
+    background: var(--pill-bg);
+    color: var(--text);
     cursor: pointer;
     font-size: 13px;
     display: inline-flex; align-items: center; justify-content: center;
   }
-  .mic-circle:hover { background: rgba(255, 255, 255, 0.12); }
+  .mic-circle:hover { background: var(--pill-hover); }
   .mic-circle.active {
     border-color: rgba(248, 113, 113, 0.85);
     background: #DC2626;
@@ -572,14 +589,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .send-circle {
     width: 30px; height: 30px; border-radius: 50%;
     border: none;
-    background: #3B82F6;
-    color: #FFFFFF;
+    background: var(--accent);
+    color: var(--accent-ink);
     font-size: 14px;
     font-weight: 700;
     cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center;
   }
-  .send-circle:hover { background: #60A5FA; }
+  .send-circle:hover { opacity: 0.88; }
   .send-circle:disabled { opacity: 0.45; cursor: wait; }
 
   /* ── POPOVERS (MODEL PICKER / PERMISSION PICKER MATCHING SCREENSHOT 2) ───── */
@@ -592,8 +609,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     overflow-y: auto;
     border-radius: 14px;
     border: 1px solid var(--line-strong);
-    background: #141926;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    background: var(--bg-elev);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
     padding: 8px;
     z-index: 200;
   }
@@ -620,16 +637,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .cli-dot.off { background: rgba(255, 255, 255, 0.06); color: #64748B; }
   .agent-pill {
     height: 30px; padding: 0 13px; border-radius: 999px;
-    border: 1px solid rgba(99, 102, 241, 0.55);
-    background: rgba(99, 102, 241, 0.16);
-    color: #E0E7FF; font-family: inherit; font-size: 12px; font-weight: 700;
+    border: 1px solid var(--line-strong);
+    background: var(--pill-bg);
+    color: var(--text); font-family: inherit; font-size: 12px; font-weight: 700;
     cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
   }
-  .agent-pill:hover { background: rgba(99, 102, 241, 0.30); color: #FFFFFF; }
+  .agent-pill:hover { background: var(--pill-hover); }
   .agent-pill.active {
-    border-color: #38BDF8;
-    background: linear-gradient(90deg, #4F46E5, #0EA5E9);
-    color: #FFFFFF;
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
   }
   .pop-title {
     font-size: 11px; font-weight: 700; color: #64748B;
@@ -642,7 +659,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     border-radius: 9px;
     border: none;
     background: transparent;
-    color: #E2E8F0;
+    color: var(--text);
     font-family: inherit;
     font-size: 12.5px;
     cursor: pointer;
@@ -652,8 +669,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     text-align: left;
     gap: 8px;
   }
-  .pop-item:hover { background: rgba(255, 255, 255, 0.07); }
-  .pop-item.selected { background: rgba(56, 189, 248, 0.14); color: #7DD3FC; }
+  .pop-item:hover { background: var(--pill-bg); }
+  .pop-item.selected { background: var(--pill-hover); color: var(--text); font-weight: 600; }
   .pop-meta { font-size: 10.5px; color: #64748B; }
   .pop-div { height: 1px; background: var(--line); margin: 6px 4px; }
 
@@ -769,7 +786,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     flex-shrink: 0;
   }
   .plug-tile-txt { min-width: 0; }
-  .plug-tile-name { font-size: 13px; font-weight: 650; color: #F8FAFC; }
+  .plug-tile-name { font-size: 13px; font-weight: 650; color: var(--text); }
   .plug-tile-desc {
     font-size: 11.5px; color: var(--muted);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px;
@@ -777,17 +794,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   .btn {
     height: 30px; padding: 0 12px; border-radius: 8px;
-    border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06);
-    color: #E2E8F0; font-family: inherit; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--line); background: var(--pill-bg);
+    color: var(--text); font-family: inherit; font-size: 12px; font-weight: 600;
     cursor: pointer;
   }
-  .btn:hover { background: rgba(255, 255, 255, 0.12); }
+  .btn:hover { background: var(--pill-hover); }
   .btn-primary {
-    border-color: rgba(56, 189, 248, 0.45);
-    background: rgba(56, 189, 248, 0.18);
-    color: #7DD3FC;
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
   }
-  .btn-primary:hover { background: rgba(56, 189, 248, 0.28); }
+  .btn-primary:hover { opacity: 0.88; }
   .btn-danger:hover { border-color: rgba(248, 113, 113, 0.5); color: #FCA5A5; }
 
   .custom-plug-form {
@@ -798,7 +815,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .custom-plug-form.open { display: flex; }
   .custom-plug-form input, .custom-plug-form textarea {
     width: 100%; border-radius: 8px; border: 1px solid var(--line);
-    background: rgba(9, 13, 24, 0.75); color: var(--text);
+    background: var(--composer-bg); color: var(--text);
     padding: 8px 10px; font-family: inherit; font-size: 12px; outline: none;
   }
 
@@ -1040,7 +1057,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <textarea id="ctxNotes" rows="5" placeholder="Personal context window (role, company, preferences, addresses, bio, etc.)" oninput="scheduleContextAutoSave()"></textarea>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
                 <label style="font-size:12px;color:var(--muted);">Voice Narration Mode:
-                  <select id="ctxSpeechMode" onchange="selectSpeechMode(this.value)" style="margin-left:6px;background:#0F172A;color:#F8FAFC;border:1px solid var(--line-strong);border-radius:8px;padding:4px 8px;">
+                  <select id="ctxSpeechMode" onchange="selectSpeechMode(this.value)" style="margin-left:6px;background:var(--composer-bg);color:var(--text);border:1px solid var(--line-strong);border-radius:8px;padding:4px 8px;">
                     <option value="all">Full Conversation (Speak all actions)</option>
                     <option value="questions_only">Ask Only (Silent actions, speak questions)</option>
                     <option value="silent">Complete Mute (Silent execution)</option>
@@ -1377,7 +1394,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     host.innerHTML = discoveredModels.map((p, idx) => {
       const active = p.provider === modelState.provider && p.model === modelState.model;
       const badgeHtml = active
-        ? `<span style="color:#38BDF8;font-weight:700;">${p.supports_effort === false ? '✓' : '› ✓'}</span>`
+        ? `<span style="color:var(--accent);font-weight:700;">${p.supports_effort === false ? '✓' : '› ✓'}</span>`
         : `<span class="cli-dot ${p.available ? 'on' : 'off'}">${p.available ? 'Ready' : 'Off'}</span>`;
       return `<button class="pop-item ${active ? 'selected' : ''}" onmouseenter="openEffortSub(${p.supports_effort !== false})" onclick="selectModelByIdx(${idx})">
         <div><div style="font-weight:600;">${esc(p.title)}</div><div class="pop-meta">${esc(p.sub || '')}</div></div>

@@ -138,6 +138,81 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   .island-pill.interactive {
     height: 36px;
     min-width: 204px;
+  }
+
+  /* Siri Circle & Cute Companion Pet modes */
+  html[data-bar-style="orb"] .island-pill {
+    min-width: 52px;
+    max-width: 52px;
+    width: 52px;
+    height: 52px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 50%;
+  }
+  html[data-bar-style="orb"] .island-pill .island-title,
+  html[data-bar-style="orb"] .island-pill .status-dots {
+    display: none;
+  }
+  html[data-bar-style="orb"] .island-pill .mini-orb {
+    width: 28px;
+    height: 28px;
+  }
+  html[data-bar-style="pet"] .island-pill,
+  html[data-bar-style="aqua"] .island-pill,
+  html[data-bar-style="pikachu"] .island-pill,
+  html[data-bar-style="jigglypuff"] .island-pill,
+  html[data-bar-style="charizard"] .island-pill {
+    min-width: 60px;
+    max-width: 60px;
+    width: 60px;
+    height: 60px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 50%;
+    background: #0A0A0A;
+    border: 1.5px solid rgba(255, 255, 255, 0.28);
+  }
+  html[data-bar-style="pet"] .island-pill .island-left,
+  html[data-bar-style="aqua"] .island-pill .island-left,
+  html[data-bar-style="pikachu"] .island-pill .island-left,
+  html[data-bar-style="jigglypuff"] .island-pill .island-left,
+  html[data-bar-style="charizard"] .island-pill .island-left,
+  html[data-bar-style="pet"] .island-pill .status-dots,
+  html[data-bar-style="aqua"] .island-pill .status-dots,
+  html[data-bar-style="pikachu"] .island-pill .status-dots,
+  html[data-bar-style="jigglypuff"] .island-pill .status-dots,
+  html[data-bar-style="charizard"] .island-pill .status-dots {
+    display: none;
+  }
+  .pet-avatar {
+    display: none;
+    width: 52px;
+    height: 52px;
+    align-items: center;
+    justify-content: center;
+    animation: petFloat 3.2s ease-in-out infinite;
+  }
+  html[data-bar-style="pet"] .pet-avatar,
+  html[data-bar-style="aqua"] .pet-avatar,
+  html[data-bar-style="pikachu"] .pet-avatar,
+  html[data-bar-style="jigglypuff"] .pet-avatar,
+  html[data-bar-style="charizard"] .pet-avatar {
+    display: inline-flex;
+  }
+  .island-pill.interactive .pet-avatar {
+    transform: scale(1.06);
+    filter: drop-shadow(0 0 8px rgba(250, 250, 250, 0.45));
+  }
+  @keyframes petFloat {
+    0%, 100% { transform: translateY(0px); }
+    50% { transform: translateY(-2px); }
+  }
+  @keyframes petBlink {
+    0%, 92%, 100% { transform: scaleY(1); }
+    96% { transform: scaleY(0.15); }
+  }
+  .pet-eye { transform-origin: center; transform-box: fill-box; animation: petBlink 4.2s infinite; }
     max-width: 244px;
     padding: 0 12px 0 9px;
     border-color: rgba(125, 211, 252, 0.72);
@@ -578,6 +653,7 @@ ISLAND_HTML = r"""<!DOCTYPE html>
         <div class="mini-orb"></div>
         <span class="island-title" id="islandTitle">Veil</span>
       </div>
+      <span class="pet-avatar" id="petAvatar" aria-hidden="true"></span>
       <div class="status-dots">
         <span class="dot mic" id="dotMic" title="Microphone / Wake Word"></span>
         <span class="dot stealth on" id="dotStealth" title="Meeting Stealth"></span>
@@ -1122,6 +1198,22 @@ window.addEventListener("mouseup", () => {
   if (dragging && bridge) bridge.on_drag_end();
   dragging = false;
 });
+
+const PET_SVGS = {
+  pet: `<svg viewBox="0 0 64 64" width="48" height="48"><path d="M16 54 C14 34, 18 14, 32 14 C46 14, 50 34, 48 54 Z" fill="#F2E4D2"/><rect x="21" y="21" width="22" height="16" rx="8" fill="#FBE8D3"/><circle class="pet-eye" cx="27" cy="28" r="2.2" fill="#18181B"/><circle class="pet-eye" cx="37" cy="28" r="2.2" fill="#18181B"/><ellipse cx="24" cy="31" rx="2.5" ry="1.4" fill="#FDA4AF" opacity="0.65"/><ellipse cx="40" cy="31" rx="2.5" ry="1.4" fill="#FDA4AF" opacity="0.65"/><path d="M29 31.5 Q32 34 35 31.5" stroke="#18181B" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>`,
+  aqua: `<svg viewBox="0 0 64 64" width="48" height="48"><path d="M32 16 Q32 9 35 7" stroke="#5EEAD4" stroke-width="2.5" fill="none" stroke-linecap="round"/><circle cx="35" cy="7" r="4" fill="#FACC15"/><circle cx="32" cy="37" r="19" fill="#6EE7B7"/><ellipse cx="32" cy="41" rx="13" ry="11" fill="#A7F3D0" opacity="0.55"/><circle class="pet-eye" cx="25.5" cy="34" r="3" fill="#0F172A"/><circle class="pet-eye" cx="38.5" cy="34" r="3" fill="#0F172A"/><circle cx="24.5" cy="33" r="1" fill="#FFF"/><circle cx="37.5" cy="33" r="1" fill="#FFF"/><ellipse cx="21" cy="39" rx="3" ry="1.6" fill="#FB7185" opacity="0.6"/><ellipse cx="43" cy="39" rx="3" ry="1.6" fill="#FB7185" opacity="0.6"/><path d="M29 39 Q32 42 35 39" stroke="#0F172A" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>`,
+  pikachu: `<svg viewBox="0 0 64 64" width="48" height="48"><polygon points="15,24 10,8 24,18" fill="#FACC15"/><polygon points="12,13 10,8 16,12" fill="#18181B"/><polygon points="49,24 54,8 40,18" fill="#FACC15"/><polygon points="52,13 54,8 48,12" fill="#18181B"/><circle cx="32" cy="36" r="18" fill="#FACC15"/><circle class="pet-eye" cx="25" cy="33" r="2.7" fill="#18181B"/><circle class="pet-eye" cx="39" cy="33" r="2.7" fill="#18181B"/><circle cx="24.2" cy="32" r="0.9" fill="#FFF"/><circle cx="38.2" cy="32" r="0.9" fill="#FFF"/><circle cx="20" cy="39" r="3.4" fill="#EF4444"/><circle cx="44" cy="39" r="3.4" fill="#EF4444"/><path d="M29.5 38 Q32 40.5 34.5 38" stroke="#18181B" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>`,
+  jigglypuff: `<svg viewBox="0 0 64 64" width="48" height="48"><polygon points="16,24 12,11 26,18" fill="#FBCFE8"/><polygon points="48,24 52,11 38,18" fill="#FBCFE8"/><circle cx="32" cy="36" r="19" fill="#F9A8D4"/><path d="M31 19 Q36 13 38 19 Q36 24 31 23" fill="#FBCFE8" stroke="#EC4899" stroke-width="1.2"/><circle class="pet-eye" cx="24.5" cy="34" r="4.2" fill="#FFF"/><circle class="pet-eye" cx="39.5" cy="34" r="4.2" fill="#FFF"/><circle cx="24.5" cy="34" r="2.7" fill="#06B6D4"/><circle cx="39.5" cy="34" r="2.7" fill="#06B6D4"/><circle cx="23.5" cy="32.8" r="1" fill="#FFF"/><circle cx="38.5" cy="32.8" r="1" fill="#FFF"/><path d="M29.5 41 Q32 43.5 34.5 41" stroke="#831843" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>`,
+  charizard: `<svg viewBox="0 0 64 64" width="48" height="48"><polygon points="20,21 16,10 26,17" fill="#FB923C"/><polygon points="44,21 48,10 38,17" fill="#FB923C"/><circle cx="32" cy="36" r="18" fill="#FB923C"/><ellipse cx="32" cy="43" rx="12" ry="9" fill="#FDE68A"/><circle class="pet-eye" cx="25.5" cy="32" r="2.8" fill="#0F172A"/><circle class="pet-eye" cx="38.5" cy="32" r="2.8" fill="#0F172A"/><circle cx="24.7" cy="31" r="0.9" fill="#FFF"/><circle cx="37.7" cy="31" r="0.9" fill="#FFF"/><path d="M28 38.5 Q32 41 36 38.5" stroke="#7C2D12" stroke-width="1.7" fill="none" stroke-linecap="round"/><path d="M51 47 Q57 42 54 35 Q50 40 48 45 Z" fill="#F97316"/><circle cx="53" cy="38" r="2.5" fill="#FACC15"/></svg>`
+};
+
+function setBarStyle(style) {
+  const valid = ["island", "orb", "pet", "aqua", "pikachu", "jigglypuff", "charizard"];
+  const s = valid.includes(style) ? style : "island";
+  document.documentElement.setAttribute("data-bar-style", s);
+  const host = document.getElementById("petAvatar");
+  if (host) host.innerHTML = PET_SVGS[s] || "";
+}
 
 new QWebChannel(qt.webChannelTransport, (channel) => {
   bridge = channel.objects.veilBridge;

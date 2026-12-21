@@ -1334,6 +1334,7 @@ class VeilApplication:
         self.config.save()
         self.router.update_config(self.config)
         self.bar.set_agent_name(self.config.agent_name)
+        self.bar.set_bar_style(getattr(self.config, "bar_style", "island"))
         self.meet_win.set_agent_name(self.config.agent_name)
         self.dashboard.set_agent_name(self.config.agent_name)
         self.dashboard.set_ui_style(getattr(self.config, "ui_style", "obsidian"))

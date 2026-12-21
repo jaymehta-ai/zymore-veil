@@ -1514,6 +1514,7 @@ class AgentRouter:
             if (
                 step_idx > 0
                 and getattr(self.config, "hardware_override_pause", True)
+                and str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").strip().lower() == "streaming"
                 and last_veil_cursor is not None
             ):
                 now_cursor = _get_cursor_pos()

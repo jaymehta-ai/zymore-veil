@@ -170,6 +170,7 @@ class FloatingBar(QWidget):
         self._thinking = False
         self._speaking = False
         self._mode = "island"
+        self._bar_style = "island"
         self._card_opened_by_user = False
         self._page_ready = False
         self._pending_js: list[str] = []
@@ -243,6 +244,14 @@ class FloatingBar(QWidget):
             self.view.page().runJavaScript(stmt)
         self._pending_js.clear()
 
+    def set_bar_style(self, style: str) -> None:
+        clean = (style or "island").strip().lower()
+        if clean not in {"island", "orb", "pet", "aqua", "pikachu", "jigglypuff", "charizard"}:
+            clean = "island"
+        self._bar_style = clean
+        self._run_js(f"setBarStyle({json.dumps(clean)})")
+        self._resize_for_mode(self._mode, recenter=False)
+
     def _sync_flags(self) -> None:
         payload = json.dumps(
             {
@@ -269,7 +278,10 @@ class FloatingBar(QWidget):
         # Subtitle slot (41px) sits cleanly above the pill so subtitles never shift the bar.
         slot_h = 41
         if mode == "island":
-            w, h = (356 if self._speaking else 196), 38 + slot_h
+            if getattr(self, "_bar_style", "island") != "island":
+                w, h = (356 if self._speaking else 108), 64 + slot_h
+            else:
+                w, h = (356 if self._speaking else 196), 38 + slot_h
         elif mode == "listening":
             # Same capsule pill shape, slightly wider for Siri wave + agent countdown text (no tall circle!)
             w, h = (356 if self._speaking else 256), 42 + slot_h

@@ -702,6 +702,21 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
+            <div class="row-label">Floating Bar Appearance</div>
+            <div class="row-sub">Dynamic Island Bar, Siri-style Side Circle, or Cute Companion Pet</div>
+          </div>
+          <select id="bar_style">
+            <option value="island">Dynamic Island Bar</option>
+            <option value="orb">Siri Circle (Side Orb)</option>
+            <option value="pet">Fluffy Companion (Muse Pod)</option>
+            <option value="aqua">Aqua Bot (Cute Orb)</option>
+            <option value="pikachu">Baby Pikachu</option>
+            <option value="jigglypuff">Baby Jigglypuff</option>
+            <option value="charizard">Baby Charizard</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
             <div class="row-label">Open chat window on startup</div>
             <div class="row-sub">Automatically open the full Veil chat &amp; workspace panel when launched</div>
           </div>
@@ -825,7 +840,7 @@ function hydrate(payload) {
   }
 
   const c = payload.config || {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
@@ -896,7 +911,7 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 
 function collect() {
   const data = {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     data[id] = document.getElementById(id).value;
   }
   data.codex_profiles = window._codexProfiles || [];
