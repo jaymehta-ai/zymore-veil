@@ -518,7 +518,17 @@ class DashboardDialog(QWidget):
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"
         if self._page_ready:
-            self.view.page().runJavaScript(f"setAgentName({json.dumps(self._agent_name)})")
+            logo_url = ""
+            try:
+                import base64
+                from ..resources import find_resource
+
+                p = find_resource("veil/assets/logo.png")
+                if p and p.is_file():
+                    logo_url = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode("ascii")
+            except Exception:
+                logo_url = ""
+            self.view.page().runJavaScript(f"setAgentName({json.dumps(self._agent_name)}, {json.dumps(logo_url)})")
 
     def set_busy(self, busy: bool, status_text: str = "") -> None:
         self._busy = bool(busy)

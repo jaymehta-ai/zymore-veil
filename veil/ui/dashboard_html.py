@@ -1132,9 +1132,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     if (btn) btn.textContent = labels[s] || '🎨 Obsidian';
   }
 
-  function setAgentName(name) {
+  function setAgentName(name, logoUrl) {
     agentName = name || 'Veil';
     document.getElementById('brandTitle').textContent = agentName;
+    if (logoUrl) {
+      document.querySelectorAll('.orb').forEach(el => {
+        el.style.background = `url(${logoUrl}) center/cover no-repeat`;
+        el.style.border = 'none';
+      });
+    }
   }
 
   function setWindowMaximized(isMax) {

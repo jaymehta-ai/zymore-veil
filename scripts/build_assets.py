@@ -7,9 +7,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
-DEFAULT_SRC = Path(
-    r"C:/Users/mjay8/.gemini/antigravity/brain/4222e7f6-cc22-435b-9b50-51d4b3135de0/.user_uploaded/media_1797575465668_3df74b96.png"
-)
+DEFAULT_SRC = Path(__file__).resolve().parents[1] / "veil" / "assets" / "zymore_buddy.png"
 
 
 def make_squircle_badge(mark: Image.Image, size: int = 512) -> Image.Image:
@@ -23,20 +21,20 @@ def make_squircle_badge(mark: Image.Image, size: int = 512) -> Image.Image:
     # Dark obsidian rounded-square icon background so white arrow pops on light & dark themes
     bg = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(bg)
-    draw.rounded_rectangle([pad, pad, size - pad, size - pad], radius=radius, fill=(9, 13, 24, 255))
+    draw.rounded_rectangle([pad, pad, size - pad, size - pad], radius=radius, fill=(10, 10, 12, 255))
     draw.rounded_rectangle(
         [pad + 2, pad + 2, size - pad - 2, size - pad - 2],
         radius=radius - 2,
-        outline=(56, 189, 248, 120),
+        outline=(255, 255, 255, 72),
         width=max(2, size // 128),
     )
 
-    # Soft cyan/teal inner glow behind the orbital arrow
+    # Subtle monochrome warm inner glow behind the buddy
     glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(glow)
     cx, cy = size // 2, size // 2
-    gr = int(size * 0.26)
-    gdraw.ellipse([cx - gr, cy - gr, cx + gr, cy + gr], fill=(34, 211, 238, 52))
+    gr = int(size * 0.28)
+    gdraw.ellipse([cx - gr, cy - gr, cx + gr, cy + gr], fill=(250, 250, 250, 28))
     glow = glow.filter(ImageFilter.GaussianBlur(radius=size * 0.09))
     canvas = Image.alpha_composite(canvas, bg)
     canvas = Image.alpha_composite(canvas, glow)
