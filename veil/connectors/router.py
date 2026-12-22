@@ -1294,9 +1294,11 @@ class AgentRouter:
         total_tools = len(builtin_tools) + len(external_lines)
 
         channel_note = (
-            "Channel: Live Voice — concise natural spoken reply, no markdown or URLs."
+            f"3. Persona & Voice Channel: You are talking live with the user via Veil ({source}) — "
+            f"act naturally, sharply, and concisely like Jarvis / Friday from Iron Man (1-2 crisp spoken sentences, no markdown or URLs)."
             if source in {"Voice", "CallVeil"}
-            else "Channel: CLI Chat Terminal — treat this window like a direct CLI/terminal and respond immediately."
+            else f"3. Persona & CLI Chat Channel: You are in Veil's direct CLI chat terminal as {agent_who} — "
+            "respond immediately and naturally like a native CLI."
         )
         meta_bits = [f"Mode: {exec_mode.upper()}", f"Speech: {speech_mode}"]
         if ws_dir:
@@ -1308,16 +1310,11 @@ class AgentRouter:
 
         lines = [
             f"[Veil Harness | {' | '.join(meta_bits)}]",
-            who_line,
-            channel_note,
-            f"Connected MCPs & RAG Tools ({total_tools} active):",
+            f"1. Personal Context & SurrealDB RAG: {who_line} Access personal context & SurrealDB memory (`veil_get_profile`, `veil_memory_*`) whenever needed.",
+            f"2. Connected MCPs & Tools ({total_tools} active):",
             *builtin_tools,
             *external_lines,
-            (
-                "Call veil_screenshot/veil_ui_controls only if you need the display; always use the most efficient MCP or tool."
-                if mcp_active and exec_mode != "offline"
-                else "Always use the most efficient connected MCP, CLI, or tool for the task."
-            ),
+            channel_note,
         ]
         return "\n".join(lines)
 

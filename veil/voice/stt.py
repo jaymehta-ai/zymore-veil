@@ -151,7 +151,7 @@ class SpeechToText:
         self,
         engine: str = "faster-whisper",
         model_size: str = "base",
-        device: str = "auto",
+        device: str = "cpu",
         api_key: str = "",
         agent_name: str = "Veil",
         custom_vocabulary: str = "",
@@ -202,12 +202,12 @@ class SpeechToText:
         with self._lock:
             if self._model is not None and not force_cpu:
                 return self._model
-            register_cuda_dlls()
             from faster_whisper import WhisperModel
 
             if force_cpu or self.device == "cpu":
                 attempts = [("cpu", "int8")]
             else:
+                register_cuda_dlls()
                 attempts = [("cuda", "int8_float16"), ("cuda", "float16"), ("cpu", "int8")]
 
             last_err: Exception | None = None

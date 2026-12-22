@@ -263,7 +263,7 @@ MEET_HTML = r"""<!DOCTYPE html>
 
   <div class="body" id="answerArea">
     <div class="placeholder">
-      Meet Mode is active. When a speaker asks a question in a meeting or mock interview, a fast, structured answer with explanation appears here automatically.
+      Meet Mode is active. When a speaker or interviewer asks a question or demo task, Veil performs it natively and shows a crisp gist here in this translucent overlay.
     </div>
   </div>
 

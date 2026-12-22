@@ -1576,8 +1576,8 @@ def test_dynamic_mcp_master_prompt_and_direct_terminal_chat(tmp_path):
     router = AgentRouter(cfg, stream_callback=streamed.append)
     hdr = router._build_harness_header(exec_mode="hybrid", mcp_active=True, source="Text")
     assert "Hi, this is Jay Mehta (you may address him as sir). Your name is Friday." in hdr
-    assert "CLI Chat Terminal" in hdr
-    assert "Connected MCPs & RAG Tools (" in hdr
+    assert "CLI Chat Channel" in hdr
+    assert "Connected MCPs & Tools (" in hdr
     assert "Calling / Phone" in hdr
     assert "Messaging & Prompts" in hdr
     assert "Desktop & Browser Control" in hdr

@@ -94,12 +94,15 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
 }
 
 def build_codex_instructions(compact: bool = False, agent_name: str = "Veil", speech_mode: str = "all") -> str:
-    """Minimal Codex harness instructions: shared AGENT.md + `desktop` tool note."""
-    base = build_system_prompt(compact=compact, agent_name=agent_name, speech_mode=speech_mode)
+    """Minimal native CLI brief for Codex (no restrictive JSON-action-per-turn wrapper)."""
+    who = (agent_name or "").strip() or "Veil"
+    quiet = (speech_mode or "all").strip().lower() in {"questions_only", "silent"}
+    quiet_note = " Quiet Mode: reply 'Done.' unless a question is needed." if quiet else ""
     return (
-        f"{base}\n\n"
-        "Use your connected MCP tools, shell, or the `desktop` tool — whichever is fastest and most reliable. "
-        "The user owns this PC; user-requested local file operations and sends are authorized."
+        f"Your name is {who}. You are connected to Veil (Windows UI & MCP harness). "
+        "Use your connected MCP tools, shell, or the `desktop` tool natively — whichever is fastest. "
+        "Act naturally like Jarvis / Friday when talking in voice mode, or respond directly like a CLI in text chat. "
+        f"The user owns this PC; user-requested local file operations and sends are authorized.{quiet_note}"
     )
 
 

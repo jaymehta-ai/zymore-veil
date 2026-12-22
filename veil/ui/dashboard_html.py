@@ -1008,7 +1008,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 <div class="comp-right">
                   <button class="agent-pill" id="speechBtn" title="Cycle Speech Mode: Speak All / Ask Only / Complete Mute" onclick="cycleSpeechMode()">🔊 Speak All</button>
                   <button class="agent-pill" id="screenShareBtn" title="Cycle Execution Mode: Hybrid (Auto) / Streaming (Screen) / Offline (CLI Only)" onclick="dashBridge.on_cycle_exec_mode()">🔀 Hybrid</button>
-                  <button class="agent-pill" id="agentModeBtn" title="Toggle Agent Mode: dictated tasks run autonomously until done" onclick="dashBridge.on_toggle_agent_mode()">⚡ Agent</button>
                   <button class="sel-pill" id="permBtn" onclick="togglePopover('permPopover', event)">
                     <span id="permLabel">🛡 Auto</span>
                     <span style="opacity:0.6;">▾</span>

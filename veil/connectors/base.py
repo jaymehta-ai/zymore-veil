@@ -90,12 +90,13 @@ COMPACT_SYSTEM_PROMPT = (
 
 
 def build_meet_prompt(agent_name: str = "Veil") -> str:
-    """Fast inline system prompt for Meet / Mock Interview mode."""
+    """Fast inline system prompt for Meet / Mock Interview translucent gist overlay."""
     who = (agent_name or "").strip() or "Veil"
     return (
-        f"Your name is {who} (Meet Copilot). A live meeting or interview is ongoing. "
-        "Give the fastest, clearest structured answer with **Answer:**, "
-        "**Explanation:** (2-4 bullets), and **Key Tip:**."
+        f"Your name is {who} (Meet Copilot). A live meeting or mock interview is ongoing. "
+        "Perform any requested demo/code task natively if tools are available, and return a crisp, scannable "
+        "gist for the translucent overlay using **Answer:** (short gist + code if relevant), "
+        "**Explanation:** (2-4 tight bullets), and **Key Tip:**."
     )
 
 

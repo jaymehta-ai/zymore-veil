@@ -1,11 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for Veil standalone Windows app (with QtWebEngine, Silero VAD, CUDA 12, and Kokoro/Edge TTS)."""
+"""PyInstaller spec for Veil standalone Windows app (lightweight CPU-only faster-whisper + Edge TTS + QtWebEngine)."""
 
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 ROOT = Path(SPECPATH)
-VENV_SITE = ROOT / ".venv" / "Lib" / "site-packages"
 
 datas = [
     (str(ROOT / "AGENT.md"), "."),
@@ -22,33 +21,24 @@ hiddenimports = [
     "comtypes.stream",
     "pyaudiowpatch",
     "faster_whisper",
-    "kokoro_onnx",
     "edge_tts",
     "av",
 ]
 
-for pkg in ("faster_whisper", "kokoro_onnx", "espeakng_loader", "phonemizer", "certifi", "truststore"):
+for pkg in ("faster_whisper", "certifi", "truststore"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
         pass
 
-for pkg in ("ctranslate2", "onnxruntime", "av", "_sounddevice_data", "pyaudiowpatch"):
+for pkg in ("ctranslate2", "av", "_sounddevice_data", "pyaudiowpatch"):
     try:
         binaries += collect_dynamic_libs(pkg)
         datas += collect_data_files(pkg)
     except Exception:
         pass
 
-# Bundle NVIDIA CUDA 12 runtime DLLs (cublas, cudnn, nvrtc) so GPU acceleration works out of the box.
-nvidia_dir = VENV_SITE / "nvidia"
-if nvidia_dir.is_dir():
-    for bin_dir in nvidia_dir.glob("*/bin"):
-        pkg_name = bin_dir.parent.name
-        for dll in bin_dir.glob("*.dll"):
-            binaries.append((str(dll), f"nvidia/{pkg_name}/bin"))
-
-for pkg in ("comtypes", "av", "kokoro_onnx", "edge_tts", "mss"):
+for pkg in ("comtypes", "av", "edge_tts", "mss"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception:
@@ -63,7 +53,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "pytest"],
+    excludes=["tkinter", "matplotlib", "pytest", "kokoro_onnx", "onnxruntime", "torch", "nvidia"],
     noarchive=False,
 )
 

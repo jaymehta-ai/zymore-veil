@@ -43,12 +43,12 @@ class VeilConfig:
     api_key: str = ""
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5vl:7b"
-    antigravity_mode: str = "auto"  # auto | agy_cli | sdk | conversation_service
+    antigravity_mode: str = "agy_cli"  # agy_cli (always CLI) | auto | sdk | conversation_service
 
     # Voice (STT & TTS)
     stt_engine: str = "faster-whisper"  # faster-whisper | openai | gemini
     whisper_model: str = "base"  # tiny | base | base.en | small | medium | distil-large-v3 | large-v3-turbo
-    whisper_device: str = "auto"  # auto | cpu | cuda
+    whisper_device: str = "cpu"  # cpu (lightweight int8 fallback for API / non-voice CLIs)
     custom_vocabulary: str = ""  # Comma-separated custom glossary terms for Whisper STT
     streaming_stt: bool = True
     dictation_mode: bool = False

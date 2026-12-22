@@ -381,15 +381,6 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
           <label class="switch"><input id="codex_auto_failover" type="checkbox" /><span class="slider"></span></label>
         </div>
         <div class="row">
-          <div class="row-label">Antigravity mode</div>
-          <select id="antigravity_mode">
-            <option value="auto">Auto</option>
-            <option value="conversation_service">ConversationService</option>
-            <option value="sdk">Python SDK</option>
-            <option value="agy_cli">agy CLI</option>
-          </select>
-        </div>
-        <div class="row">
           <div class="row-label">Ollama URL</div>
           <input id="ollama_url" type="text" placeholder="http://127.0.0.1:11434" />
         </div>
@@ -399,88 +390,43 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
-            <div class="row-label">Low-Token Eco Mode</div>
-            <div class="row-sub">Shorter context, low reasoning effort &amp; compact prompts</div>
-          </div>
-          <label class="switch"><input id="low_token_mode" type="checkbox" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
             <div class="row-label">Screenshot quality</div>
-            <div class="row-sub">Higher resolution helps click small icons &amp; browser buttons</div>
+            <div class="row-sub">Resolution used when the CLI requests a screenshot via Veil MCP</div>
           </div>
           <select id="screenshot_quality">
-            <option value="eco">Eco (960px · Lowest tokens)</option>
+            <option value="eco">Eco (960px · Fastest)</option>
             <option value="balanced">Balanced (1280px · Crisp text &amp; fast)</option>
             <option value="sharp">Sharp (1600px · Best small-target precision)</option>
           </select>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Set-of-Mark control badges</div>
-            <div class="row-sub">Overlay [1] [2] UIA tags on AI screenshots for exact clicking</div>
-          </div>
-          <label class="switch"><input id="use_som_overlay" type="checkbox" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Continuous screen stream (live 2.5 FPS)</div>
-            <div class="row-sub">Keep a rolling live frame buffer ready during visual &amp; multi-step tasks</div>
-          </div>
-          <label class="switch"><input id="continuous_screen_stream" type="checkbox" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Share screen in conversation</div>
-            <div class="row-sub">Turn OFF for pure 1-on-1 voice/text chat with zero screenshots shared</div>
-          </div>
-          <label class="switch"><input id="share_screen_in_conversation" type="checkbox" /><span class="slider"></span></label>
         </div>
       </div>
     </div>
 
     <div>
-      <div class="section-label">Two-Way Voice (STT &amp; TTS)</div>
+      <div class="section-label">Voice Fallback (for API &amp; Non-Voice CLIs)</div>
       <div class="card">
         <div class="row">
           <div>
-            <div class="row-label">One-Click Voice Edition</div>
-            <div class="row-sub" id="voiceProfileStatus">Lightweight (base.en CPU + Edge) or Normal (RTX 3050 6GB: large-v3-turbo + Kokoro v1.0, &lt;2 GB total)</div>
+            <div class="row-label">Lightweight CPU Voice</div>
+            <div class="row-sub" id="voiceProfileStatus">CPU-only faster-whisper (int8) + Edge Neural TTS — zero GPU/CUDA bloat. Used only when your provider has no native CLI voice.</div>
           </div>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <button class="btn" id="btnProfileLight" style="height:34px; padding:0 10px;">Lightweight</button>
-            <button class="btn btn-primary" id="btnProfileNormal" style="height:34px; padding:0 10px;">Normal (RTX 3050)</button>
-          </div>
+          <button class="btn" id="btnProfileLight" style="height:34px; padding:0 10px;">Reset Lightweight</button>
         </div>
         <div class="row">
           <div class="row-label">Speech-to-Text engine</div>
           <select id="stt_engine">
-            <option value="faster-whisper">Local Whisper (faster-whisper)</option>
-            <option value="sherpa-nemotron">Nemotron 3.5 Streaming (sherpa-onnx CPU)</option>
-            <option value="sherpa-moonshine">Moonshine v2 Streaming (Tiny EN CPU)</option>
-            <option value="openai">OpenAI Transcribe</option>
-            <option value="gemini">Gemini Audio</option>
+            <option value="faster-whisper">Local Whisper CPU (faster-whisper int8)</option>
+            <option value="openai">OpenAI Transcribe (API)</option>
+            <option value="gemini">Gemini Audio (API)</option>
           </select>
         </div>
         <div class="row">
-          <div class="row-label">Whisper model</div>
+          <div class="row-label">Whisper model (CPU)</div>
           <select id="whisper_model">
-            <option value="base">base (Fast multilingual — ~1.2s CPU)</option>
-            <option value="base.en">base.en (Ultra-fast English — ~0.62s CPU / &lt;0.15s GPU)</option>
-            <option value="distil-small.en">distil-small.en (Accurate English)</option>
-            <option value="tiny">tiny (Lightest)</option>
-            <option value="small">small (Multilingual accuracy)</option>
-            <option value="medium">medium (Heavy)</option>
-            <option value="distil-large-v3">distil-large-v3 (Best English)</option>
-            <option value="large-v3-turbo">large-v3-turbo (Fastest High-Accuracy)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div class="row-label">Whisper compute device</div>
-          <select id="whisper_device">
-            <option value="auto">Auto (NVIDIA GPU CUDA → CPU)</option>
-            <option value="cuda">GPU (NVIDIA CUDA float16)</option>
-            <option value="cpu">CPU (int8)</option>
+            <option value="base.en">base.en (Fastest English CPU)</option>
+            <option value="base">base (Fast multilingual CPU)</option>
+            <option value="tiny">tiny (Lightest CPU)</option>
+            <option value="small">small (Higher accuracy CPU)</option>
           </select>
         </div>
         <div class="row">
@@ -493,11 +439,11 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div>
             <div class="row-label">End-of-speech pause</div>
-            <div class="row-sub" id="vadPauseLabel">Wait 1.5s of silence before sending</div>
+            <div class="row-sub" id="vadPauseLabel">Wait 0.8s of silence before sending</div>
           </div>
           <div style="display:flex; align-items:center; gap:10px; width:245px;">
-            <input id="vad_silence_ms" type="range" min="300" max="3000" step="100" value="1500" style="flex:1; accent-color:#38BDF8;" />
-            <span id="vadPauseVal" style="font-size:12px; color:#7DD3FC; min-width:44px; text-align:right;">1.5s</span>
+            <input id="vad_silence_ms" type="range" min="300" max="3000" step="100" value="750" style="flex:1; accent-color:#38BDF8;" />
+            <span id="vadPauseVal" style="font-size:12px; color:#7DD3FC; min-width:44px; text-align:right;">0.8s</span>
           </div>
         </div>
         <div class="row">
@@ -530,9 +476,6 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
           <div class="row-label">Voice engine</div>
           <select id="tts_engine">
             <option value="edge">Edge Neural (Live streaming + SAPI fallback)</option>
-            <option value="kokoro">Kokoro ONNX (Natural offline neural)</option>
-            <option value="supertonic3">Supertonic 3 (sherpa-onnx Tier 1 CPU)</option>
-            <option value="zonos3">ZONOS3-Mini (Tier 2 Studio Voice 44.1kHz)</option>
             <option value="openai">OpenAI Neural (gpt-4o-mini-tts streaming)</option>
             <option value="elevenlabs">ElevenLabs Flash v2.5 (PCM stream)</option>
             <option value="fast">Instant Local (Zero-delay SAPI)</option>
@@ -567,17 +510,6 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
             <option value="en-US-BrianNeural">Brian (Clear US Male)</option>
             <option value="en-GB-HollieNeural">Hollie (British Female)</option>
             <option value="en-AU-WilliamMultilingualNeural">William (Australian Male)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div class="row-label">Kokoro voice (if Custom)</div>
-          <select id="kokoro_voice">
-            <option value="bm_george">bm_george (British Male / Jarvis)</option>
-            <option value="af_heart">af_heart (Natural Female)</option>
-            <option value="af_bella">af_bella (Warm Female)</option>
-            <option value="am_adam">am_adam (Natural Male)</option>
-            <option value="am_michael">am_michael (Deep Male)</option>
-            <option value="bf_emma">bf_emma (British Female)</option>
           </select>
         </div>
       </div>
@@ -939,16 +871,23 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 function collect() {
   const data = {};
   for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
-    data[id] = document.getElementById(id).value;
+    const el = document.getElementById(id);
+    if (el) data[id] = el.value;
   }
+  data.antigravity_mode = "agy_cli";
+  data.whisper_device = "cpu";
   data.codex_profiles = window._codexProfiles || [];
   data.callveil_device_id = window._cvDevice || "";
   data.callveil_secret = window._cvSecret || "";
-  data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 1500);
-  data.conversation_timeout_sec = Number(document.getElementById("conversation_timeout_sec").value || 300);
-  data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
+  const vadEl = document.getElementById("vad_silence_ms");
+  data.vad_silence_ms = Number((vadEl && vadEl.value) || 750);
+  const ctEl = document.getElementById("conversation_timeout_sec");
+  data.conversation_timeout_sec = Number((ctEl && ctEl.value) || 300);
+  const monEl = document.getElementById("target_monitor");
+  data.target_monitor = Number((monEl && monEl.value) || 1);
   for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates","telemetry_enabled"]) {
-    data[id] = document.getElementById(id).checked;
+    const el = document.getElementById(id);
+    if (el) data[id] = el.checked;
   }
   return data;
 }
@@ -1002,13 +941,14 @@ document.getElementById("btnClose").addEventListener("click", () => bridge && br
 document.getElementById("btnCancel").addEventListener("click", () => bridge && bridge.on_cancel());
 document.getElementById("btnSave").addEventListener("click", () => bridge && bridge.on_save(JSON.stringify(collect())));
 document.getElementById("btnPreviewVoice").addEventListener("click", () => bridge && bridge.on_preview_voice(JSON.stringify(collect())));
-document.getElementById("btnProfileLight").addEventListener("click", () => {
+const btnPL = document.getElementById("btnProfileLight");
+if (btnPL) btnPL.addEventListener("click", () => {
   setVoiceProfileStatus("Switching to Veil Lightweight (base.en CPU + Edge Live)…", "lightweight");
   bridge && bridge.on_apply_voice_profile("lightweight");
 });
-document.getElementById("btnProfileNormal").addEventListener("click", () => {
-  setVoiceProfileStatus("Downloading Veil Normal (~1.15 GB: large-v3-turbo + Kokoro v1.0)…", "");
-  bridge && bridge.on_apply_voice_profile("normal");
+const btnPN = document.getElementById("btnProfileNormal");
+if (btnPN) btnPN.addEventListener("click", () => {
+  bridge && bridge.on_apply_voice_profile("lightweight");
 });
 function renderCallVeilKeys() {
   const devEl = document.getElementById("cvDeviceDisplay");

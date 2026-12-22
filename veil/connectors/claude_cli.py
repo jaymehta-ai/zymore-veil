@@ -97,16 +97,12 @@ class ClaudeCLIConnector:
         controls_text: str,
         history: list[dict[str, str]],
     ) -> AgentTurn:
-        sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
-        hist_slice = history[-6:] if self.low_token else history[-20:]
+        hist_slice = history[-6:] if self.low_token else history[-16:]
         hist_text = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
         full_prompt = (
-            f"{sys_text}\n\n"
-            + f"[Thinking effort: {self.effort}]\n"
-            + (f"Recent context:\n{hist_text}\n\n" if hist_text else "")
-            + f"{controls_text}\n"
-            + f"Screen: {screenshot.width}x{screenshot.height}\n"
-            + f"User request: {prompt}"
+            (f"Recent conversation:\n{hist_text}\n\n" if hist_text else "")
+            + f"{controls_text}\n\n"
+            + f"User: {prompt}"
         )
         return self._run_cli(full_prompt, screenshot)
 

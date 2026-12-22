@@ -211,16 +211,17 @@ class AntigravityConnector:
         )
 
     def _choose_backend(self) -> str:
-        if self.mode != "auto":
-            return self.mode
+        # Always prefer native `agy` CLI so Veil acts as a pure harness without restricting agy.
         if find_agy_cli():
             return "agy_cli"
+        if self.mode != "auto":
+            return self.mode
         if has_antigravity_sdk():
             return "sdk"
         if has_conversation_service():
             return "conversation_service"
         raise RuntimeError(
-            "Antigravity is not detected on this system. Install `agy` CLI or `pip install google-antigravity`."
+            "Antigravity CLI (`agy`) is not detected on this system. Install `agy` CLI first."
         )
 
     def answer_meet(self, transcript: str, recent_notes: list[str] | None = None) -> str:
@@ -248,24 +249,20 @@ class AntigravityConnector:
     ) -> AgentTurn:
         """Plan the next desktop/CLI step via Antigravity (skipping redundant system prompt on warm stream turns)."""
         backend = self._choose_backend()
-        if self.mcp_native and backend == "agy_cli":
-            # Native MCP mode: let agy call veil_* MCP tools & shell directly (6s native speed),
-            # returning plain text instead of forcing legacy JSON-action-per-turn wrapping.
-            who = (self.agent_name or "Veil").strip()
-            quiet_note = (
-                " Quiet Mode: reply 'Done.' unless a question is needed."
-                if (self.speech_mode or "all").strip().lower() in {"questions_only", "silent"}
-                else ""
+        if backend == "agy_cli":
+            # Native CLI pass-through: never restrict agy with JSON-action-per-turn schemas.
+            # Veil's 3-part brief (Personal Context/RAG, Connected MCPs, Jarvis/Friday persona)
+            # is already in `controls_text`, so pass it straight to agy like a native terminal!
+            hist_slice = history[-8:] if self.low_token else history[-16:]
+            hist_text = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
+            full_prompt = (
+                (f"Recent conversation:\n{hist_text}\n\n" if hist_text else "")
+                + f"{controls_text}\n\n"
+                + f"User: {prompt}"
             )
-            sys_text = (
-                f"Your name is {who}. You are connected directly to Veil's MCP server (`veil_screenshot`, "
-                f"`veil_ui_controls`, `veil_desktop_act`, `veil_cdp_eval`, `veil_call_user`, `veil_notify`, "
-                f"`veil_ask_user`, `veil_get_profile`, `veil_memory_*`) plus any other connected MCPs. "
-                f"Execute the task directly using your MCP tools and shell in one turn, verify the result, "
-                f"and reply concisely in plain text.{quiet_note}"
-            )
-        else:
-            sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
+            delta_prompt = f"{controls_text}\n\nUser: {prompt}"
+            return self._run_agy_cli(full_prompt, screenshot, delta_prompt=delta_prompt)
+        sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
         hist_slice = history[-12:] if self.low_token else history[-24:]
         hist_text = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
         screen_line = (

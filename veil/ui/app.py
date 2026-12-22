@@ -1844,16 +1844,27 @@ class VeilApplication:
                         extra_aliases=getattr(self.config, "wake_word_aliases", []),
                     )
                     act_allowed = bool(getattr(self.config, "meet_act_on_commands", True))
-                    if act_allowed and not self._busy and (wm.matched or _looks_like_action_request(transcript)):
+                    looks_demo_task = bool(
+                        re.search(
+                            r"\b(?:show\s+me|demonstrate|implement|code|write\s+a|solve|build|create|open|run)\b",
+                            transcript,
+                            flags=re.IGNORECASE,
+                        )
+                    )
+                    if act_allowed and not self._busy and (wm.matched or _looks_like_action_request(transcript) or looks_demo_task):
                         cmd_to_run = wm.command if (wm.matched and wm.command) else transcript
                         self._last_meet_question = transcript
                         self._meet_answering = True
-                        self._safe_emit(self.bridge.meet_status, "Executing host command…", True)
+                        self._safe_emit(self.bridge.meet_status, "Running task natively…", True)
 
                         def _run_host_cmd(q: str, c: str) -> None:
                             try:
-                                res = self.router.run_command(c, source="Meeting")
-                                self._safe_emit(self.bridge.meet_answer_ready, q, f"**Executed:** {res.reply}")
+                                meet_prompt = (
+                                    f"[Meet Mode Live Task] Perform this natively if helpful (e.g. show code/demo), "
+                                    f"then return a concise gist for the translucent Meet overlay:\n{c}"
+                                )
+                                res = self.router.run_command(meet_prompt, source="Meeting")
+                                self._safe_emit(self.bridge.meet_answer_ready, q, f"**Gist:**\n{res.reply}")
                             except Exception as exc:
                                 self._safe_emit(self.bridge.meet_answer_ready, q, f"**Error:** {exc}")
                             finally:
