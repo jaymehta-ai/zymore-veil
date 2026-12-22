@@ -1978,6 +1978,7 @@ class VeilApplication:
         threading.Thread(target=self._worker_text, args=(text,), daemon=True).start()
 
     def _worker_voice(self, wav_bytes: bytes, chat_dictating: bool = False) -> None:
+        chat_dictating = bool(chat_dictating or self._chat_dictating)
         try:
             transcript = self.stt.transcribe(wav_bytes)
             if not transcript:
