@@ -139,6 +139,17 @@ def match_local_command(
         return LocalCommandResult(handled=True, reply="Reference Mode ON — pinned screenshot.", ui_command="pin_reference")
     if low in {"clear references", "clear reference", "forget references", "remove references", "reference mode off", "disable reference mode"}:
         return LocalCommandResult(handled=True, reply="Cleared pinned references.", ui_command="clear_references")
+    if low in {
+        "cut the call",
+        "cut call",
+        "end call",
+        "end the call",
+        "hang up",
+        "hang up the call",
+        "disconnect call",
+        "drop the call",
+    }:
+        return LocalCommandResult(handled=True, reply="Ending the call.", ui_command="end_call")
     if low in {"settings", "open settings"}:
         return LocalCommandResult(handled=True, reply="Opening settings.", ui_command="settings")
     if low in {

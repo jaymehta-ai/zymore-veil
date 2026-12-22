@@ -2158,6 +2158,11 @@ class VeilApplication:
 
         if result.ui_command == "hide":
             self.hide_bar()
+        elif result.ui_command == "end_call":
+            if getattr(self, "callveil", None) is not None:
+                self.callveil.end_call("Call ended by user.")
+            self.bar.show_reply("CallVeil call ended.")
+            return
         elif result.ui_command == "maximize_veil":
             self.open_dashboard()
             self.dashboard.showMaximized()

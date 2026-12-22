@@ -442,6 +442,8 @@ class DashboardDialog(QWidget):
         self.view.page().runJavaScript(
             f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
         )
+        if getattr(self, "_discovered_models", None):
+            self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)})")
         self.refresh_plugins()
         self.refresh_macros()
         self.refresh()
@@ -642,31 +644,16 @@ class DashboardDialog(QWidget):
             enabled=True,
             plugin_id=pack["id"],
         )
-        if getattr(self, "_ui_style", None):
-            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
-        self.view.page().runJavaScript(
-            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
-        )
         self.refresh_plugins()
         self.plugins_changed.emit()
 
     def _on_toggle_plugin(self, plugin_id: str) -> None:
         self.plugin_store.toggle_plugin(plugin_id)
-        if getattr(self, "_ui_style", None):
-            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
-        self.view.page().runJavaScript(
-            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
-        )
         self.refresh_plugins()
         self.plugins_changed.emit()
 
     def _on_delete_plugin(self, plugin_id: str) -> None:
         self.plugin_store.delete_plugin(plugin_id)
-        if getattr(self, "_ui_style", None):
-            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
-        self.view.page().runJavaScript(
-            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
-        )
         self.refresh_plugins()
         self.plugins_changed.emit()
 
@@ -689,6 +676,8 @@ class DashboardDialog(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         set_capture_excluded(int(self.winId()), self._stealth)
+        if not self._page_ready:
+            return
         self.refresh()
         if getattr(self, "_ui_style", None):
             self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
@@ -769,7 +758,6 @@ class DashboardDialog(QWidget):
                     lp = int(msg.lParam)
                     gx = ctypes.c_short(lp & 0xFFFF).value
                     gy = ctypes.c_short((lp >> 16) & 0xFFFF).value
-                    pos = self.mapFromGlobal(self.screen().virtualGeometry().topLeft())  # fallback unused
                     pt = self.mapFromGlobal(self.cursor().pos())
                     x, y = pt.x(), pt.y()
                     w, h = self.width(), self.height()

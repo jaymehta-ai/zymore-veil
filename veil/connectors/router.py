@@ -2202,8 +2202,11 @@ class AgentRouter:
             from ..call_agent import CallVeilClient
 
             mode_arg = act.target.strip().lower() if act.target else ""
-            eff_mode = mode_arg if mode_arg in {"ring", "notify"} else None
             cv = self.callveil if self.callveil is not None else CallVeilClient(self.config)
+            if mode_arg in {"end", "hangup", "cut", "disconnect"}:
+                res = cv.end_call(act.text or act.reason or "Call ended.")
+                return str(res.get("message") or "Ended the CallVeil call.")
+            eff_mode = mode_arg if mode_arg in {"ring", "notify"} else None
             res = cv.ring_phone(act.text or act.reason or "Veil needs your attention.", mode=eff_mode)
             return str(res.get("message") or "Called your phone via CallVeil.")
 

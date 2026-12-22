@@ -173,6 +173,17 @@ class CallVeilClient:
     def send_pc_state(self, state: dict[str, Any]) -> None:
         self._enqueue({"type": "pc_state", **state})
 
+    def end_call(self, reason: str = "Call ended by Veil PC.") -> dict[str, Any]:
+        """Cut / hang up an active or ringing CallVeil call from the PC side."""
+        msg = (reason or "Call ended by Veil PC.").strip()
+        self._enqueue({"type": "call_end", "reason": msg})
+        if self.on_call_state:
+            try:
+                self.on_call_state(False, msg)
+            except Exception:
+                pass
+        return {"ok": True, "ended": True, "message": msg}
+
     def send_approval_request(self, description: str, evt: threading.Event, box: list[bool]) -> str:
         req_id = secrets.token_hex(6)
         with self._ws_lock:
