@@ -2,10 +2,10 @@
 
 **Veil** is an open-source, Windows-native, meeting-stealth voice and vision desktop AI agent built from scratch in Python 3.12 + PySide6 + Win32.
 
-- **Direct Windows Installer (`v0.2.18`):** [Download `VeilSetup-0.2.18.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.18/VeilSetup-0.2.18.exe) (first-time install) · [App Patch `VeilPatch-0.2.18.zip`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.18/VeilPatch-0.2.18.zip) · [All Releases](https://github.com/jaymehta-ai/zymore-veil/releases)
+- **Direct Windows Installer (`v0.2.26`):** [Download `VeilSetup-0.2.26.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.26/VeilSetup-0.2.26.exe) (first-time install) · [App Patch `VeilPatch-0.2.26.zip`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.26/VeilPatch-0.2.26.zip) · [All Releases](https://github.com/jaymehta-ai/zymore-veil/releases)
 - **CallVeil (Phone Remote):** [callveil.zymore.tech](https://callveil.zymore.tech)
 - **Zymore:** [zymore.tech](https://www.zymore.tech) · [labs.zymore.tech](https://labs.zymore.tech)
-- **Technical Specification:** Read [`SPEC.md`](SPEC.md) for the architecture, subsystems, and configuration schema.
+- **Architecture & Onboarding:** Read [`ARCHITECTURE.md`](ARCHITECTURE.md) for a plain-English system diagram and file map, or [`SPEC.md`](SPEC.md) for the full technical specification.
 
 ## Key Features
 - **Connect Anything (Multi-CLI & Multi-Model Router):**
