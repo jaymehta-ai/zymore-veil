@@ -1535,3 +1535,57 @@ def test_plugin_store_rejects_mcp_server_command_in_run_plugin(tmp_path):
     with pytest.raises(RuntimeError, match="MCP server"):
         store.run_plugin("playwright")
 
+
+def test_dynamic_mcp_master_prompt_and_direct_terminal_chat(tmp_path):
+    import json
+    from veil.config import VeilConfig
+    from veil.connectors.router import AgentRouter
+    from veil.mcp_installer import invalidate_discovery_cache, list_attached_mcp_details
+
+    # 1. Auto-description of connected MCPs (Blender, DaVinci, custom)
+    agy_cfg = tmp_path / ".gemini" / "antigravity" / "mcp_config.json"
+    agy_cfg.parent.mkdir(parents=True, exist_ok=True)
+    agy_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "veil": {"command": "python", "args": ["-m", "veil", "--mcp"]},
+                    "blender": {"command": "uvx", "args": ["blender-mcp"]},
+                    "davinci": {"command": "node", "args": ["davinci-resolve-mcp.js"]},
+                    "custom-crm": {"command": "npx", "args": ["@acme/crm-mcp"]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    invalidate_discovery_cache()
+    details = {d["name"]: d["description"] for d in list_attached_mcp_details(home=tmp_path)}
+    assert "veil" not in details
+    assert "3D modeling" in details["blender"]
+    assert "DaVinci Resolve" in details["davinci"]
+    assert "@acme/crm-mcp" in details["custom-crm"]
+
+    # 2. Dynamic master prompt header includes user identity, agent name, CLI channel & all tools
+    cfg = VeilConfig(
+        agent_name="Friday",
+        profile_first_name="Jay",
+        profile_last_name="Mehta",
+        user_nickname="sir",
+    )
+    streamed: list[str] = []
+    router = AgentRouter(cfg, stream_callback=streamed.append)
+    hdr = router._build_harness_header(exec_mode="hybrid", mcp_active=True, source="Text")
+    assert "Hi, this is Jay Mehta (you may address him as sir). Your name is Friday." in hdr
+    assert "CLI Chat Terminal" in hdr
+    assert "Connected MCPs & RAG Tools (" in hdr
+    assert "Calling / Phone" in hdr
+    assert "Messaging & Prompts" in hdr
+    assert "Desktop & Browser Control" in hdr
+    assert "RAG Memory & Profile" in hdr
+
+    # 3. Direct terminal execution (`!cmd`) runs immediately in chat without LLM
+    res = router.run_command("!Write-Output hello_veil_cli", source="Text")
+    assert "hello_veil_cli" in res.reply
+    assert any("hello_veil_cli" in s for s in streamed)
+
+

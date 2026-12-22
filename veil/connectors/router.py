@@ -170,6 +170,7 @@ class AgentRouter:
         internal_browser: Any | None = None,
         macro_store: MacroStore | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
         cdp_client: CDPClient | None = None,
         memory_store: AgentMemoryStore | None = None,
     ) -> None:
@@ -185,6 +186,7 @@ class AgentRouter:
         self.macro_store = macro_store
         self.callveil: Any = None
         self.step_callback = step_callback
+        self.stream_callback = stream_callback
         self.cdp = cdp_client or CDPClient(port=getattr(config, "cdp_port", 9222))
         self.memory = memory_store or AgentMemoryStore()
         self.active_thread_id: str = ""
@@ -1196,12 +1198,140 @@ class AgentRouter:
         self._save_activity(source, "Macro (0ms)", f"run macro {macro.name}", reply, labels)
         return ExecutionResult(reply=reply)
 
+    def _run_direct_terminal_command(self, shell_cmd: str, raw_prompt: str, source: str) -> ExecutionResult:
+        """Execute a direct `!cmd` / `$ cmd` terminal command in the active workspace with zero LLM delay."""
+        import os
+        import subprocess
+        from ..win32.subprocess_util import no_window_kwargs
+
+        ws_dir = (getattr(self.config, "workspace_dir", "") or "").strip()
+        cwd = ws_dir if (ws_dir and os.path.isdir(ws_dir)) else None
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", shell_cmd],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                cwd=cwd,
+                **no_window_kwargs(),
+            )
+            out = (proc.stdout or "").rstrip()
+            err = (proc.stderr or "").rstrip()
+            combined = "\n".join(part for part in (out, err) if part).strip()
+            if not combined:
+                combined = f"(exit code {proc.returncode})"
+            elif len(combined) > 12000:
+                combined = combined[:12000] + "\n... (output truncated)"
+            if self.stream_callback is not None:
+                try:
+                    self.stream_callback(combined)
+                except Exception:
+                    pass
+            self._record_history(raw_prompt, combined)
+            self._save_activity(source, "Terminal (0ms)", raw_prompt, combined, [f"shell({shell_cmd[:48]})"])
+            return ExecutionResult(reply=combined)
+        except subprocess.TimeoutExpired:
+            msg = f"Command timed out after 60s: {shell_cmd}"
+            self._record_history(raw_prompt, msg)
+            self._save_activity(source, "Terminal", raw_prompt, msg, [f"shell({shell_cmd[:48]})"])
+            return ExecutionResult(reply=msg, verified=False)
+        except Exception as exc:
+            msg = f"Terminal error: {exc}"
+            self._record_history(raw_prompt, msg)
+            self._save_activity(source, "Terminal", raw_prompt, msg, [f"shell({shell_cmd[:48]})"])
+            return ExecutionResult(reply=msg, verified=False)
+
+    def _build_harness_header(self, *, exec_mode: str, mcp_active: bool, source: str) -> str:
+        """Build a concise, self-describing master prompt with user/agent identity and all connected MCPs & RAGs."""
+        agent_who = (getattr(self.config, "agent_name", "Veil") or "Veil").strip()
+        speech_mode = (getattr(self.config, "speech_mode", "all") or "all").strip()
+        ws_dir = (getattr(self.config, "workspace_dir", "") or "").strip()
+
+        first = (getattr(self.config, "profile_first_name", "") or "").strip()
+        last = (getattr(self.config, "profile_last_name", "") or "").strip()
+        nick = (getattr(self.config, "user_nickname", "") or "").strip()
+        full_name = " ".join(x for x in (first, last) if x).strip()
+        if full_name:
+            addr = f"{nick} / sir" if (nick and nick.lower() != "sir") else "sir"
+            who_line = f"Hi, this is {full_name} (you may address him as {addr}). Your name is {agent_who}."
+        elif nick:
+            who_line = f"Hi, this is {nick} (you may address him as {nick} / sir). Your name is {agent_who}."
+        else:
+            who_line = f"Your name is {agent_who}."
+
+        ext_plugins: list[str] = []
+        if self.plugin_store is not None:
+            try:
+                ext_plugins = [p.name for p in self.plugin_store.enabled_plugins() if getattr(p, "name", "")]
+            except Exception:
+                ext_plugins = []
+
+        mcp_details: list[dict[str, str]] = []
+        installed_skills: list[str] = []
+        try:
+            from ..mcp_installer import list_attached_mcp_details, list_installed_skills
+
+            mcp_details = list_attached_mcp_details()
+            installed_skills = list_installed_skills()
+        except Exception:
+            mcp_details = []
+            installed_skills = []
+
+        builtin_tools: list[str] = [
+            "- Calling / Phone (veil_call_user / call_user): ring the user's phone, send urgent notifications, or end calls via CallVeil.",
+            "- Messaging & Prompts (veil_notify, veil_ask_user): send desktop/phone alerts or ask a quick question.",
+            (
+                "- Desktop & Browser Control: DISABLED in Offline mode."
+                if exec_mode == "offline"
+                else "- Desktop & Browser Control (veil_screenshot, veil_ui_controls, veil_desktop_act, veil_cdp_eval): inspect screen/UI, click/type/open apps, and control Chrome/Edge."
+            ),
+            "- RAG Memory & Profile (veil_memory_search, veil_memory_remember, veil_memory_forget, veil_get_profile): search/store long-term SurrealDB RAG facts and read the user's profile.",
+        ]
+        external_lines = [f"- {d['name']}: {d['description']}" for d in mcp_details if d.get("name")]
+        total_tools = len(builtin_tools) + len(external_lines)
+
+        channel_note = (
+            "Channel: Live Voice — concise natural spoken reply, no markdown or URLs."
+            if source in {"Voice", "CallVeil"}
+            else "Channel: CLI Chat Terminal — treat this window like a direct CLI/terminal and respond immediately."
+        )
+        meta_bits = [f"Mode: {exec_mode.upper()}", f"Speech: {speech_mode}"]
+        if ws_dir:
+            meta_bits.append(f"Workspace: {ws_dir}")
+        if installed_skills:
+            meta_bits.append(f"Skills: {', '.join(installed_skills)}")
+        if ext_plugins:
+            meta_bits.append(f"Plugins: {', '.join(ext_plugins)}")
+
+        lines = [
+            f"[Veil Harness | {' | '.join(meta_bits)}]",
+            who_line,
+            channel_note,
+            f"Connected MCPs & RAG Tools ({total_tools} active):",
+            *builtin_tools,
+            *external_lines,
+            (
+                "Call veil_screenshot/veil_ui_controls only if you need the display; always use the most efficient MCP or tool."
+                if mcp_active and exec_mode != "offline"
+                else "Always use the most efficient connected MCP, CLI, or tool for the task."
+            ),
+        ]
+        return "\n".join(lines)
+
     def run_command(self, text: str, source: str = "Text") -> ExecutionResult:
         cmd_text = text.strip()
         if not cmd_text:
             return ExecutionResult(reply="")
 
         self._cancel_requested = False
+
+        # Direct terminal command execution in the non-conversation chat window (`!cmd` or `$ cmd`).
+        if source == "Text" and (cmd_text.startswith("!") or cmd_text.startswith("$ ")):
+            shell_cmd = cmd_text[1:].strip()
+            if shell_cmd:
+                return self._run_direct_terminal_command(shell_cmd, raw_prompt=cmd_text, source=source)
 
         # Inline "new task <rest>" wipes session memory before running the fresh command!
         m_new = _NEW_TASK_PREFIX.match(cmd_text)
@@ -1452,6 +1582,10 @@ class AgentRouter:
         prev_on_progress = getattr(provider, "on_progress", None)
         if had_on_progress and self.status_callback is not None:
             provider.on_progress = self.status_callback
+        had_on_stream = hasattr(provider, "on_stream")
+        prev_on_stream = getattr(provider, "on_stream", None)
+        if had_on_stream and self.stream_callback is not None:
+            provider.on_stream = self.stream_callback
 
         def _finalize_perf(action_count: int = 0) -> dict[str, Any]:
             perf["total_ms"] = round((time.time() - task_started) * 1000.0, 1)
@@ -1500,6 +1634,8 @@ class AgentRouter:
         finally:
             if had_on_progress:
                 provider.on_progress = prev_on_progress
+            if had_on_stream:
+                provider.on_stream = prev_on_stream
 
     def _run_with_provider_loop(
         self,
@@ -1670,49 +1806,11 @@ class AgentRouter:
                 if personal_ctx:
                     ctx = f"{personal_ctx}\n\n{ctx}"
             if step_idx == 0:
-                ws_dir = (getattr(self.config, "workspace_dir", "") or "").strip()
-                agent_who = (getattr(self.config, "agent_name", "Veil") or "Veil").strip()
-                speech_mode = (getattr(self.config, "speech_mode", "all") or "all").strip()
-                ext_plugins: list[str] = []
-                if self.plugin_store is not None:
-                    try:
-                        ext_plugins = [p.name for p in self.plugin_store.enabled_plugins() if getattr(p, "name", "")]
-                    except Exception:
-                        ext_plugins = []
-                attached_mcps: list[str] = []
-                installed_skills: list[str] = []
-                try:
-                    from ..mcp_installer import list_attached_mcps, list_installed_skills
-
-                    attached_mcps = list_attached_mcps()
-                    installed_skills = list_installed_skills()
-                except Exception:
-                    attached_mcps = []
-                    installed_skills = []
-
-                all_mcps = (["veil"] if mcp_active else []) + attached_mcps
-                hdr_parts = [f"Name: {agent_who}", f"Mode: {exec_mode.upper()}", f"Speech: {speech_mode}"]
-                if ws_dir:
-                    hdr_parts.append(f"Workspace: {ws_dir}")
-                if all_mcps:
-                    hdr_parts.append(f"Connected MCPs: {', '.join(all_mcps)}")
-                if installed_skills:
-                    hdr_parts.append(f"Skills: {', '.join(installed_skills)}")
-                if ext_plugins:
-                    hdr_parts.append(f"Plugins: {', '.join(ext_plugins)}")
-
-                notes: list[str] = []
-                if source in {"Voice", "CallVeil"}:
-                    notes.append("Live spoken reply — be concise and natural, no markdown or URLs.")
-                if exec_mode == "offline":
-                    notes.append("Offline mode: display tools disabled; CLI, web, and CallVeil phone tools remain active.")
-                elif mcp_active:
-                    notes.append("Call veil_screenshot/veil_ui_controls only if you need the display; use the most efficient MCP/tool.")
-                else:
-                    notes.append("Use action:'call_user' (target:'ring'|'notify') for phone alerts. Use the most efficient path.")
-
-                header = f"[Veil Harness | {' | '.join(hdr_parts)}]\n" + " ".join(notes)
-                ctx = f"{header}\n\n{ctx}" if ctx else header
+                ctx = self._build_harness_header(
+                    exec_mode=exec_mode,
+                    mcp_active=mcp_active,
+                    source=source,
+                ) + (f"\n\n{ctx}" if ctx else "")
             if step_idx == 0 and getattr(self, "memory", None) is not None:
                 try:
                     rag_ctx = self.memory.retrieve_context(cmd_text, thread_id=self.active_thread_id, limit=5)

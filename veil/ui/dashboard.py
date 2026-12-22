@@ -526,6 +526,18 @@ class DashboardDialog(QWidget):
         if self._page_ready:
             self.view.page().runJavaScript(f"onStepEvent({json.dumps(evt)})")
 
+    def start_stream_turn(self, prompt_text: str) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript(f"startStreamTurn({json.dumps(prompt_text or '')})")
+
+    def append_stream_text(self, chunk: str) -> None:
+        if self._page_ready and chunk:
+            self.view.page().runJavaScript(f"appendStreamText({json.dumps(chunk)})")
+
+    def clear_stream_turn(self) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript("clearStreamTurn()")
+
     def clear_running_tasks(self) -> None:
         if self._page_ready:
             self.view.page().runJavaScript("clearRunningTasks()")

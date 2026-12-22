@@ -95,6 +95,7 @@ class _Bridge(QObject):
     update_progress = Signal(int, str)  # pct (0-100), status text
     update_downloaded = Signal(object, str)  # Path | None, error
     step_event = Signal(object)  # Running task step payload dict
+    stream_delta = Signal(str)  # Live CLI text chunk streamed directly into chat window
     models_loaded = Signal(object)  # Live CLI model list
     wake_train_status = Signal(str, bool)  # status text, active training flag
     voice_profile_status = Signal(str, str)  # status text, applied profile id
@@ -263,6 +264,7 @@ class VeilApplication:
             internal_browser=self.dashboard.browser_pane,
             macro_store=self.macro_store,
             step_callback=lambda evt: self._safe_emit(self.bridge.step_event, evt),
+            stream_callback=lambda chunk: self._safe_emit(self.bridge.stream_delta, chunk),
         )
 
         self._busy = False
@@ -623,6 +625,7 @@ class VeilApplication:
         self.bridge.update_progress.connect(self._on_update_progress)
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
         self.bridge.step_event.connect(self.dashboard.on_step_event)
+        self.bridge.stream_delta.connect(self.dashboard.append_stream_text)
         self.bridge.models_loaded.connect(self.dashboard.set_discovered_models)
         self.bridge.callveil_control_action.connect(self._handle_callveil_control_on_main_thread)
         self.bridge.wake_train_status.connect(self.settings_win.set_wake_train_status)
@@ -1974,6 +1977,7 @@ class VeilApplication:
         self._esc_last_tap = 0.0
         self._esc_timer.start()
         self.bar.set_thinking(True, "Looking into it…")
+        self.dashboard.start_stream_turn(text)
         self.dashboard.set_busy(True, f"Running: {text[:36]}")
         threading.Thread(target=self._worker_text, args=(text,), daemon=True).start()
 
@@ -2140,6 +2144,7 @@ class VeilApplication:
         self._esc_timer.stop()
         self.bar.set_thinking(False)
         self.dashboard.set_busy(False)
+        self.dashboard.clear_stream_turn()
         self.dashboard.clear_running_tasks()
         if self.dashboard.isVisible():
             self.dashboard.refresh()

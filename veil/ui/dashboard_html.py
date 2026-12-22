@@ -994,7 +994,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             </div>
 
             <div class="composer-box">
-              <textarea id="chatInput" rows="2" placeholder="Ask anything, run /plugin, or click the mic wave to dictate live…"></textarea>
+              <textarea id="chatInput" rows="2" placeholder="Ask anything, run !cmd terminal command, /plugin, or click the mic to dictate…"></textarea>
               <div class="composer-bar">
                 <div class="comp-left">
                   <button class="plus-btn" title="Insert /" onclick="insertSlash()">+</button>
@@ -1608,6 +1608,49 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  let liveStreamPrompt = '';
+  let liveStreamRaw = '';
+
+  function _extractLiveDisplayText(raw) {
+    const s = String(raw || '');
+    const t = s.trimStart();
+    if (!t.startsWith('{') && !t.startsWith('```')) return s;
+    const m = t.match(/"reply"\s*:\s*"((?:[^"\\]|\\.)*)/);
+    if (m) {
+      return m[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\t/g, '\t')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\');
+    }
+    return t.startsWith('{') ? '' : s;
+  }
+
+  function startStreamTurn(promptText) {
+    liveStreamPrompt = String(promptText || '');
+    liveStreamRaw = '';
+    renderChat();
+  }
+
+  function appendStreamText(chunk) {
+    if (!chunk) return;
+    liveStreamRaw += String(chunk);
+    const display = _extractLiveDisplayText(liveStreamRaw);
+    const el = document.getElementById('liveStreamMsg');
+    if (el) {
+      el.textContent = display || '…';
+      const sc = document.getElementById('chatScroll');
+      if (sc) sc.scrollTop = sc.scrollHeight;
+    } else {
+      renderChat();
+    }
+  }
+
+  function clearStreamTurn() {
+    liveStreamPrompt = '';
+    liveStreamRaw = '';
+  }
+
   function onStepEvent(evt) {
     if (!evt || !evt.task_id) return;
     const idx = activeTasks.findIndex(t => t.task_id === evt.task_id);
@@ -1702,8 +1745,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </button>
           <div class="step-acc-body" style="display:block;">${esc(t.detail || 'Planning next step…')}</div>
         </div>
+        ${liveStreamRaw ? `<div class="assistant-msg" id="liveStreamMsg">${esc(_extractLiveDisplayText(liveStreamRaw) || '…')}</div>` : `<div class="assistant-msg" id="liveStreamMsg" style="opacity:0.75;">…</div>`}
       </div>
     `).join('');
+    if (!liveHtml && (liveStreamPrompt || liveStreamRaw)) {
+      liveHtml = `
+        <div class="turn">
+          ${liveStreamPrompt ? `<div class="user-bubble">${esc(liveStreamPrompt)}</div>` : ''}
+          <div class="assistant-msg" id="liveStreamMsg">${esc(_extractLiveDisplayText(liveStreamRaw) || '…')}</div>
+        </div>
+      `;
+    }
 
     if (!ordered.length && !liveHtml) {
       list.innerHTML = `

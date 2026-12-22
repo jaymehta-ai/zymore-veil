@@ -290,6 +290,8 @@ class CodexConnector:
         self._aborted = False
         self._stderr_lines: list[str] = []
         self._reader_thread: threading.Thread | None = None
+        self.on_progress: Callable[[str], None] | None = None
+        self.on_stream: Callable[[str], None] | None = None
 
     def status(self) -> ProviderStatus:
         cmd = find_codex_command(self.command_override)
@@ -789,6 +791,12 @@ class CodexConnector:
                     delta = params.get("delta") or params.get("text") or ""
                     if isinstance(delta, str):
                         collected_text.append(delta)
+                        on_stream = getattr(self, "on_stream", None)
+                        if on_stream and delta:
+                            try:
+                                on_stream(delta)
+                            except Exception:
+                                pass
                         if on_prog and delta.strip() and len(collected_text) % 6 == 1:
                             try:
                                 on_prog("Codex: " + "".join(collected_text).strip().splitlines()[-1][:88])

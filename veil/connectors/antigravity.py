@@ -146,6 +146,7 @@ class AntigravityConnector:
         self._http: httpx.Client | None = None
         self._stream_session: _PersistentAgySession | None = None
         self.on_progress: Callable[[str], None] | None = None
+        self.on_stream: Callable[[str], None] | None = None
         self.last_backend: str = ""
         self.last_model: str = ""
         self.last_flags: list[str] = []
@@ -466,6 +467,7 @@ class AntigravityConnector:
                     turn_payload,
                     timeout=300.0,
                     on_event=self.on_progress,
+                    on_stream=self.on_stream,
                 )
                 self.last_first_event_ms = first_ev_ms
                 if raw_reply.strip():
@@ -615,6 +617,7 @@ class _PersistentAgySession:
         prompt_text: str,
         timeout: float = 300.0,
         on_event: Callable[[str], None] | None = None,
+        on_stream: Callable[[str], None] | None = None,
     ) -> tuple[str, float | None]:
         with self._lock:
             proc = self._ensure_started()
@@ -648,6 +651,11 @@ class _PersistentAgySession:
                     ev = json.loads(s)
                 except json.JSONDecodeError:
                     chunks.append(s)
+                    if on_stream:
+                        try:
+                            on_stream(s + "\n")
+                        except Exception:
+                            pass
                     continue
                 if not isinstance(ev, dict):
                     continue
@@ -658,6 +666,11 @@ class _PersistentAgySession:
                     txt = self._extract_assistant_text(ev)
                     if txt:
                         chunks.append(txt)
+                        if on_stream:
+                            try:
+                                on_stream(txt)
+                            except Exception:
+                                pass
                         if on_event:
                             try:
                                 on_event(f"Antigravity: {txt.splitlines()[0][:96]}")
