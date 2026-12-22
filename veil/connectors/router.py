@@ -17,7 +17,6 @@ from PIL import Image
 
 from ..config import VeilConfig
 from ..history import ActivityStore
-from ..macros import MacroStore
 from ..memory import AgentMemoryStore
 from ..plugins import PluginStore
 from ..win32.cdp import CDPClient
@@ -168,7 +167,7 @@ class AgentRouter:
         activity_store: ActivityStore | None = None,
         plugin_store: PluginStore | None = None,
         internal_browser: Any | None = None,
-        macro_store: MacroStore | None = None,
+        macro_store: Any | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
         stream_callback: Callable[[str], None] | None = None,
         cdp_client: CDPClient | None = None,
@@ -236,22 +235,6 @@ class AgentRouter:
             self._antigravity.permission_mode = self._effective_permission_mode()
             self._antigravity.effort = getattr(config, "thinking_effort", "medium")
             self._antigravity.workspace_dir = ws_dir
-        buf = getattr(self, "_frame_stream", None)
-        stream_on = bool(getattr(config, "continuous_screen_stream", False) or getattr(config, "agent_mode", False))
-        if stream_on and bool(getattr(config, "share_screen_in_conversation", True)):
-            try:
-                from ..win32.screen import FrameStreamBuffer
-
-                stream_fps = float(getattr(config, "screen_stream_fps", 2.5) or 2.5)
-                if buf is None:
-                    buf = FrameStreamBuffer(self.screen, fps=stream_fps, max_frames=6)
-                    self._frame_stream = buf
-                if not buf.running:
-                    buf.start()
-            except Exception:
-                pass
-        elif buf is not None and buf.running:
-            buf.stop()
 
     def reset_session(self) -> None:
         """Start a fresh conversation thread and reset transient session/CLI state (keeps long-term SurrealDB memory)."""
@@ -613,26 +596,6 @@ class AgentRouter:
             if hasattr(self.config, "screenshot_profile")
             else (1280, 78)
         )
-        stream_on = bool(
-            getattr(self.config, "continuous_screen_stream", False)
-            or getattr(self.config, "agent_mode", False)
-        )
-        buf = getattr(self, "_frame_stream", None)
-        if stream_on:
-            from ..win32.screen import FrameStreamBuffer
-
-            stream_fps = float(getattr(self.config, "screen_stream_fps", 2.5) or 2.5)
-            if buf is None:
-                buf = FrameStreamBuffer(self.screen, fps=stream_fps, max_frames=6)
-                self._frame_stream = buf
-            buf.configure(monitor_index=mon_idx, max_dim=max_edge, jpeg_quality=jpeg_q)
-            if not buf.running:
-                buf.start()
-            cached = buf.latest(max_age_sec=1.5)
-            if cached is not None:
-                return cached
-        elif buf is not None and buf.running:
-            buf.stop()
         try:
             return self.screen.capture(monitor_index=mon_idx, max_edge=max_edge, jpeg_quality=jpeg_q)
         except TypeError:
@@ -1151,54 +1114,6 @@ class AgentRouter:
         except Exception:
             pass
 
-    def run_macro_by_id(
-        self,
-        macro_id: str,
-        source: str = "Macro",
-        params: dict[str, str] | None = None,
-    ) -> ExecutionResult:
-        if self.macro_store is None:
-            return ExecutionResult(reply="No macro store configured.")
-        macro = self.macro_store.get(macro_id)
-        if macro is None:
-            return ExecutionResult(reply=f"Macro '{macro_id}' not found.")
-        rendered_steps = macro.render_steps(params) if hasattr(macro, "render_steps") else macro.steps
-        labels: list[str] = []
-        active_win = self._active_title()
-        for raw_step in rendered_steps:
-            if self._cancel_requested:
-                return ExecutionResult(reply=f"Macro '{macro.name}' stopped.")
-            act = AgentAction(
-                action=str(raw_step.get("action") or ""),
-                x=raw_step.get("x"),
-                y=raw_step.get("y"),
-                w=raw_step.get("w"),
-                h=raw_step.get("h"),
-                text=str(raw_step.get("text") or ""),
-                shortcut=str(raw_step.get("shortcut") or ""),
-                target=str(raw_step.get("target") or ""),
-                delta=int(raw_step.get("delta") or 0),
-                risky=bool(raw_step.get("risky", False)),
-                reason=str(raw_step.get("reason") or ""),
-            )
-            if self._needs_confirmation(act):
-                desc = act.reason or f"{act.action} {act.target or act.text or ''}".strip()
-                if not self.confirm_callback(desc):
-                    return ExecutionResult(reply=f"Macro '{macro.name}' cancelled.")
-            labels.append(f"{act.action}({act.target or act.shortcut or act.text or act.delta})")
-            self._execute_action(act, shot=None, active_window=active_win)
-            if act.action in {"open", "open_in_browser"}:
-                time.sleep(0.65)
-            elif act.action == "press" and act.shortcut.lower() in {"enter", "ctrl+f", "ctrl+l", "ctrl+v"}:
-                time.sleep(0.25)
-            else:
-                time.sleep(0.08)
-        self.macro_store.bump_run_count(macro.id)
-        reply = f"Ran macro '{macro.name}' ({len(rendered_steps)} steps)."
-        self._record_history(f"run macro {macro.name}", reply)
-        self._save_activity(source, "Macro (0ms)", f"run macro {macro.name}", reply, labels)
-        return ExecutionResult(reply=reply)
-
     def _run_direct_terminal_command(self, shell_cmd: str, raw_prompt: str, source: str) -> ExecutionResult:
         """Execute a direct `!cmd` / `$ cmd` terminal command in the active workspace with zero LLM delay."""
         import os
@@ -1360,27 +1275,6 @@ class AgentRouter:
             self._record_history(cmd_text, msg)
             self._save_activity(source, "Permission Gate", cmd_text, msg, [])
             return ExecutionResult(reply=msg)
-
-        # Macro saving / replaying (/macro <name>, "run macro <name>", "save macro as <name>", "convert this into a macro")
-        if self.macro_store is not None:
-            m_save = re.match(
-                r"^(?:(?:save|record)\s+(?:last\s+)?macro\s+(?:as|named)|convert\s+(?:this|last(?:\s+task)?)\s+(?:to|into)\s+(?:a\s+)?macro(?:\s+(?:as|named))?)\s*(.*)$",
-                cmd_text,
-                flags=re.IGNORECASE,
-            )
-            if m_save:
-                m_name = (m_save.group(1) or "").strip().strip("'\"") or "Routine Macro"
-                if not self._last_recorded_actions:
-                    return ExecutionResult(reply="Run a multi-step task first, then say 'save macro as <name>'.")
-                saved = self.macro_store.save_macro(
-                    name=m_name,
-                    steps=self._last_recorded_actions,
-                    description=f"Recorded workflow ({len(self._last_recorded_actions)} steps)",
-                )
-                return ExecutionResult(reply=f"Saved zero-LLM macro '{saved.name}' with {len(saved.steps)} steps.")
-            m_run_macro = re.match(r"^(?:/macro\s+|run\s+macro\s+)(.+)$", cmd_text, flags=re.IGNORECASE)
-            if m_run_macro:
-                return self.run_macro_by_id(m_run_macro.group(1).strip().strip("'\""), source=source)
 
         # Universal slash plugin invocation (/plugin-id [args]) across all CLIs/providers
         if cmd_text.startswith("/") and self.plugin_store is not None:
@@ -2098,6 +1992,12 @@ class AgentRouter:
                 perf["first_event_ms"] = provider.last_first_event_ms
             if turn.reply:
                 last_reply = turn.reply
+
+            # Native CLI providers (agy, claude_cli, opencode_cli) execute tasks directly via MCP/shell
+            # in a single turn — never force legacy JSON-action-per-turn retries on them!
+            is_native_cli = getattr(provider, "id", "") in {"antigravity", "claude_cli", "opencode_cli"}
+            if is_native_cli and not turn.actions:
+                break
 
             if not turn.actions and needs_action and not executed_labels and empty_action_retries < 1:
                 empty_action_retries += 1

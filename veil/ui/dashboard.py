@@ -16,7 +16,6 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSizeGrip, QSplitter, QVBoxLayout, QWidget
 
 from ..history import ActivityStore
-from ..macros import MacroStore
 from ..plugins import MARKETPLACE_CATALOG, PluginStore
 from ..win32.stealth import set_capture_excluded
 from .browser_pane import VeilBrowserPane
@@ -280,7 +279,7 @@ class DashboardDialog(QWidget):
         self,
         store: ActivityStore,
         plugin_store: PluginStore | None = None,
-        macro_store: MacroStore | None = None,
+        macro_store: Any | None = None,
         stealth_enabled: bool = True,
         agent_name: str = "Veil",
         allow_browser_control: bool = False,
@@ -292,7 +291,7 @@ class DashboardDialog(QWidget):
         super().__init__(parent)
         self._store = store
         self.plugin_store = plugin_store or PluginStore()
-        self.macro_store = macro_store or MacroStore()
+        self.macro_store = macro_store
         self._stealth = stealth_enabled
         self._agent_name = (agent_name or "").strip() or "Veil"
         self._page_ready = False
@@ -445,7 +444,6 @@ class DashboardDialog(QWidget):
         if getattr(self, "_discovered_models", None):
             self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)})")
         self.refresh_plugins()
-        self.refresh_macros()
         self.refresh()
 
     def _on_browser_control_toggled(self, allowed: bool) -> None:
@@ -680,10 +678,7 @@ class DashboardDialog(QWidget):
         self.refresh_macros()
 
     def refresh_macros(self) -> None:
-        if not self._page_ready:
-            return
-        data = [asdict(m) for m in self.macro_store.list_macros()]
-        self.view.page().runJavaScript(f"setMacros({json.dumps(data)})")
+        return
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -697,7 +692,6 @@ class DashboardDialog(QWidget):
             f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
         )
         self.refresh_plugins()
-        self.refresh_macros()
 
     def set_stealth(self, enabled: bool) -> None:
         self._stealth = enabled

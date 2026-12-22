@@ -22,7 +22,6 @@ from ..call_agent import CallVeilClient, decode_audio_to_wav16k, ensure_callveil
 from ..config import VeilConfig
 from ..connectors.router import AgentRouter, ExecutionResult
 from ..history import ActivityStore
-from ..macros import MacroStore
 from ..plugins import PluginStore
 from ..resources import find_brand_icon
 from ..telemetry import ensure_install_id, send_heartbeat
@@ -169,7 +168,6 @@ class VeilApplication:
         self.bridge = _Bridge()
         self.activity_store = ActivityStore()
         self.plugin_store = PluginStore()
-        self.macro_store = MacroStore()
         self._shutting_down = False
 
         self.overlay = StealthOverlay(
@@ -179,7 +177,6 @@ class VeilApplication:
         self.dashboard = DashboardDialog(
             self.activity_store,
             plugin_store=self.plugin_store,
-            macro_store=self.macro_store,
             stealth_enabled=self.config.stealth_capture,
             agent_name=self.config.agent_name,
             allow_browser_control=self.config.allow_internal_browser,
@@ -262,7 +259,6 @@ class VeilApplication:
             activity_store=self.activity_store,
             plugin_store=self.plugin_store,
             internal_browser=self.dashboard.browser_pane,
-            macro_store=self.macro_store,
             step_callback=lambda evt: self._safe_emit(self.bridge.step_event, evt),
             stream_callback=lambda chunk: self._safe_emit(self.bridge.stream_delta, chunk),
         )
@@ -609,8 +605,6 @@ class VeilApplication:
         self.dashboard.thread_selected.connect(self._on_workspace_thread_selected)
         self.dashboard.memory_search_requested.connect(self._on_workspace_memory_search)
         self.dashboard.memory_delete_requested.connect(self._on_workspace_memory_delete)
-        self.dashboard.run_macro_requested.connect(self._on_run_macro)
-        self.dashboard.save_macro_requested.connect(self._on_save_macro)
         self.dashboard.workspace_changed.connect(self._on_workspace_dir_changed)
         self.dashboard.window_resized.connect(self._on_dashboard_resized)
         self.meet_win.ask_question.connect(self._run_meet_question)
@@ -1057,24 +1051,6 @@ class VeilApplication:
         self.config.confirm_risky_actions = clean != "turbo"
         self._sync_workspace_ui(include_callveil=True)
         self.bar.show_reply(f"Safety mode set to {clean.replace('_', ' ').title()}.")
-
-    def _on_run_macro(self, macro_id: str) -> None:
-        if not self._busy:
-            self._run_text_command(f"/macro {macro_id}")
-
-    def _on_save_macro(self, name: str) -> None:
-        """Save the most recently recorded desktop workflow as a reusable zero-LLM macro."""
-        steps = list(getattr(self.router, "_last_recorded_actions", []) or [])
-        if not steps:
-            self.bar.show_reply("Run an automation workflow first, then save it as a macro.")
-            return
-        saved = self.macro_store.save_macro(
-            name=name,
-            steps=steps,
-            description=f"Saved from workspace ({len(steps)} steps)",
-        )
-        self.dashboard.refresh_macros()
-        self.bar.show_reply(f"Saved zero-LLM macro '{saved.name}'.")
 
     def _on_dashboard_resized(self, width: int, height: int) -> None:
         w = max(980, min(1680, int(width)))
@@ -1678,35 +1654,23 @@ class VeilApplication:
                     self._busy = False
 
     def _apply_voice_profile(self, profile_id: str) -> None:
-        def _worker() -> None:
-            from ..voice.model_pack import install_voice_profile
-
-            try:
-                spec = install_voice_profile(
-                    profile_id,
-                    progress_cb=lambda msg: self._safe_emit(self.bridge.voice_profile_status, msg, ""),
-                )
-                self.config.voice_profile = str(spec["id"])
-                self.config.stt_engine = str(spec["stt_engine"])
-                self.config.whisper_model = str(spec["whisper_model"])
-                self.config.whisper_device = str(spec["whisper_device"])
-                self.config.tts_engine = str(spec["tts_engine"])
-                self.config.tts_stream_live = bool(spec.get("tts_stream_live", True))
-                self.config.save()
-                self.stt.configure(
-                    self.config.stt_engine,
-                    self.config.whisper_model,
-                    self.config.whisper_device,
-                    self.config.resolve_api_key(self.config.stt_engine),
-                    agent_name=self.config.effective_wake_word,
-                    custom_vocabulary=self.config.custom_vocabulary,
-                )
-                self._configure_tts()
-                self._safe_emit(self.bridge.voice_profile_status, str(spec["label"]), str(spec["id"]))
-            except Exception as exc:
-                self._safe_emit(self.bridge.voice_profile_status, f"Voice edition download failed: {exc}", "")
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self.config.voice_profile = "lightweight"
+        self.config.stt_engine = "faster-whisper"
+        self.config.whisper_model = "base.en"
+        self.config.whisper_device = "cpu"
+        self.config.tts_engine = "edge"
+        self.config.tts_stream_live = True
+        self.config.save()
+        self.stt.configure(
+            self.config.stt_engine,
+            self.config.whisper_model,
+            "cpu",
+            self.config.resolve_api_key(self.config.stt_engine),
+            agent_name=self.config.effective_wake_word,
+            custom_vocabulary=self.config.custom_vocabulary,
+        )
+        self._configure_tts()
+        self._safe_emit(self.bridge.voice_profile_status, "Lightweight CPU Voice active (base.en + Edge Live).", "lightweight")
 
     def _start_wake_training(self, wake_word: str) -> None:
         target = (wake_word or "").strip() or self.config.effective_wake_word

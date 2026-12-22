@@ -895,10 +895,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <button class="side-item active" id="navChat" onclick="switchView('chat')">
           <span class="side-item-l"><span class="side-ic">💬</span>Workspace</span>
         </button>
-        <button class="side-item" id="navAutomations" onclick="switchView('automations')">
-          <span class="side-item-l"><span class="side-ic">⏱</span>Automations</span>
-          <span class="side-badge" id="macroCount">0</span>
-        </button>
         <button class="side-item" id="navPlugins" onclick="switchView('plugins')">
           <span class="side-item-l"><span class="side-ic">⌘</span>Plugins</span>
           <span class="side-badge" id="plugCount">0</span>

@@ -576,9 +576,8 @@ def test_universal_plugins_and_internal_browser_permission_gate(tmp_path):
     assert fake_browser.urls == ["https://www.youtube.com"]
 
 
-def test_macros_running_brain_steps_and_tier_escalation(tmp_path):
+def test_running_brain_steps_and_tier_escalation(tmp_path):
     from veil.connectors.base import AgentAction, AgentTurn
-    from veil.macros import MacroStore
 
     class StubUIA:
         def foreground_info(self):
@@ -638,14 +637,12 @@ def test_macros_running_brain_steps_and_tier_escalation(tmp_path):
             )
 
     events = []
-    mstore = MacroStore(path=tmp_path / "macros.json")
     inp = DummyInput()
     router = AgentRouter(
         VeilConfig(hardware_override_pause=False),
         win_input=inp,
         uia=StubUIA(),
         screen=DummyScreen(),
-        macro_store=mstore,
         step_callback=lambda evt: events.append(evt),
     )
     t1 = Tier1EmptyProvider()
@@ -658,14 +655,6 @@ def test_macros_running_brain_steps_and_tier_escalation(tmp_path):
     assert "[Display Spec]" in t2.seen_ctrl_texts[0]
     assert any(e["status"] == "running" for e in events)
     assert any(e["status"] == "done" for e in events)
-
-    # Save last workflow as a deterministic zero-LLM macro & replay it
-    saved = router.run_command("save macro as quick greeting")
-    assert "Saved zero-LLM macro" in saved.reply
-    inp.typed.clear()
-    replayed = router.run_command("/macro quick-greeting")
-    assert "Ran macro 'quick greeting'" in replayed.reply
-    assert inp.typed == ["Hello macro world"]
 
     # Carried task steps remain in Task Brain State for follow-ups until "new task"
     ctx_hist = router._context_history()
@@ -957,12 +946,8 @@ def test_whatsapp_desktop_first_has_sdk_safe_and_input_re(monkeypatch):
     from veil.connectors.local_commands import match_local_command
     from veil.win32.input import Win32Input
 
-    # 1. Missing `google` parent package must return False, never crash
-    def raise_no_google(name):
-        raise ModuleNotFoundError("No module named 'google'")
-
-    monkeypatch.setattr(importlib.util, "find_spec", raise_no_google)
-    assert antigravity.has_antigravity_sdk() is False
+    # 1. AntigravityConnector is pure agy_cli (no legacy SDK path)
+    assert antigravity.AntigravityConnector().mode == "agy_cli"
 
     # 2. "open whatsapp" and "open whatsapp app inside my laptop" launch desktop app first
     r1 = match_local_command("open whatsapp")
@@ -1131,21 +1116,15 @@ def test_jarvis_25fps_codex_multiturn_and_persistent_agy(monkeypatch):
     from veil.connectors.antigravity import _PersistentAgySession
     from veil.connectors.base import AgentAction, AgentTurn
     from veil.connectors.codex import CodexConnector
-    from veil.win32.screen import FrameStreamBuffer, ScreenShot
+    from veil.win32.screen import ScreenShot
 
-    # 1. Config & FrameStreamBuffer default to 2.5 FPS and 60-minute autonomous budget
     cfg = VeilConfig(agent_mode=True, hardware_override_pause=False)
-    assert cfg.screen_stream_fps == 2.5
-    assert cfg.max_agent_minutes == 60
 
     class DummyScreen:
         def capture(self, **kwargs):
             return ScreenShot(1920, 1080, 0, 0, b"", b"STREAM", image_width=1280, image_height=720)
 
-    buf = FrameStreamBuffer(DummyScreen())
-    assert abs(buf._interval - (1.0 / 2.5)) < 1e-6
-
-    # 2. Codex keeps looping in agent_mode when turn.done=False until turn.done=True
+    # 2. Codex keeps looping when turn.done=False until turn.done=True
     turns = {"n": 0}
     step_limits: list[int] = []
 
@@ -1293,7 +1272,7 @@ def test_perf_instrumentation_codex_multistep_and_antigravity_lifecycle(monkeypa
     from veil.connectors.antigravity import AntigravityConnector
     from veil.connectors.base import AgentAction, AgentTurn
     from veil.connectors.codex import CodexConnector
-    from veil.win32.screen import FrameStreamBuffer, ScreenShot
+    from veil.win32.screen import ScreenShot
 
     # 1. gemini-helium-low reaches agy CLI flags verbatim
     monkeypatch.setattr(

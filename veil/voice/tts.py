@@ -1,4 +1,4 @@
-"""Text-to-Speech engine: Clause-chunked low-latency Edge Neural (PyAV in-memory decode) & Kokoro ONNX + SAPI."""
+"""Text-to-Speech engine: Clause-chunked low-latency Edge Neural (PyAV in-memory decode) + SAPI fallback."""
 
 from __future__ import annotations
 
@@ -13,19 +13,9 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Callable
 
 import httpx
-
-from ..config import default_config_dir
-
-KOKORO_MODEL_URL = (
-    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
-)
-KOKORO_VOICES_URL = (
-    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
-)
 
 
 @dataclass(frozen=True)
@@ -144,27 +134,6 @@ def split_speech_clauses(text: str, min_chars: int = 85, fast_start: bool = Fals
         else:
             clauses.append(buf)
     return clauses or [cleaned]
-
-
-def ensure_kokoro_models() -> tuple[Path, Path]:
-    """Download Kokoro v1.0 ONNX & voices into %APPDATA%/Veil/models/kokoro if absent."""
-    model_dir = default_config_dir() / "models" / "kokoro"
-    model_dir.mkdir(parents=True, exist_ok=True)
-    model_path = model_dir / "kokoro-v1.0.onnx"
-    voices_path = model_dir / "voices-v1.0.bin"
-
-    for url, target in ((KOKORO_VOICES_URL, voices_path), (KOKORO_MODEL_URL, model_path)):
-        if target.is_file() and target.stat().st_size > 1024:
-            continue
-        tmp = target.with_suffix(target.suffix + ".tmp")
-        with httpx.Client(timeout=180.0, follow_redirects=True) as client:
-            with client.stream("GET", url) as resp:
-                resp.raise_for_status()
-                with open(tmp, "wb") as f:
-                    for chunk in resp.iter_bytes(chunk_size=1024 * 256):
-                        f.write(chunk)
-        tmp.replace(target)
-    return model_path, voices_path
 
 
 def _decode_mp3_pcm(mp3_bytes: bytes):
@@ -485,23 +454,6 @@ class TextToSpeech:
                     if not self._speak_openai(text, seq):
                         if not self._speak_edge_with_fallback(text, seq):
                             self._speak_sapi(text, seq)
-                elif self.engine == "supertonic3":
-                    if not self._speak_supertonic3(text, seq):
-                        if not self._speak_kokoro(text, seq):
-                            if not self._speak_edge_with_fallback(text, seq):
-                                self._speak_sapi(text, seq)
-                elif self.engine == "zonos3":
-                    if not self._speak_zonos3(text, seq):
-                        if not self._speak_kokoro(text, seq):
-                            if not self._speak_edge_with_fallback(text, seq):
-                                self._speak_sapi(text, seq)
-                elif self.engine == "chatterbox":
-                    if not self._speak_chatterbox(text, seq):
-                        if not self._speak_edge_with_fallback(text, seq):
-                            self._speak_sapi(text, seq)
-                elif self.engine == "kokoro":
-                    if not self._speak_kokoro(text, seq):
-                        self._speak_sapi(text, seq)
                 elif self.engine == "edge":
                     if not self._speak_edge_with_fallback(text, seq):
                         self._speak_sapi(text, seq)
@@ -601,129 +553,6 @@ class TextToSpeech:
                                 yield np.frombuffer(buf[:even], dtype=np.int16).astype(np.float32) / 32768.0
 
             return self._stream_pcm_chunks(_iter_pcm(), 24000, seq)
-        except Exception:
-            return False
-
-    def _speak_chatterbox(self, text: str, seq: int) -> bool:
-        """Optional local GPU Chatterbox TTS (expressive human breaths & emotion, zero API cost)."""
-        try:
-            import numpy as np
-            from chatterbox.tts import ChatterboxTTS
-
-            if self._chatterbox is None:
-                import torch
-
-                device = "cuda" if torch.cuda.is_available() else "cpu"
-                self._chatterbox = ChatterboxTTS.from_pretrained(device=device)
-            if self._is_stale(seq):
-                return True
-            wav = self._chatterbox.generate(text, exaggeration=0.45, cfg_weight=0.5)
-            arr = wav.squeeze().detach().cpu().numpy().astype(np.float32)
-            self._play_pcm(arr, int(self._chatterbox.sr), seq)
-            return True
-        except Exception:
-            return False
-
-    def _speak_supertonic3(self, text: str, seq: int) -> bool:
-        """Tier 1 CPU-only sherpa-onnx Supertonic 3 int8 streaming TTS (~145 MB, zero GPU contention)."""
-        try:
-            import sherpa_onnx  # type: ignore
-
-            from .model_pack import local_models_dir
-
-            model_dir = local_models_dir() / "sherpa-onnx-supertonic-3-tts-int8"
-            if not model_dir.is_dir():
-                return False
-            tts = getattr(self, "_supertonic_tts", None)
-            if tts is None and hasattr(sherpa_onnx, "OfflineTts"):
-                onnx_file = next(model_dir.glob("*.onnx"), None)
-                tokens_file = model_dir / "tokens.txt"
-                if not onnx_file or not tokens_file.is_file():
-                    return False
-                cfg = sherpa_onnx.OfflineTtsConfig(
-                    model=sherpa_onnx.OfflineTtsModelConfig(
-                        vits=sherpa_onnx.OfflineTtsVitsModelConfig(
-                            model=str(onnx_file),
-                            tokens=str(tokens_file),
-                            data_dir=str(model_dir / "espeak-ng-data") if (model_dir / "espeak-ng-data").is_dir() else "",
-                        ),
-                        num_threads=4,
-                        provider="cpu",
-                    )
-                )
-                tts = sherpa_onnx.OfflineTts(cfg)
-                self._supertonic_tts = tts
-            if tts is None:
-                return False
-            clauses = split_speech_clauses(text, fast_start=self.stream_live)
-            if not clauses:
-                return True
-            sr = int(getattr(tts, "sample_rate", 24000) or 24000)
-
-            def _iter():
-                for clause in clauses:
-                    if self._is_stale(seq):
-                        return
-                    audio = tts.generate(clause, sid=0, speed=1.06)
-                    samples = getattr(audio, "samples", None)
-                    if samples is not None and len(samples) > 0:
-                        yield _trim_pcm_silence(samples, sr, keep_ms=12)
-
-            return self._stream_pcm_chunks(_iter(), sr, seq)
-        except Exception:
-            return False
-
-    def _speak_zonos3(self, text: str, seq: int) -> bool:
-        """Tier 2 Studio Voice ZONOS3-Mini GGUF hook (44.1kHz, Apache-2.0 weights); falls back cleanly if not installed."""
-        try:
-            from .model_pack import local_models_dir
-
-            model_dir = local_models_dir() / "zonos3-mini-gguf"
-            if not (model_dir / "backbone-ptq.gguf").is_file():
-                return False
-            return False  # Ready for ZONOS3-Mini GGUF runtime binding when installed
-        except Exception:
-            return False
-
-    def _speak_kokoro(self, text: str, seq: int) -> bool:
-        try:
-            from kokoro_onnx import Kokoro
-
-            if self._kokoro is None:
-                model_path, voices_path = ensure_kokoro_models()
-                self._kokoro = Kokoro(str(model_path), str(voices_path))
-
-            k_voice, k_speed = self._resolved_kokoro_params()
-            lang = "en-gb" if k_voice.startswith("b") else "en-us"
-            clauses = split_speech_clauses(text, fast_start=self.stream_live)
-            if not clauses:
-                return True
-
-            # Synthesize next micro-clause in parallel while streaming current PCM continuously.
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                def _synth(c: str):
-                    samples, sr = self._kokoro.create(c, voice=k_voice, speed=k_speed, lang=lang)
-                    return _trim_pcm_silence(samples, sr, keep_ms=14), int(sr or 24000)
-
-                pending = pool.submit(_synth, clauses[0])
-                first_samples, sr = pending.result()
-                if self._is_stale(seq):
-                    return True
-
-                def _iter_kokoro():
-                    nonlocal pending
-                    for idx in range(len(clauses)):
-                        if self._is_stale(seq):
-                            return
-                        samples, cur_sr = (first_samples, sr) if idx == 0 else pending.result()
-                        if idx + 1 < len(clauses) and not self._is_stale(seq):
-                            pending = pool.submit(_synth, clauses[idx + 1])
-                        if idx > 0 and self.natural_breathing and len(clauses[idx]) >= 65:
-                            yield synthesize_soft_breath(cur_sr)
-                        if samples is not None and len(samples) > 0:
-                            yield samples
-
-                return self._stream_pcm_chunks(_iter_kokoro(), sr, seq)
         except Exception:
             return False
 
