@@ -1517,18 +1517,6 @@ def test_parse_agent_turn_plan_bool_delta_and_prose_braces():
     assert turn.actions[0].risky is False
 
 
-def test_macro_store_fresh_install_prompt_context_and_param_parsing(tmp_path):
-    from veil.macros import MacroStore, parse_macro_params
-
-    store = MacroStore(path=tmp_path / "fresh_macros.json")
-    assert store.get("whatsapp-send") is not None
-    ctx = store.build_prompt_context()
-    assert "[Saved Macros" in ctx and "whatsapp-send" in ctx and "run_macro" in ctx
-    assert parse_macro_params("contact=Mom; message=On my way") == {"contact": "Mom", "message": "On my way"}
-    assert parse_macro_params('{"contact": "Mom", "message": "Hi"}') == {"contact": "Mom", "message": "Hi"}
-    assert parse_macro_params("Mom | Hi there", ["contact", "message"]) == {"contact": "Mom", "message": "Hi there"}
-
-
 def test_plugin_store_rejects_mcp_server_command_in_run_plugin(tmp_path):
     import pytest
     from veil.plugins import PluginStore

@@ -548,10 +548,6 @@ class AgentRouter:
             plugin_ctx = self.plugin_store.build_prompt_context()
             if plugin_ctx:
                 ctx.append({"role": "system", "content": plugin_ctx})
-        if self.macro_store is not None and hasattr(self.macro_store, "build_prompt_context"):
-            macro_ctx = self.macro_store.build_prompt_context()
-            if macro_ctx:
-                ctx.append({"role": "system", "content": macro_ctx})
         exec_mode = str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").strip().lower()
         share_on = bool(getattr(self.config, "share_screen_in_conversation", True)) and exec_mode != "offline"
         if share_on and getattr(self.config, "enable_cdp", True) and not self._is_browser_control_allowed():
@@ -1254,17 +1250,6 @@ class AgentRouter:
                     description=f"Recorded workflow ({len(self._last_recorded_actions)} steps)",
                 )
                 return ExecutionResult(reply=f"Saved zero-LLM macro '{saved.name}' with {len(saved.steps)} steps.")
-            m_wa_macro = re.match(
-                r"^(?:run\s+macro\s+whatsapp[- ]send|/macro\s+whatsapp[- ]send)\s+(?:to|for)?\s*(.+?)\s+(?:saying|message|:)\s+(.+)$",
-                cmd_text,
-                flags=re.IGNORECASE,
-            )
-            if m_wa_macro:
-                return self.run_macro_by_id(
-                    "whatsapp-send",
-                    source=source,
-                    params={"contact": m_wa_macro.group(1).strip(), "message": m_wa_macro.group(2).strip()},
-                )
             m_run_macro = re.match(r"^(?:/macro\s+|run\s+macro\s+)(.+)$", cmd_text, flags=re.IGNORECASE)
             if m_run_macro:
                 return self.run_macro_by_id(m_run_macro.group(1).strip().strip("'\""), source=source)
@@ -1764,7 +1749,7 @@ class AgentRouter:
                     f"NEVER say a message was sent or task finished if you only opened the app.\n\n{ctx}"
                 )
 
-            _NON_GUI_ACTIONS = {"call_user", "run_plugin", "run_macro"}
+            _NON_GUI_ACTIONS = {"call_user", "run_plugin"}
 
             if isinstance(provider, CodexConnector):
                 codex_did_act = False
@@ -1781,7 +1766,7 @@ class AgentRouter:
                     if not share_screen:
                         actions = [a for a in actions if a.action in _NON_GUI_ACTIONS]
                         if not actions:
-                            return False, "Screen Share is OFF (CLI-only mode). Only call_user/run_plugin/run_macro are allowed.", None, ""
+                            return False, "Screen Share is OFF (CLI-only mode). Only call_user/run_plugin are allowed.", None, ""
                     summaries: list[str] = []
                     cur_shot = live_shot
                     cur_controls = live_controls
@@ -2065,7 +2050,7 @@ class AgentRouter:
                 else:
                     try:
                         out_msg = self._execute_action(act, shot=cur_shot, controls=cur_controls, active_window=cur_title)
-                        if act.action in {"run_plugin", "run_macro"} and out_msg:
+                        if act.action == "run_plugin" and out_msg:
                             tool_outputs.append(f"[{act.action}:{act.target}] {out_msg}")
                         last_veil_cursor = _get_cursor_pos()
                         if a_idx + 1 < len(actions_to_run) and act.action in {"click", "click_control", "click_number", "open"}:
@@ -2219,18 +2204,6 @@ class AgentRouter:
             if self.plugin_store is None:
                 raise RuntimeError("No plugin store is attached.")
             return self.plugin_store.run_plugin(act.target, act.text)
-
-        if kind == "run_macro" and act.target:
-            if self.macro_store is None:
-                raise RuntimeError("No macro store is attached.")
-            from ..macros import parse_macro_params
-
-            macro = self.macro_store.get(act.target)
-            if macro is None:
-                raise RuntimeError(f"Saved macro '{act.target}' not found.")
-            params = parse_macro_params(act.text, macro.params)
-            res = self.run_macro_by_id(macro.id, source="Agent", params=params)
-            return res.reply or f"Ran macro '{macro.name}'."
 
         if kind == "new_tab":
             if browser_allowed and browser_visible:

@@ -76,22 +76,7 @@ class VeilMacro:
         return out
 
 
-BUILTIN_ROUTINE_MACROS: list[dict[str, Any]] = [
-    {
-        "id": "whatsapp-send",
-        "name": "WhatsApp Send",
-        "description": "TEXT-ONLY message (NEVER use when sending/attaching a file, PDF, image, or document!). Open WhatsApp Desktop, search contact, focus chat, type plain text message, and send.",
-        "params": ["contact", "message"],
-        "steps": [
-            {"action": "open", "target": "WhatsApp"},
-            {"action": "press", "shortcut": "ctrl+f"},
-            {"action": "type", "text": "{{contact}}"},
-            {"action": "press", "shortcut": "enter"},
-            {"action": "type", "text": "{{message}}"},
-            {"action": "press", "shortcut": "enter", "risky": True, "reason": "Send WhatsApp message to {{contact}}"},
-        ],
-    },
-]
+BUILTIN_ROUTINE_MACROS: list[dict[str, Any]] = []
 
 
 class MacroStore:
@@ -214,21 +199,6 @@ class MacroStore:
         if m is not None:
             m.run_count += 1
             self._save()
-
-    def build_prompt_context(self) -> str:
-        """Format saved macros so ANY AI provider can discover and invoke them via `run_macro`."""
-        if not self._macros:
-            return ""
-        lines = ["[Saved Macros — fast zero-LLM routines you can run via action:'run_macro']:"]
-        for m in self._macros[:20]:
-            p_hint = f" | params: {', '.join(m.params)}" if m.params else ""
-            desc = f": {m.description}" if m.description else ""
-            example_text = "; ".join(f"{p}=<value>" for p in m.params) if m.params else ""
-            lines.append(
-                f'- [{m.id}] {m.name}{desc}{p_hint} -> '
-                f'emit {{"action":"run_macro","target":"{m.id}","text":"{example_text}"}}'
-            )
-        return "\n".join(lines)
 
     def delete_macro(self, macro_id: str) -> bool:
         before = len(self._macros)
