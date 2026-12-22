@@ -175,6 +175,15 @@ class Win32Input:
         if self._user32 is not None:
             self._u32 = self._user32.user32
             self._k32 = self._user32.kernel32
+            self._u32.GetForegroundWindow.restype = wintypes.HWND
+            self._u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+            self._u32.SetForegroundWindow.restype = wintypes.BOOL
+            self._u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            self._u32.ShowWindow.restype = wintypes.BOOL
+            self._u32.IsIconic.argtypes = [wintypes.HWND]
+            self._u32.IsIconic.restype = wintypes.BOOL
+            self._u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            self._u32.GetWindowThreadProcessId.restype = wintypes.DWORD
             self._u32.GetClipboardData.argtypes = [wintypes.UINT]
             self._u32.GetClipboardData.restype = wintypes.HANDLE
             self._u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
@@ -376,7 +385,9 @@ class Win32Input:
         if fg_tid and fg_tid != cur_tid:
             attached = bool(self._u32.AttachThreadInput(cur_tid, fg_tid, True))
         try:
-            self._u32.ShowWindow(hwnd, 9)  # SW_RESTORE if minimized
+            # Only SW_RESTORE if minimized so maximized windows stay maximized.
+            if self._u32.IsIconic(hwnd):
+                self._u32.ShowWindow(hwnd, 9)
             ok = bool(self._u32.SetForegroundWindow(hwnd))
             if ok and self._u32.GetForegroundWindow() != hwnd:
                 time.sleep(0.025)
@@ -455,12 +466,17 @@ class Win32Input:
             exe_key, label = "firefox.exe", "Firefox"
         elif "brave" in low:
             exe_key, label = "brave.exe", "Brave"
+        clean_url = (url or "").strip()
+        low_url = clean_url.lower()
+        # Reject CLI flag injection (e.g. '--gpu-launcher=...') or non-web schemes.
+        if not clean_url or clean_url.startswith("-") or not low_url.startswith(("http://", "https://", "about:", "chrome://", "edge://")):
+            raise ValueError(f"Refused to open unsafe browser URL: {clean_url!r}")
         exe = self._resolve_windows_app(exe_key)
         if exe:
-            subprocess.Popen([exe, url], shell=False)
-            return f"Opened {url} in {label}."
-        os.startfile(url)
-        return f"Opened {url}."
+            subprocess.Popen([exe, clean_url], shell=False)
+            return f"Opened {clean_url} in {label}."
+        os.startfile(clean_url)
+        return f"Opened {clean_url}."
 
     def launch(self, target: str) -> str:
         raw = re.sub(r"^(?:the|a|an|my|our)\s+", "", target.strip(), flags=re.IGNORECASE).strip()
@@ -524,7 +540,11 @@ class Win32Input:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if resolved_any.lower().endswith((".cmd", ".bat")) else 0
             subprocess.Popen([resolved_any], shell=False, creationflags=flags)
             return f"Opened {raw}."
-        # Fallback: ShellExecute via os.startfile (never shell=True terminal popup!)
+        # Guard final ShellExecute fallback against dangerous script extensions or risky URI schemes.
+        blocked_ext = (".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".hta", ".msi", ".scr", ".reg")
+        blocked_schemes = ("ms-msdt:", "search-ms:", "javascript:", "vbscript:", "file:")
+        if key.endswith(blocked_ext) or key.startswith(blocked_schemes) or key.startswith("\\\\"):
+            raise ValueError(f"Refused to launch unsafe target via ShellExecute: {raw!r}")
         os.startfile(raw)
         return f"Opened {raw}."
 

@@ -13,8 +13,27 @@ from pathlib import Path
 from .config import default_config_dir
 
 _PII_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,})\b"), "[REDACTED_KEY]"),
+    # Common cloud & AI API keys (OpenAI, Google, GitHub, AWS, Slack, HuggingFace, Groq)
+    (
+        re.compile(
+            r"\b("
+            r"sk-[A-Za-z0-9_-]{16,}"
+            r"|AIza[0-9A-Za-z_-]{20,}"
+            r"|gh[pousr]_[A-Za-z0-9]{20,}"
+            r"|github_pat_[A-Za-z0-9_]{20,}"
+            r"|AKIA[0-9A-Z]{16}"
+            r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+            r"|hf_[A-Za-z0-9]{20,}"
+            r"|gsk_[A-Za-z0-9]{20,}"
+            r")\b"
+        ),
+        "[REDACTED_KEY]",
+    ),
+    # JWT tokens & PEM private key blocks
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._-]{12,}\b", re.IGNORECASE), "Bearer [REDACTED]"),
+    (re.compile(r"\b(password|passwd|secret|api_key|token)\s*[:=]\s*['\"]?([^\s'\",;]{6,})['\"]?", re.IGNORECASE), r"\1=[REDACTED]"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
 )
 

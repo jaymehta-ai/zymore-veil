@@ -3,13 +3,45 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .config import default_config_dir
+
+
+def parse_macro_params(arg_text: str, param_names: list[str] | None = None) -> dict[str, str]:
+    """Parse macro parameter values from JSON, 'key=val; key2=val2', or positional 'val1 | val2'."""
+    raw = (arg_text or "").strip()
+    if not raw:
+        return {}
+    # 1. JSON object: {"contact": "Mom", "message": "Hi"}
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return {str(k).strip().lower(): str(v) for k, v in parsed.items()}
+        except json.JSONDecodeError:
+            pass
+    # 2. Key=value pairs separated by ';' or newlines
+    if "=" in raw:
+        out: dict[str, str] = {}
+        for part in re.split(r"[;\n]+", raw):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                if k.strip():
+                    out[k.strip().lower()] = v.strip()
+        if out:
+            return out
+    # 3. Positional fallback separated by '|'
+    if param_names:
+        parts = [p.strip() for p in raw.split("|")]
+        return {name.lower(): parts[i] for i, name in enumerate(param_names) if i < len(parts)}
+    return {}
 
 
 @dataclass
@@ -67,31 +99,28 @@ class MacroStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or (default_config_dir() / "macros.json")
+        self._lock = threading.RLock()
         self._macros: list[VeilMacro] = []
         self._load()
 
     def _load(self) -> None:
-        if not self.path.exists():
-            self._macros = []
-            return
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            self._macros = []
-            return
-        if not isinstance(raw, list):
-            self._macros = []
-            return
-        valid = set(VeilMacro.__dataclass_fields__.keys())
+        """Load saved macros from disk and always ensure built-in routine macros exist."""
         loaded: list[VeilMacro] = []
-        for item in raw:
-            if not isinstance(item, dict) or not (item.get("name") or item.get("id")):
-                continue
-            filtered = {k: v for k, v in item.items() if k in valid}
-            mid = VeilMacro.sanitize_id(str(filtered.get("id") or filtered.get("name") or ""))
-            filtered["id"] = mid
-            filtered.setdefault("name", mid)
-            loaded.append(VeilMacro(**filtered))
+        if self.path.exists():
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                raw = []
+            if isinstance(raw, list):
+                valid = set(VeilMacro.__dataclass_fields__.keys())
+                for item in raw:
+                    if not isinstance(item, dict) or not (item.get("name") or item.get("id")):
+                        continue
+                    filtered = {k: v for k, v in item.items() if k in valid}
+                    mid = VeilMacro.sanitize_id(str(filtered.get("id") or filtered.get("name") or ""))
+                    filtered["id"] = mid
+                    filtered.setdefault("name", mid)
+                    loaded.append(VeilMacro(**filtered))
         self._macros = loaded
         self.ensure_builtin_routines()
 
@@ -117,8 +146,12 @@ class MacroStore:
             self._save()
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps([asdict(m) for m in self._macros], indent=2), encoding="utf-8")
+        """Atomically persist macros.json under lock."""
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps([asdict(m) for m in self._macros], indent=2), encoding="utf-8")
+            tmp.replace(self.path)
 
     def list_macros(self) -> list[VeilMacro]:
         return list(self._macros)
@@ -149,7 +182,7 @@ class MacroStore:
         if not detected_params:
             seen_p: list[str] = []
             for st in steps:
-                for k in ("target", "text", "reason"):
+                for k in ("target", "text", "shortcut", "reason"):
                     v = st.get(k)
                     if isinstance(v, str):
                         for pname in re.findall(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}", v):
@@ -181,6 +214,21 @@ class MacroStore:
         if m is not None:
             m.run_count += 1
             self._save()
+
+    def build_prompt_context(self) -> str:
+        """Format saved macros so ANY AI provider can discover and invoke them via `run_macro`."""
+        if not self._macros:
+            return ""
+        lines = ["[Saved Macros — fast zero-LLM routines you can run via action:'run_macro']:"]
+        for m in self._macros[:20]:
+            p_hint = f" | params: {', '.join(m.params)}" if m.params else ""
+            desc = f": {m.description}" if m.description else ""
+            example_text = "; ".join(f"{p}=<value>" for p in m.params) if m.params else ""
+            lines.append(
+                f'- [{m.id}] {m.name}{desc}{p_hint} -> '
+                f'emit {{"action":"run_macro","target":"{m.id}","text":"{example_text}"}}'
+            )
+        return "\n".join(lines)
 
     def delete_macro(self, macro_id: str) -> bool:
         before = len(self._macros)

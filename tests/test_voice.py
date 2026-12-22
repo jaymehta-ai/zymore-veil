@@ -341,3 +341,28 @@ def test_voice_profiles_lightweight_and_normal_under_2gb(monkeypatch):
     spec_light = install_voice_profile("lightweight")
     assert spec_light["id"] == "lightweight"
     assert spec_light["whisper_device"] == "cpu"
+
+
+def test_whisper_hallucination_preserves_unicode_and_valid_replies():
+    from veil.voice.stt import _is_whisper_hallucination
+
+    assert _is_whisper_hallucination("thanks for watching") is True
+    assert _is_whisper_hallucination("mbc 뉴스") is True
+    assert _is_whisper_hallucination("you you you") is True
+    # Valid replies & non-Latin scripts must NEVER be dropped
+    assert _is_whisper_hallucination("thank you") is False
+    assert _is_whisper_hallucination("नमस्ते वेइल") is False
+    assert _is_whisper_hallucination("こんにちは") is False
+
+
+def test_wake_word_no_everyday_false_positives():
+    from veil.voice.wake import _candidate_forms, match_wake_word
+
+    assert match_wake_word("Well I think we should go", "Veil").matched is False
+    assert match_wake_word("Will you send the report", "Veil").matched is False
+    assert match_wake_word("Pay the bill please", "Veil").matched is False
+    assert match_wake_word("Hey Veil open Chrome", "Veil").matched is True
+    # Empty/punctuation-only extra aliases must not inject 'veil' into custom wake words
+    forms = _candidate_forms("Nova", extra_aliases=["", "!!!"])
+    assert "veil" not in forms
+

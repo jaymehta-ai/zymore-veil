@@ -331,15 +331,20 @@ def match_local_command(
                 actions=[AgentAction(action="open", target=target)],
             )
 
-    # Direct shortcut press
+    # Direct shortcut press — only fire when every token is a valid keyboard key (prevents "hit me up" / "press the button").
     m_press = re.fullmatch(r"(?:press|hit)\s+([a-z0-9+\-\s]+)", low)
     if m_press:
-        chord = m_press.group(1).strip().replace(" ", "+")
-        return LocalCommandResult(
-            handled=True,
-            reply=f"Pressed {chord}.",
-            actions=[AgentAction(action="press", shortcut=chord)],
-        )
+        from ..win32.input import VK_MAP
+
+        raw_chord = m_press.group(1).strip()
+        tokens = [t for t in re.split(r"[\s+]+", raw_chord) if t]
+        if tokens and all(t in VK_MAP for t in tokens):
+            chord = "+".join(tokens)
+            return LocalCommandResult(
+                handled=True,
+                reply=f"Pressed {chord}.",
+                actions=[AgentAction(action="press", shortcut=chord)],
+            )
 
     # Direct UIA control click ("click Save", "click Search button")
     m_click = re.fullmatch(r"(?:click|tap)\s+(?:the\s+)?(.+?)(?:\s+button)?", raw, flags=re.IGNORECASE)
@@ -356,13 +361,23 @@ def match_local_command(
                 actions=[AgentAction(action="click_control", target=target)],
             )
 
-    # Direct typing ("type hello world")
+    # Direct typing ("type hello world") — never hijack multi-step prompts like "type hi in notepad and save".
     m_type = re.fullmatch(r"type\s+(.+)", raw, flags=re.IGNORECASE)
     if m_type:
-        return LocalCommandResult(
-            handled=True,
-            reply="Typed.",
-            actions=[AgentAction(action="type", text=m_type.group(1))],
+        body = m_type.group(1).strip()
+        looks_compound = bool(
+            re.search(
+                r"\b(?:in|into|on)\s+(?:notepad|chrome|edge|whatsapp|slack|discord|word|search|the\s+\w+)\b"
+                r"|\band\s+(?:then|press|hit|click|send|save|submit|open|close)\b",
+                body,
+                flags=re.IGNORECASE,
+            )
         )
+        if body and not looks_compound:
+            return LocalCommandResult(
+                handled=True,
+                reply="Typed.",
+                actions=[AgentAction(action="type", text=body)],
+            )
 
     return LocalCommandResult(handled=False)

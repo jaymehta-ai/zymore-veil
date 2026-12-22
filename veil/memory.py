@@ -90,22 +90,19 @@ class AgentMemoryStore:
         self._seq_counter = 0
         self._init_db()
 
-    def _surreal_url(self) -> tuple[str, Path | None]:
+    def _surreal_url(self) -> str:
+        """Return an absolute SurrealKV URI (no process-wide os.chdir needed)."""
         if self.in_memory:
-            return "mem://", None
+            return "mem://"
         self.db_dir.mkdir(parents=True, exist_ok=True)
-        resolved = self.db_dir.resolve()
-        return f"surrealkv://{resolved.name}", resolved.parent
+        return f"surrealkv://{self.db_dir.resolve().as_posix()}"
 
     def _init_db(self) -> None:
         with self._lock:
-            prev_cwd = Path.cwd()
             try:
                 from surrealdb import Surreal
 
-                url, chdir_target = self._surreal_url()
-                if chdir_target is not None:
-                    os.chdir(chdir_target)
+                url = self._surreal_url()
                 db = Surreal(url)
                 db.use("veil", "jarvis_memory")
                 db.query(
@@ -122,11 +119,6 @@ class AgentMemoryStore:
             except Exception:
                 self._db = None
                 self.backend_name = "in_memory_fallback"
-            finally:
-                try:
-                    os.chdir(prev_cwd)
-                except OSError:
-                    pass
 
     def close(self) -> None:
         with self._lock:
@@ -199,10 +191,19 @@ class AgentMemoryStore:
 
         return RecordID(table, key)
 
-    def upsert_fact(self, fact_key: str, content: str, category: str = "fact", source_thread: str = "") -> None:
-        clean = (content or "").strip()
-        if not clean:
+    def upsert_fact(
+        self,
+        fact_key: str,
+        content: str,
+        category: str = "fact",
+        source_thread: str = "",
+        redact: bool = True,
+    ) -> None:
+        raw = (content or "").strip()
+        if not raw:
             return
+        # Never redact explicit user profile records (where email/phone are intentional autofill fields).
+        clean = redact_pii(raw) if (redact and category != "profile") else raw
         key = _slug_id(fact_key)
         vec = embed_text(clean)
         now = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -308,11 +309,12 @@ class AgentMemoryStore:
         active_window: str = "",
         redact: bool = True,
     ) -> str:
-        tid = thread_id or self.new_thread(prompt[:48])
         clean_p = redact_pii(prompt) if redact else prompt
         clean_r = redact_pii(reply) if redact else reply
         clean_win = redact_pii(active_window) if redact else active_window
         acts = [redact_pii(a) if redact else a for a in (actions or [])]
+        # Create the thread AFTER redacting prompt so secrets never leak into thread titles.
+        tid = thread_id or self.new_thread(clean_p[:48])
         summary_text = f"User: {clean_p}\nAssistant: {clean_r}" + (
             f"\nActions: {', '.join(acts[:8])}" if acts else ""
         )

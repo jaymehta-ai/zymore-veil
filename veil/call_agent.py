@@ -90,6 +90,11 @@ def decode_audio_to_wav16k(audio_bytes: bytes, mime: str = "") -> bytes:
                     arr = out.to_ndarray().reshape(-1)
                     if arr.size:
                         pcm_parts.append(arr)
+            # Flush buffered samples from the resampler so short utterances aren't clipped.
+            for out in resampler.resample(None):
+                arr = out.to_ndarray().reshape(-1)
+                if arr.size:
+                    pcm_parts.append(arr)
         if not pcm_parts:
             return b""
         pcm = np.concatenate(pcm_parts).astype(np.int16)
@@ -203,27 +208,56 @@ class CallVeilClient:
                     json={"device": dev, "secret": sec, "reason": msg, "mode": effective_mode},
                 )
             data = resp.json() if resp.status_code == 200 else {"ok": False, "status": resp.status_code}
+            if resp.status_code in (401, 403):
+                return {
+                    "ok": False,
+                    "channel": "callveil",
+                    "mode": effective_mode,
+                    "notified": 0,
+                    "message": "CallVeil pairing secret mismatch — re-pair your phone from Settings -> CallVeil.",
+                }
+            if data.get("suppressed"):
+                return {
+                    "ok": False,
+                    "channel": "suppressed",
+                    "mode": "off",
+                    "notified": 0,
+                    "message": "Phone notifications are muted on your CallVeil app.",
+                }
             if data.get("ok"):
+                notified = int(data.get("notified") or 0)
+                if notified <= 0:
+                    return {
+                        "ok": False,
+                        "channel": "callveil",
+                        "mode": effective_mode,
+                        "notified": 0,
+                        "message": "No phone is connected to CallVeil right now — open the CallVeil app on your phone first.",
+                    }
                 verb = "Notified" if effective_mode == "notify" else "Ringing"
                 return {
                     "ok": True,
                     "channel": "callveil",
                     "mode": effective_mode,
-                    "notified": int(data.get("notified") or 0),
+                    "notified": notified,
                     "message": f"{verb} your CallVeil app ({msg}).",
                 }
         except Exception as exc:
             # Fall back to local chime if offline
             if effective_mode == "ring":
                 play_ring_chime(cycles=2)
-            return {"ok": False, "channel": "local_ring", "message": f"CallVeil unreachable ({exc}); rang locally."}
+            return {"ok": False, "channel": "local_ring", "notified": 0, "message": f"CallVeil unreachable ({exc}); rang locally."}
 
         if effective_mode == "ring":
             play_ring_chime(cycles=2)
-        return {"ok": True, "channel": "local_ring", "message": msg}
+            return {"ok": False, "channel": "local_ring", "notified": 0, "message": "Could not reach your phone on CallVeil; rang locally instead."}
+        return {"ok": False, "channel": "callveil", "notified": 0, "message": f"Phone notification could not be delivered ({msg})."}
 
     def _enqueue(self, payload: dict[str, Any]) -> None:
         with self._ws_lock:
+            # Cap queue length so offline periods never build unbounded stale messages.
+            if len(self._ws_send_queue) >= 64:
+                self._ws_send_queue.pop(0)
             self._ws_send_queue.append(json.dumps(payload))
         loop = getattr(self, "_active_loop", None)
         wake = getattr(self, "_send_wake", None)
@@ -321,6 +355,7 @@ class CallVeilClient:
 
             send_task = asyncio.create_task(_sender())
             bg_tasks: set[asyncio.Task[Any]] = set()
+            call_active = False
             try:
                 async for raw in ws:
                     if self._stop.is_set():
@@ -328,6 +363,8 @@ class CallVeilClient:
                     try:
                         msg = json.loads(raw)
                     except Exception:
+                        continue
+                    if not isinstance(msg, dict):
                         continue
                     mtype = msg.get("type")
                     if mtype == "presence":
@@ -345,15 +382,23 @@ class CallVeilClient:
                             p_box[0] = approved
                             p_evt.set()
                     elif mtype == "control" and self.on_control:
-                        new_state = await asyncio.to_thread(self.on_control, msg)
-                        if isinstance(new_state, dict):
-                            self._enqueue({"type": "pc_state", **new_state})
+                        try:
+                            new_state = await asyncio.to_thread(self.on_control, msg)
+                            if isinstance(new_state, dict):
+                                self._enqueue({"type": "pc_state", **new_state})
+                        except Exception:
+                            pass
                     elif mtype == "call_start":
-                        play_ring_chime(cycles=1)
+                        call_active = True
+                        # Never block the asyncio WS event loop with synchronous audio playback.
+                        t_chime = asyncio.create_task(asyncio.to_thread(play_ring_chime, 1))
+                        bg_tasks.add(t_chime)
+                        t_chime.add_done_callback(bg_tasks.discard)
                         if self.on_call_state:
                             self.on_call_state(True, "Phone connected on CallVeil")
                         self._enqueue({"type": "call_accepted"})
                     elif mtype == "call_end":
+                        call_active = False
                         if self.on_call_state:
                             self.on_call_state(False, "CallVeil ended")
                     elif mtype == "voice_text" and self.on_voice_text:
@@ -366,7 +411,10 @@ class CallVeilClient:
                         b64 = str(msg.get("audio_b64") or "")
                         mime = str(msg.get("mime") or "audio/webm")
                         if b64:
-                            raw_audio = base64.b64decode(b64)
+                            try:
+                                raw_audio = base64.b64decode(b64)
+                            except Exception:
+                                continue
                             t = asyncio.create_task(_handle_voice_audio(raw_audio, mime))
                             bg_tasks.add(t)
                             t.add_done_callback(bg_tasks.discard)
@@ -374,6 +422,18 @@ class CallVeilClient:
                 self._active_ws = None
                 self._active_loop = None
                 self._send_wake = None
+                with self._ws_lock:
+                    self._ws_send_queue.clear()
+                    # Unblock any pending phone approvals cleanly on disconnect instead of hanging 120s.
+                    for _, (p_evt, p_box) in list(self._pending_approvals.items()):
+                        p_box[0] = False
+                        p_evt.set()
+                    self._pending_approvals.clear()
+                if call_active and self.on_call_state:
+                    try:
+                        self.on_call_state(False, "CallVeil disconnected")
+                    except Exception:
+                        pass
                 for t in list(bg_tasks):
                     t.cancel()
                 send_task.cancel()

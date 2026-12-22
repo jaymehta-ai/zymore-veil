@@ -91,14 +91,10 @@ def cleanup_dictation(text: str, active_window: str = "") -> str:
     return cleaned
 
 
+# Known Whisper silence-hallucination artifacts (YouTube outro/subtitle noise only — never block real replies like "thank you" or "bye").
 _HALLUCINATION_PHRASES = {
     "thanks for watching",
     "thank you for watching",
-    "thank you",
-    "thanks",
-    "you",
-    "bye",
-    "bye bye",
     "subscribe",
     "like and subscribe",
     "see you next time",
@@ -109,14 +105,16 @@ _HALLUCINATION_PHRASES = {
 
 
 def _is_whisper_hallucination(text: str) -> bool:
+    """Filter out known Whisper silence artifacts while preserving non-Latin scripts and valid short replies."""
     import re
 
-    norm = re.sub(r"[^a-z0-9\s]", "", (text or "").lower()).strip()
+    # Keep Unicode word characters so Hindi, Japanese, Korean, Arabic, etc. are never dropped!
+    norm = re.sub(r"[^\w\s]", "", (text or "").lower(), flags=re.UNICODE).strip()
     if not norm:
         return True
     if norm in _HALLUCINATION_PHRASES:
         return True
-    # Repeated single-word loops like "you you you" or "thank you thank you"
+    # Repeated single-word loops like "you you you"
     words = norm.split()
     if len(words) >= 3 and len(set(words)) == 1:
         return True

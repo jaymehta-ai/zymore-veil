@@ -56,11 +56,12 @@ class ApprovalDialog(QDialog):
         buttons.addStretch()
         cancel_btn = QPushButton("Don't Allow")
         cancel_btn.setObjectName("cancel")
+        # Default to Don't Allow so an accidental Enter press never approves a risky action.
+        cancel_btn.setDefault(True)
         cancel_btn.clicked.connect(self.reject)
 
         allow_btn = QPushButton("Allow")
         allow_btn.setObjectName("allow")
-        allow_btn.setDefault(True)
         allow_btn.clicked.connect(self.accept)
 
         buttons.addWidget(cancel_btn)

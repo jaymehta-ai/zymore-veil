@@ -390,6 +390,13 @@ class TextToSpeech:
         except Exception:
             pass
         try:
+            # Abort any active streaming OutputStream immediately for instant barge-in.
+            active_stream = getattr(self, "_active_stream", None)
+            if active_stream is not None:
+                try:
+                    active_stream.abort()
+                except Exception:
+                    pass
             import sounddevice as sd
 
             sd.stop()
@@ -427,14 +434,23 @@ class TextToSpeech:
         played_any = False
         sr = max(8000, int(sample_rate or 24000))
         with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as stream:
-            for chunk in chunks_iter:
-                if self._is_stale(seq):
-                    return played_any
-                if chunk is None or len(chunk) == 0:
-                    continue
-                arr = np.asarray(chunk, dtype=np.float32).reshape(-1, 1)
-                stream.write(arr)
-                played_any = True
+            self._active_stream = stream
+            try:
+                for chunk in chunks_iter:
+                    if self._is_stale(seq):
+                        return True
+                    if chunk is None or len(chunk) == 0:
+                        continue
+                    arr = np.asarray(chunk, dtype=np.float32).reshape(-1, 1)
+                    try:
+                        stream.write(arr)
+                    except Exception:
+                        if self._is_stale(seq):
+                            return True
+                        raise
+                    played_any = True
+            finally:
+                self._active_stream = None
         return played_any
 
     def _run_worker(self) -> None:
@@ -494,8 +510,14 @@ class TextToSpeech:
                 else:
                     self._speak_sapi(text, seq)
             finally:
-                # Only clear UI speaking state if a newer utterance hasn't already superseded this one.
-                if seq == self._utterance_seq and self.on_speaking_change:
+                # Only clear UI speaking state when no more streamed clauses for this utterance remain queued.
+                has_more_same_seq = False
+                try:
+                    with self._queue.mutex:
+                        has_more_same_seq = any(isinstance(q, tuple) and q[0] == seq for q in self._queue.queue)
+                except Exception:
+                    pass
+                if seq == self._utterance_seq and not has_more_same_seq and self.on_speaking_change:
                     self.on_speaking_change(False, "")
 
     def _speak_elevenlabs(self, text: str, seq: int) -> bool:
@@ -772,6 +794,16 @@ class TextToSpeech:
         pcm_q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=48)
         err_box: list[BaseException] = []
 
+        def _put_safe(item: np.ndarray | None) -> bool:
+            """Enqueue PCM without deadlocking if the consumer exited early on barge-in."""
+            while not self._is_stale(seq):
+                try:
+                    pcm_q.put(item, timeout=0.15)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
         def _producer() -> None:
             codec = av.CodecContext.create("mp3", "r")
             resampler = av.audio.resampler.AudioResampler(format="flt", layout="mono", rate=24000)
@@ -797,34 +829,49 @@ class TextToSpeech:
                                         continue
                                     arr = arr[max(0, int(nz[0]) - 240) :]
                                     trimmed_head = True
-                                pcm_q.put(arr)
+                                if not _put_safe(arr):
+                                    return
                 # Flush remaining decoder frames
                 for frame in codec.decode(None):
                     for out in resampler.resample(frame):
                         arr = out.to_ndarray().reshape(-1).astype(np.float32)
-                        if arr.size:
-                            pcm_q.put(arr)
+                        if arr.size and not _put_safe(arr):
+                            return
 
             try:
                 asyncio.run(_run())
             except BaseException as exc:
                 err_box.append(exc)
             finally:
-                pcm_q.put(None)
+                try:
+                    pcm_q.put(None, timeout=0.1)
+                except queue.Full:
+                    pass
 
         prod = threading.Thread(target=_producer, daemon=True)
         prod.start()
         played_any = False
         with sd.OutputStream(samplerate=24000, channels=1, dtype="float32") as stream:
-            while not self._is_stale(seq):
-                try:
-                    chunk = pcm_q.get(timeout=0.05)
-                except queue.Empty:
-                    continue
-                if chunk is None:
-                    break
-                stream.write(chunk.reshape(-1, 1))
-                played_any = True
+            self._active_stream = stream
+            try:
+                while not self._is_stale(seq):
+                    try:
+                        chunk = pcm_q.get(timeout=0.05)
+                    except queue.Empty:
+                        continue
+                    if chunk is None:
+                        break
+                    try:
+                        stream.write(chunk.reshape(-1, 1))
+                    except Exception:
+                        if self._is_stale(seq):
+                            return True
+                        raise
+                    played_any = True
+            finally:
+                self._active_stream = None
+        if self._is_stale(seq):
+            return True
         return played_any and not err_box
 
     def _speak_edge_with_fallback(self, text: str, seq: int) -> bool:

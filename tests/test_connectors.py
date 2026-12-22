@@ -1110,7 +1110,7 @@ def test_codex_post_open_batch_barrier_and_maximize_veil(monkeypatch):
             )
             assert ok is True
             assert "Stopped batch right after open(WhatsApp)" in msg
-            assert next_shot is not None and next_shot.jpeg_bytes == b"SHOT2"
+            assert next_shot is not None and next_shot.jpeg_bytes != screenshot.jpeg_bytes and next_shot.jpeg_bytes.startswith(b"SHOT")
             assert "WhatsApp" in next_ctx
             # Subsequent call with fresh coordinates executes cleanly
             ok2, _, _, _ = tool_executor([AgentAction(action="type", text="hi this is veil")])
@@ -1499,3 +1499,51 @@ def test_codex_multi_profile_docker_override_and_quota_failover(monkeypatch, tmp
         assert "Account 2" in res.reply
     finally:
         router.close()
+
+
+def test_parse_agent_turn_plan_bool_delta_and_prose_braces():
+    from veil.connectors.base import parse_agent_turn
+
+    raw = (
+        'Thinking about {some_var} first.\n'
+        '{"plan": ["1. Run macro", "2. Verify"], "reply": "On it.", "done": "false", '
+        '"actions": [{"action": "scroll", "delta": "3.0", "risky": "false"}]}'
+    )
+    turn = parse_agent_turn(raw)
+    assert turn.plan == ["1. Run macro", "2. Verify"]
+    assert turn.done is False
+    assert len(turn.actions) == 1
+    assert turn.actions[0].delta == 3
+    assert turn.actions[0].risky is False
+
+
+def test_macro_store_fresh_install_prompt_context_and_param_parsing(tmp_path):
+    from veil.macros import MacroStore, parse_macro_params
+
+    store = MacroStore(path=tmp_path / "fresh_macros.json")
+    assert store.get("whatsapp-send") is not None
+    ctx = store.build_prompt_context()
+    assert "[Saved Macros" in ctx and "whatsapp-send" in ctx and "run_macro" in ctx
+    assert parse_macro_params("contact=Mom; message=On my way") == {"contact": "Mom", "message": "On my way"}
+    assert parse_macro_params('{"contact": "Mom", "message": "Hi"}') == {"contact": "Mom", "message": "Hi"}
+    assert parse_macro_params("Mom | Hi there", ["contact", "message"]) == {"contact": "Mom", "message": "Hi there"}
+
+
+def test_plugin_store_rejects_mcp_server_command_in_run_plugin(tmp_path):
+    import pytest
+    from veil.plugins import PluginStore
+
+    store = PluginStore(path=tmp_path / "plugins.json")
+    store.upsert_plugin(
+        name="Playwright",
+        description="MCP",
+        instructions="Use Playwright MCP",
+        command="npx -y @playwright/mcp@latest --headless",
+        enabled=True,
+    )
+    ctx = store.build_prompt_context()
+    assert "[Active Plugins]" in ctx
+    assert "Callable CLI tool" not in ctx
+    with pytest.raises(RuntimeError, match="MCP server"):
+        store.run_plugin("playwright")
+

@@ -54,12 +54,16 @@ class MCPBridgeServer:
                     self.end_headers()
                     return
                 auth = self.headers.get("Authorization", "")
-                if auth != f"Bearer {bridge._token}":
+                if not secrets.compare_digest(auth, f"Bearer {bridge._token}"):
                     self.send_response(401)
                     self.end_headers()
                     return
                 try:
                     length = int(self.headers.get("Content-Length", "0") or 0)
+                    if length < 0 or length > 16 * 1024 * 1024:
+                        self.send_response(413)
+                        self.end_headers()
+                        return
                     raw = self.rfile.read(length)
                     req = json.loads(raw.decode("utf-8"))
                     method = str(req.get("method") or "")

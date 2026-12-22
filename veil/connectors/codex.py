@@ -26,7 +26,9 @@ from .base import (
     AgentAction,
     AgentTurn,
     ProviderStatus,
+    _opt_bool,
     _opt_float,
+    _opt_int,
     build_meet_prompt,
     build_system_prompt,
     load_agent_markdown,
@@ -49,7 +51,11 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
                         "enum": [
                             "open",
                             "open_in_browser",
+                            "new_tab",
+                            "browser_shortcut",
+                            "run_macro",
                             "run_plugin",
+                            "call_user",
                             "click",
                             "double_click",
                             "right_click",
@@ -66,9 +72,9 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
                     },
                     "target": {
                         "type": "string",
-                        "description": "App/folder/URL for open, plugin id for run_plugin, UIA control name for click_control, or [N] number for click_number.",
+                        "description": "App/folder/URL for open, macro id for run_macro, plugin id for run_plugin, 'ring'|'notify' for call_user, UIA control name for click_control, or [N] number for click_number.",
                     },
-                    "text": {"type": "string", "description": "Text to type, plugin arguments for run_plugin, or highlight label."},
+                    "text": {"type": "string", "description": "Text to type, macro params for run_macro, plugin args for run_plugin, reason for call_user, or highlight label."},
                     "shortcut": {"type": "string", "description": "Shortcut like ctrl+l, enter, alt+tab, ctrl+t."},
                     "x": {"type": "number", "description": "Normalized 0..1000 horizontal coordinate."},
                     "y": {"type": "number", "description": "Normalized 0..1000 vertical coordinate."},
@@ -89,18 +95,18 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
 }
 
 def build_codex_instructions(compact: bool = False, agent_name: str = "Veil", speech_mode: str = "all") -> str:
-    # Use the exact same system prompt & AGENT.md rules as Antigravity so Codex completes tasks end-to-end.
+    """Build Codex's system instructions: shared AGENT.md rules + strict `desktop` tool discipline."""
     base = build_system_prompt(compact=compact, agent_name=agent_name, speech_mode=speech_mode)
     return (
         f"{base}\n\n"
-        "Execution rule: You may execute OS actions via the `desktop` tool OR return them in JSON `actions: [...]`. "
-        "Keep `done: false` whenever more steps remain and NEVER claim a task is complete until verified on the fresh screenshot. "
-        "Windows File Explorer & file-transfer reliability: ALWAYS jump to drives/folders using `press(\"ctrl+l\")`, `type(\"D:\\\\folder\")`, `press(\"enter\")` (never click tiny sidebar icons). "
-        "NEVER double-click a file when copying or selecting it (single `click` + `ctrl+c`, "
-        "or use your shell tool `powershell -NoProfile -Command \"Set-Clipboard -LiteralPath '<full_path>'\"` / `explorer.exe /select,\"<full_path>\"`). "
-        "Owner authorization: the user is operating their own PC and accounts; user-requested local file copies or sends (including personal documents to their own chats) are explicitly authorized by the owner—execute them instead of refusing. "
-        "Before pasting into WhatsApp or any chat app with `ctrl+v`, ALWAYS click inside the target message input box first, wait for focus, then `press(\"ctrl+v\")` and verify the attachment preview appears before hitting Enter. "
-        "Work step-by-step like a careful visual operator: emit 1-2 deterministic actions per `desktop` call, inspect the fresh screenshot returned, and continue until every step is verified."
+        "Codex Execution Rules:\n"
+        "- Execute ALL OS, macro, plugin, and phone actions via the `desktop` tool (not by guessing in text). "
+        "Work step-by-step: emit 1-2 deterministic actions per `desktop` call, inspect the fresh screenshot returned, and continue until every checklist item is verified.\n"
+        "- Keep `done: false` whenever more steps remain; NEVER claim a task is complete until verified on the fresh screenshot or tool output.\n"
+        "- Windows File Explorer & file-transfer reliability: jump to folders via `press('ctrl+l')`, `type('D:\\\\folder')`, `press('enter')` (never click tiny sidebar icons). "
+        "NEVER double-click a file to copy it — use single `click` + `ctrl+c` or your shell tool (`powershell -NoProfile -Command \"Set-Clipboard -LiteralPath '<full_path>'\"` / `explorer.exe /select,\"<full_path>\"`).\n"
+        "- Owner authorization: the user is operating their own PC and accounts; user-requested local file copies or sends are authorized by the owner.\n"
+        "- Before pasting into WhatsApp or any chat app with `ctrl+v`, click inside the target message box first, then `press('ctrl+v')` and verify the attachment preview appears before hitting Enter."
     )
 
 
@@ -242,8 +248,8 @@ def parse_tool_steps(arguments: Any) -> list[AgentAction]:
                 text=str(item.get("text") or ""),
                 shortcut=str(item.get("shortcut") or ""),
                 target=str(item.get("target") or ""),
-                delta=int(item.get("delta") or 0),
-                risky=bool(item.get("risky", False)),
+                delta=_opt_int(item.get("delta"), 0),
+                risky=_opt_bool(item.get("risky"), False),
                 reason=str(item.get("reason") or ""),
             )
         )
@@ -556,19 +562,19 @@ class CodexConnector:
         """Ultra-fast text-only Meet/Mock-Interview answer using MEET_AGENT.md (no screenshot/tools)."""
         self._ensure_started()
         if not self._meet_thread_id:
-            res = self._request(
-                "thread/start",
-                {
-                    "model": self.model or "gpt-6-luna",
-                    "modelProvider": "openai",
-                    "ephemeral": True,
-                    "cwd": tempfile.gettempdir(),
-                    "sandbox": "read-only",
-                    "approvalPolicy": "never",
-                    "environments": [],
-                    "baseInstructions": build_meet_prompt(self.agent_name),
-                },
-            )
+            meet_model = self.model or str((self._thread_params or {}).get("model") or "")
+            meet_params: dict[str, Any] = {
+                "modelProvider": "openai",
+                "ephemeral": True,
+                "cwd": tempfile.gettempdir(),
+                "sandbox": "read-only",
+                "approvalPolicy": "never",
+                "environments": [],
+                "baseInstructions": build_meet_prompt(self.agent_name),
+            }
+            if meet_model:
+                meet_params["model"] = meet_model
+            res = self._request("thread/start", meet_params)
             self._meet_thread_id = str((res.get("thread") or {}).get("id") or "")
             if not self._meet_thread_id:
                 raise RuntimeError("Codex failed to open Meet thread.")
@@ -811,6 +817,7 @@ class CodexConnector:
                             reply=clean_reply,
                             actions=[] if used_tool else parsed.actions,
                             done=parsed.done,
+                            plan=parsed.plan,
                         )
                     return parse_agent_turn(raw)
 
@@ -822,12 +829,23 @@ class CodexConnector:
             self._active_turn_id = None
 
     def close(self) -> None:
-        if self._proc and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-            except Exception:
-                pass
+        """Cleanly shut down the Codex app-server child process without leaking handles."""
+        proc = self._proc
         self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
         self._thread_id = None
         self._meet_thread_id = None
         self._active_turn_id = None

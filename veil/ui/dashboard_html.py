@@ -1177,7 +1177,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
 
   function esc(s) {
-    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // Safe escaping for strings embedded inside single-quoted JS inline onclick handlers (handles Windows '\\' paths).
+  function escJs(s) {
+    return esc(
+      String(s || '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+    );
   }
 
   function applyUiStyle(style) {
@@ -1555,9 +1571,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       list.innerHTML = arr.map(p => {
         const segs = String(p).replace(/\\+/g, '/').split('/').filter(Boolean);
         const shortName = segs.length ? segs[segs.length - 1] : p;
-        const esc = String(p).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
         const check = p === clean ? '✓' : '';
-        return `<button class="pop-item" onclick="selectWorkspaceFolder('${esc}')"><span>📁 ${shortName}</span><span class="pop-meta">${check}</span></button>`;
+        return `<button class="pop-item" onclick="selectWorkspaceFolder('${escJs(p)}')"><span>📁 ${esc(shortName)}</span><span class="pop-meta">${check}</span></button>`;
       }).join('');
     }
   }

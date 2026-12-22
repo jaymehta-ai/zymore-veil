@@ -183,6 +183,7 @@ class AgentRouter:
         self.plugin_store = plugin_store
         self.internal_browser = internal_browser
         self.macro_store = macro_store
+        self.callveil: Any = None
         self.step_callback = step_callback
         self.cdp = cdp_client or CDPClient(port=getattr(config, "cdp_port", 9222))
         self.memory = memory_store or AgentMemoryStore()
@@ -213,12 +214,25 @@ class AgentRouter:
         self._antigravity: AntigravityConnector | None = None
 
     def update_config(self, config: VeilConfig) -> None:
+        """Apply updated VeilConfig to the router, active CLI connectors, and live frame stream."""
         self.config = config
         self.cdp.port = int(getattr(config, "cdp_port", 9222) or 9222)
+        ws_dir = (getattr(config, "workspace_dir", "") or "").strip()
         if self._codex is not None:
             self._codex.low_token = config.low_token_mode
             self._codex.agent_name = config.agent_name
             self._codex.model = config.model
+            self._codex.speech_mode = getattr(config, "speech_mode", "all")
+            self._codex.permission_mode = self._effective_permission_mode()
+            self._codex.workspace_dir = ws_dir
+        if self._antigravity is not None:
+            self._antigravity.low_token = config.low_token_mode
+            self._antigravity.agent_name = config.agent_name
+            self._antigravity.model = config.model
+            self._antigravity.speech_mode = getattr(config, "speech_mode", "all")
+            self._antigravity.permission_mode = self._effective_permission_mode()
+            self._antigravity.effort = getattr(config, "thinking_effort", "medium")
+            self._antigravity.workspace_dir = ws_dir
         buf = getattr(self, "_frame_stream", None)
         stream_on = bool(getattr(config, "continuous_screen_stream", False) or getattr(config, "agent_mode", False))
         if stream_on and bool(getattr(config, "share_screen_in_conversation", True)):
@@ -379,18 +393,24 @@ class AgentRouter:
             pass
 
     def cancel_active(self) -> None:
+        """Request immediate cancellation across both Codex and Antigravity active turns."""
         self._cancel_requested = True
         if self._codex is not None:
             self._codex.interrupt()
+        if self._antigravity is not None:
+            self._antigravity.interrupt()
 
     def clear_numbered_controls(self) -> None:
         self._last_numbered_controls = []
         self._last_numbered_ts = 0.0
 
     def warmup(self) -> None:
+        """Pre-warm the active CLI connector in the background so the first command is snappy."""
         pref = self.config.provider.lower().strip()
         if pref in {"auto", "codex"}:
             self._get_codex().warmup()
+        if pref == "antigravity":
+            self._get_antigravity().warmup()
 
     def _effective_permission_mode(self) -> str:
         mode = (getattr(self.config, "permission_mode", "") or "").lower().strip()
@@ -528,7 +548,13 @@ class AgentRouter:
             plugin_ctx = self.plugin_store.build_prompt_context()
             if plugin_ctx:
                 ctx.append({"role": "system", "content": plugin_ctx})
-        if getattr(self.config, "enable_cdp", True) and not self._is_browser_control_allowed():
+        if self.macro_store is not None and hasattr(self.macro_store, "build_prompt_context"):
+            macro_ctx = self.macro_store.build_prompt_context()
+            if macro_ctx:
+                ctx.append({"role": "system", "content": macro_ctx})
+        exec_mode = str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").strip().lower()
+        share_on = bool(getattr(self.config, "share_screen_in_conversation", True)) and exec_mode != "offline"
+        if share_on and getattr(self.config, "enable_cdp", True) and not self._is_browser_control_allowed():
             cdp_dom = self.cdp.dom_summary(max_items=32)
             if cdp_dom:
                 dom_items = ", ".join((cdp_dom.get("items") or [])[:24])
@@ -1273,8 +1299,10 @@ class AgentRouter:
             if is_pure_call:
                 from ..call_agent import CallVeilClient
 
-                res = CallVeilClient(self.config).ring_phone("Veil is calling you", mode="ring")
-                reply = "Calling your phone now." if res.get("ok", True) else str(res.get("message") or "Couldn't reach your phone right now.")
+                cv = self.callveil if self.callveil is not None else CallVeilClient(self.config)
+                res = cv.ring_phone("Veil is calling you", mode="ring")
+                delivered = bool(res.get("ok")) and int(res.get("notified", 1) or 0) > 0
+                reply = "Calling your phone now." if delivered else str(res.get("message") or "Couldn't reach your phone right now.")
                 self._record_history(cmd_text, reply)
                 self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(ring)"])
                 return ExecutionResult(reply=reply)
@@ -1283,8 +1311,10 @@ class AgentRouter:
             if is_pure_call:
                 from ..call_agent import CallVeilClient
 
-                res = CallVeilClient(self.config).ring_phone("Notification from Veil", mode="notify")
-                reply = "Sent a notification to your phone." if res.get("ok", True) else str(res.get("message") or "Couldn't send the phone notification.")
+                cv = self.callveil if self.callveil is not None else CallVeilClient(self.config)
+                res = cv.ring_phone("Notification from Veil", mode="notify")
+                delivered = bool(res.get("ok")) and int(res.get("notified", 1) or 0) > 0
+                reply = "Sent a notification to your phone." if delivered else str(res.get("message") or "Couldn't send the phone notification.")
                 self._record_history(cmd_text, reply)
                 self._save_activity(source, "CallVeil", cmd_text, reply, ["veil_call_user(notify)"])
                 return ExecutionResult(reply=reply)
@@ -1406,19 +1436,8 @@ class AgentRouter:
         max_ctrl: int,
         steps: int,
     ) -> ExecutionResult:
-        last_reply = ""
-        last_shot_b64 = ""
-        executed_labels: list[str] = []
-        recorded_dicts: list[dict[str, Any]] = []
-        highlight: tuple[int, int, int, int, str] | None = None
-        pending_zoom_shot: ScreenShot | None = None
-        step_feedback: str = ""
         needs_action = _looks_like_action_request(cmd_text)
         multi_step = _is_multi_step_task(cmd_text)
-        multi_step_retries = 0
-        empty_action_retries = 0
-        prev_uia_win = ""
-        prev_uia_ctrls: list[UIAControl] | None = None
         use_delta = bool(getattr(self.config, "delta_uia_trees", True))
         self._active_task_seq += 1
         task_id = f"task-{self._active_task_seq}"
@@ -1444,8 +1463,6 @@ class AgentRouter:
             "total_ms": 0.0,
             "stream_error": "",
         }
-        prev_turn_sig: tuple[str, ...] | None = None
-        stagnant_turns = 0
         had_on_progress = hasattr(provider, "on_progress")
         prev_on_progress = getattr(provider, "on_progress", None)
         if had_on_progress and self.status_callback is not None:
@@ -1649,11 +1666,6 @@ class AgentRouter:
                     )
                 else:
                     ctx = "Text-only fast turn (no screenshot attached; answer directly in JSON reply with actions=[] unless an OS action is strictly required)."
-                if source in {"Voice", "CallVeil"}:
-                    ctx = (
-                        "[Live Spoken Conversation — respond naturally and crisply like a human talking out loud; "
-                        "never repeat the user's request, no markdown/URLs, no robotic sign-offs.]\n" + ctx
-                    )
             if step_feedback:
                 ctx = f"SELF-VERIFICATION: {step_feedback}\n\n{ctx}"
                 step_feedback = ""
@@ -1661,8 +1673,6 @@ class AgentRouter:
                 personal_ctx = self.config.format_personal_context()
                 if personal_ctx:
                     ctx = f"{personal_ctx}\n\n{ctx}"
-            if step_idx == 0 and isinstance(provider, CodexConnector) and hasattr(provider, "reset_thread"):
-                provider.reset_thread()
             if step_idx == 0:
                 ws_dir = (getattr(self.config, "workspace_dir", "") or "").strip()
                 if ws_dir:
@@ -1673,12 +1683,24 @@ class AgentRouter:
                         "never repeat the user's request back, no markdown/URLs, no robotic sign-offs.]\n\n" + ctx
                     )
                 ext_plugins = []
-                if getattr(self, "plugins", None) is not None:
+                if self.plugin_store is not None:
                     try:
-                        ext_plugins = [p.name for p in self.plugins.list_enabled() if getattr(p, "name", "")]
+                        ext_plugins = [p.name for p in self.plugin_store.enabled_plugins() if getattr(p, "name", "")]
                     except Exception:
                         ext_plugins = []
-                ext_txt = f" | Enabled plugins: {', '.join(ext_plugins)}" if ext_plugins else ""
+                attached_mcps: list[str] = []
+                try:
+                    from ..mcp_installer import list_attached_mcps
+
+                    attached_mcps = list_attached_mcps()
+                except Exception:
+                    attached_mcps = []
+                ext_parts: list[str] = []
+                if ext_plugins:
+                    ext_parts.append(f"Enabled plugins: {', '.join(ext_plugins)}")
+                if attached_mcps:
+                    ext_parts.append(f"Attached external MCP servers: {', '.join(attached_mcps)}")
+                ext_txt = (" | " + " | ".join(ext_parts)) if ext_parts else ""
                 if mcp_active:
                     if exec_mode == "offline":
                         ctx = (
@@ -1726,18 +1748,28 @@ class AgentRouter:
                     f"NEVER say a message was sent or task finished if you only opened the app.\n\n{ctx}"
                 )
 
+            _NON_GUI_ACTIONS = {"call_user", "run_plugin", "run_macro"}
+
             if isinstance(provider, CodexConnector):
                 codex_did_act = False
                 codex_all_ok = True
+                # Persist live screen/UIA/window state across consecutive `desktop` calls in this turn!
+                live_shot = shot
+                live_controls = controls
+                live_title = win_title
+                live_sig = _shot_signature(shot)
 
                 def _codex_exec(actions: list[AgentAction]) -> tuple[bool, str, ScreenShot | None, str]:
                     nonlocal highlight, last_shot_b64, codex_did_act, codex_all_ok, last_veil_cursor
+                    nonlocal live_shot, live_controls, live_title, live_sig
                     if not share_screen:
-                        return False, "Screen Share is OFF (CLI-only mode). Answer directly without desktop GUI actions.", None, ""
+                        actions = [a for a in actions if a.action in _NON_GUI_ACTIONS]
+                        if not actions:
+                            return False, "Screen Share is OFF (CLI-only mode). Only call_user/run_plugin/run_macro are allowed.", None, ""
                     summaries: list[str] = []
-                    cur_shot = shot
-                    cur_controls = controls
-                    cur_title = win_title
+                    cur_shot = live_shot
+                    cur_controls = live_controls
+                    cur_title = live_title
                     need_fresh_visual = False
                     paused_reason = ""
                     batch_cap = 4 if getattr(self.config, "agent_mode", False) else 8
@@ -1770,8 +1802,8 @@ class AgentRouter:
                                 )
                                 last_veil_cursor = _get_cursor_pos()
                                 summaries.append(msg or f"Executed {act.action}.")
-                                # CRITICAL: Stop blind batching right after launching/opening an app or tab so the AI
-                                # receives a fresh post-launch screenshot + UIA tree before clicking/typing inside it!
+                                # Stop blind batching right after launching/opening an app or tab so Codex
+                                # gets a fresh post-launch screenshot + UIA tree before clicking/typing.
                                 has_more = a_idx + 1 < len(actions)
                                 if act.action in {"open", "open_in_browser", "new_tab"} and (has_more or multi_step or getattr(self.config, "agent_mode", False)):
                                     need_fresh_visual = True
@@ -1791,6 +1823,7 @@ class AgentRouter:
                                 if has_more and act.action in {"click", "click_control", "click_number"}:
                                     time.sleep(0.08)
                                     cur_title, cur_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=cur_shot, timeout_sec=0.18)
+                                    live_title, live_controls = cur_title, cur_controls
                                 elif not has_more and share_screen and act.action in {"click", "double_click", "right_click", "click_control", "click_number", "press", "type"}:
                                     need_fresh_visual = True
                                     time.sleep(0.16)
@@ -1814,12 +1847,18 @@ class AgentRouter:
                             fresh_shot = self._capture_shot()
                             fresh_title, fresh_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=fresh_shot, timeout_sec=0.28)
                             fresh_model_shot = self._prepare_model_shot(fresh_shot, fresh_controls)
+                            fresh_sig = _shot_signature(fresh_shot)
                             last_shot_b64 = fresh_model_shot.jpeg_base64
                             unchanged_note = (
                                 "\n[Screen unchanged — verify target coordinates or use UIA/CDP controls.]"
-                                if not _visual_changed(_shot_signature(shot), _shot_signature(fresh_shot))
+                                if not _visual_changed(live_sig, fresh_sig)
                                 else ""
                             )
+                            # Advance live state so subsequent `desktop` calls in this turn never see stale frames.
+                            live_shot = fresh_shot
+                            live_controls = fresh_controls
+                            live_title = fresh_title
+                            live_sig = fresh_sig
                             fresh_ctx = format_controls_context(
                                 fresh_title,
                                 fresh_controls,
@@ -1862,6 +1901,13 @@ class AgentRouter:
                     perf["first_event_ms"] = provider.last_first_event_ms
                 if turn.reply:
                     last_reply = turn.reply
+                # Safety net: if Codex returned JSON `actions` without calling `desktop`, execute them cleanly!
+                if not codex_did_act and turn.actions:
+                    ok_fb, fb_msg, _, _ = _codex_exec(turn.actions)
+                    if not ok_fb:
+                        codex_all_ok = False
+                    elif fb_msg and not last_reply:
+                        last_reply = fb_msg
                 if needs_action and (not codex_did_act or not codex_all_ok):
                     if empty_action_retries < 1:
                         empty_action_retries += 1
@@ -1877,6 +1923,35 @@ class AgentRouter:
                         continue
                     if not last_reply:
                         last_reply = "I hit a snag trying to do that. Want me to try another way?"
+
+                # Apply the same premature-done multi-step guard to Codex as other providers.
+                only_opened = bool(executed_labels) and all(
+                    lbl.startswith(("open(", "open_in_browser(", "new_tab(")) for lbl in executed_labels
+                )
+                admitted_fail = bool(
+                    re.search(
+                        r"\b(?:couldn't|could not|unable|failed|hasn't been|haven't sent|not attached|didn't attach)\b",
+                        turn.reply or "",
+                        flags=re.IGNORECASE,
+                    )
+                )
+                if (
+                    multi_step
+                    and (only_opened or admitted_fail)
+                    and len(_ACTION_VERB_RE.findall(cmd_text)) >= 3
+                    and turn.done
+                    and multi_step_retries < 2
+                    and step_idx + 1 < steps
+                ):
+                    multi_step_retries += 1
+                    step_feedback = (
+                        f"You returned done=true after only {executed_labels or ['no actions']}, "
+                        f"which does NOT complete the full multi-step goal: '{cmd_text}'. "
+                        f"Inspect this fresh screenshot and execute the NEXT step now."
+                    )
+                    self._emit_step(task_id, task_title, "running", step_idx + 1, steps, "Retrying multi-step path…", task_started)
+                    time.sleep(0.35)
+                    continue
 
                 turn_sig = tuple(executed_labels[actions_before_turn:])
                 if not turn_sig or turn_sig == prev_turn_sig:
@@ -1926,16 +2001,22 @@ class AgentRouter:
                 )
                 continue
 
-            if not share_screen and turn.actions:
+            actions_to_run = (
+                list(turn.actions)
+                if share_screen
+                else [a for a in turn.actions if a.action in _NON_GUI_ACTIONS]
+            )
+            if not share_screen and turn.actions and not actions_to_run:
                 break
             step_errors: list[str] = []
+            tool_outputs: list[str] = []
             cur_shot = shot
             cur_controls = controls
             cur_title = win_title
-            for a_idx, act in enumerate(turn.actions):
+            for a_idx, act in enumerate(actions_to_run):
                 if self._cancel_requested:
                     self._emit_step(task_id, task_title, "cancelled", step_idx + 1, steps, "Stopped by user", task_started)
-                    return ExecutionResult(reply="Stopped.")
+                    return ExecutionResult(reply="Stopped.", perf=_finalize_perf(len(executed_labels)))
                 label = f"{act.action}({act.target or act.shortcut or act.text or act.delta})"
                 executed_labels.append(label)
                 recorded_dicts.append(asdict(act))
@@ -1946,7 +2027,7 @@ class AgentRouter:
                         self._record_history(cmd_text, "Cancelled risky action.")
                         self._save_activity(source, provider.name, cmd_text, "Action cancelled.", executed_labels, last_shot_b64)
                         self._emit_step(task_id, task_title, "cancelled", step_idx + 1, steps, "Action cancelled", task_started)
-                        return ExecutionResult(reply="Action cancelled.")
+                        return ExecutionResult(reply="Action cancelled.", perf=_finalize_perf(len(executed_labels)))
                 if act.action == "zoom" and act.x is not None and act.y is not None and hasattr(cur_shot, "crop_normalized"):
                     pending_zoom_shot = cur_shot.crop_normalized(act.x, act.y, act.w or 260, act.h or 220)
                 elif act.action == "highlight" and act.x is not None and act.y is not None:
@@ -1956,13 +2037,22 @@ class AgentRouter:
                     highlight = (px, py, pw, ph, act.text)
                 else:
                     try:
-                        self._execute_action(act, shot=cur_shot, controls=cur_controls, active_window=cur_title)
+                        out_msg = self._execute_action(act, shot=cur_shot, controls=cur_controls, active_window=cur_title)
+                        if act.action in {"run_plugin", "run_macro"} and out_msg:
+                            tool_outputs.append(f"[{act.action}:{act.target}] {out_msg}")
                         last_veil_cursor = _get_cursor_pos()
-                        if a_idx + 1 < len(turn.actions) and act.action in {"click", "click_control", "click_number", "open"}:
+                        if a_idx + 1 < len(actions_to_run) and act.action in {"click", "click_control", "click_number", "open"}:
                             time.sleep(0.08)
                             cur_title, cur_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=cur_shot, timeout_sec=0.18)
                     except Exception as exc:
                         step_errors.append(str(exc))
+
+            if tool_outputs:
+                joined_out = "\n".join(tool_outputs)
+                if not turn.done:
+                    step_feedback = f"Tool output:\n{joined_out}"
+                elif not last_reply or last_reply == "Done.":
+                    last_reply = joined_out
 
             if step_errors:
                 step_feedback = "; ".join(step_errors) + " (try click(x,y) or shortcut fallback)"
@@ -2086,13 +2176,26 @@ class AgentRouter:
 
             mode_arg = act.target.strip().lower() if act.target else ""
             eff_mode = mode_arg if mode_arg in {"ring", "notify"} else None
-            res = CallVeilClient(self.config).ring_phone(act.text or act.reason or "Veil needs your attention.", mode=eff_mode)
+            cv = self.callveil if self.callveil is not None else CallVeilClient(self.config)
+            res = cv.ring_phone(act.text or act.reason or "Veil needs your attention.", mode=eff_mode)
             return str(res.get("message") or "Called your phone via CallVeil.")
 
         if kind == "run_plugin" and act.target:
             if self.plugin_store is None:
                 raise RuntimeError("No plugin store is attached.")
             return self.plugin_store.run_plugin(act.target, act.text)
+
+        if kind == "run_macro" and act.target:
+            if self.macro_store is None:
+                raise RuntimeError("No macro store is attached.")
+            from ..macros import parse_macro_params
+
+            macro = self.macro_store.get(act.target)
+            if macro is None:
+                raise RuntimeError(f"Saved macro '{act.target}' not found.")
+            params = parse_macro_params(act.text, macro.params)
+            res = self.run_macro_by_id(macro.id, source="Agent", params=params)
+            return res.reply or f"Ran macro '{macro.name}'."
 
         if kind == "new_tab":
             if browser_allowed and browser_visible:

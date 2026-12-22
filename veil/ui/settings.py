@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
@@ -195,13 +195,23 @@ class SettingsDialog(QWidget):
         displays: list[dict] | None = None,
         windows: list[dict] | None = None,
     ) -> None:
+        """Refresh provider/screen/window statuses in the UI without overwriting unsaved form edits."""
         self._statuses = statuses
         if displays is not None:
             self._displays = displays
         if windows is not None:
             self._windows = windows
         if self._page_ready:
-            self._hydrate_ui()
+            payload = {
+                "statuses": [
+                    {"id": s.id, "name": s.name, "available": s.available, "detail": s.detail}
+                    for s in self._statuses
+                ],
+                "displays": self._displays,
+                "windows": self._windows,
+                "target_monitor": self._config.target_monitor,
+            }
+            self.view.page().runJavaScript(f"updateStatuses({json.dumps(payload)})")
 
     def _hydrate_ui(self) -> None:
         payload = {
@@ -266,19 +276,35 @@ class SettingsDialog(QWidget):
             self._hydrate_ui()
 
     def apply_to_config(self) -> VeilConfig:
+        """Build and return an updated VeilConfig copy from the saved Settings form data.
+
+        Returns a new VeilConfig instance (instead of mutating the caller's object in place)
+        so VeilApplication._apply_saved_settings can diff old vs. new STT / CallVeil settings.
+        """
         if not self._saved_data:
-            return self._config
+            return replace(self._config)
         d = self._saved_data
-        self._config.agent_name = str(d.get("agent_name") or "").strip() or "Veil"
-        self._config.user_nickname = str(d.get("user_nickname") or "").strip()
-        self._config.greet_on_start = bool(d.get("greet_on_start", True))
-        self._config.wake_word = str(d.get("wake_word") or "").strip()
-        self._config.wake_word_enabled = bool(d.get("wake_word_enabled", True))
-        self._config.provider = str(d.get("provider") or "auto")
-        self._config.model = str(d.get("model") or "").strip()
-        self._config.api_key = str(d.get("api_key") or "").strip()
+        prev_exec_mode = str(getattr(self._config, "execution_mode", "hybrid") or "hybrid").strip().lower()
+        cfg = replace(self._config)
+
+        # Identity, wake word & conversation mode
+        cfg.agent_name = str(d.get("agent_name") or "").strip() or "Veil"
+        cfg.user_nickname = str(d.get("user_nickname") or "").strip()
+        cfg.greet_on_start = bool(d.get("greet_on_start", True))
+        cfg.wake_word = str(d.get("wake_word") or "").strip()
+        cfg.wake_word_enabled = bool(d.get("wake_word_enabled", True))
+        cfg.conversation_mode = bool(d.get("conversation_mode", True))
+        try:
+            cfg.conversation_timeout_sec = max(30, min(3600, int(d.get("conversation_timeout_sec") or 300)))
+        except (TypeError, ValueError):
+            cfg.conversation_timeout_sec = 300
+
+        # AI provider, model & Codex profiles
+        cfg.provider = str(d.get("provider") or "auto")
+        cfg.model = str(d.get("model") or "").strip()
+        cfg.api_key = str(d.get("api_key") or "").strip()
         if isinstance(d.get("codex_profiles"), list):
-            self._config.codex_profiles = [
+            cfg.codex_profiles = [
                 {
                     "name": str(p.get("name") or "").strip(),
                     "codex_home": str(p.get("codex_home") or "").strip(),
@@ -287,77 +313,89 @@ class SettingsDialog(QWidget):
                 for p in d.get("codex_profiles")
                 if isinstance(p, dict) and str(p.get("name") or "").strip()
             ]
-        self._config.codex_active_profile = str(d.get("codex_active_profile") or "").strip()
-        self._config.codex_command_override = str(d.get("codex_command_override") or "").strip()
-        self._config.codex_auto_failover = bool(d.get("codex_auto_failover", True))
-        self._config.antigravity_mode = str(d.get("antigravity_mode") or "auto")
-        self._config.ollama_url = str(d.get("ollama_url") or "").strip() or "http://127.0.0.1:11434"
-        self._config.ollama_model = str(d.get("ollama_model") or "").strip() or "qwen2.5vl:7b"
-        self._config.low_token_mode = bool(d.get("low_token_mode", True))
+        cfg.codex_active_profile = str(d.get("codex_active_profile") or "").strip()
+        cfg.codex_command_override = str(d.get("codex_command_override") or "").strip()
+        cfg.codex_auto_failover = bool(d.get("codex_auto_failover", True))
+        cfg.antigravity_mode = str(d.get("antigravity_mode") or "auto")
+        cfg.ollama_url = str(d.get("ollama_url") or "").strip() or "http://127.0.0.1:11434"
+        cfg.ollama_model = str(d.get("ollama_model") or "").strip() or "qwen2.5vl:7b"
+
+        # Vision, execution mode & screen capture
+        cfg.low_token_mode = bool(d.get("low_token_mode", True))
         sq = str(d.get("screenshot_quality") or "balanced").lower()
-        self._config.screenshot_quality = sq if sq in {"eco", "balanced", "sharp"} else "balanced"
-        self._config.use_som_overlay = bool(d.get("use_som_overlay", True))
-        self._config.continuous_screen_stream = bool(d.get("continuous_screen_stream", False))
-        self._config.share_screen_in_conversation = bool(d.get("share_screen_in_conversation", True))
-        self._config.stt_engine = str(d.get("stt_engine") or "faster-whisper")
-        self._config.whisper_model = str(d.get("whisper_model") or "base")
-        self._config.whisper_device = str(d.get("whisper_device") or "auto")
+        cfg.screenshot_quality = sq if sq in {"eco", "balanced", "sharp"} else "balanced"
+        cfg.use_som_overlay = bool(d.get("use_som_overlay", True))
+        em = str(d.get("execution_mode") or "hybrid").strip().lower()
+        cfg.execution_mode = em if em in {"hybrid", "streaming", "offline"} else "hybrid"
+        if cfg.execution_mode != prev_exec_mode:
+            # When execution_mode itself changes, sync its companion flags automatically.
+            cfg.share_screen_in_conversation = cfg.execution_mode != "offline"
+            cfg.continuous_screen_stream = cfg.execution_mode == "streaming"
+        else:
+            # Otherwise honor the user's explicit checkboxes (offline always disables screen share).
+            cfg.share_screen_in_conversation = False if cfg.execution_mode == "offline" else bool(d.get("share_screen_in_conversation", True))
+            cfg.continuous_screen_stream = False if cfg.execution_mode == "offline" else bool(d.get("continuous_screen_stream", False))
+
+        # Voice: STT, VAD & TTS
+        cfg.stt_engine = str(d.get("stt_engine") or "faster-whisper")
+        cfg.whisper_model = str(d.get("whisper_model") or "base")
+        cfg.whisper_device = str(d.get("whisper_device") or "auto")
         ve = str(d.get("vad_engine") or "silero").lower()
-        self._config.vad_engine = ve if ve in {"silero", "rms"} else "silero"
+        cfg.vad_engine = ve if ve in {"silero", "rms"} else "silero"
         try:
-            self._config.vad_silence_ms = max(300, min(5000, int(d.get("vad_silence_ms") or 1500)))
+            cfg.vad_silence_ms = max(300, min(5000, int(d.get("vad_silence_ms") or 1500)))
         except (TypeError, ValueError):
-            self._config.vad_silence_ms = 1500
-        self._config.barge_in_enabled = bool(d.get("barge_in_enabled", True))
+            cfg.vad_silence_ms = 1500
+        cfg.barge_in_enabled = bool(d.get("barge_in_enabled", True))
         try:
-            self._config.target_monitor = max(1, int(d.get("target_monitor") or 1))
+            cfg.target_monitor = max(1, int(d.get("target_monitor") or 1))
         except (TypeError, ValueError):
-            self._config.target_monitor = 1
-        self._config.tts_enabled = bool(d.get("tts_enabled", True))
-        self._config.tts_stream_live = bool(d.get("tts_stream_live", True))
-        self._config.callveil_enabled = bool(d.get("callveil_enabled", True))
-        self._config.callveil_url = str(d.get("callveil_url") or "https://callveil.zymore.tech").strip() or "https://callveil.zymore.tech"
-        self._config.away_phone_alerts = bool(d.get("away_phone_alerts", False))
+            cfg.target_monitor = 1
+        cfg.tts_enabled = bool(d.get("tts_enabled", True))
+        cfg.tts_stream_live = bool(d.get("tts_stream_live", True))
+        sm = str(d.get("speech_mode") or "all").strip().lower()
+        cfg.speech_mode = sm if sm in {"all", "questions_only", "silent"} else "all"
+        cfg.tts_preset = str(d.get("tts_preset") or "jarvis")
+        cfg.tts_engine = str(d.get("tts_engine") or "edge")
+        cfg.tts_voice = str(d.get("tts_voice") or "en-GB-RyanNeural").strip()
+        cfg.kokoro_voice = str(d.get("kokoro_voice") or "bm_george").strip()
+
+        # CallVeil phone remote
+        cfg.callveil_enabled = bool(d.get("callveil_enabled", True))
+        cfg.callveil_url = str(d.get("callveil_url") or "https://callveil.zymore.tech").strip() or "https://callveil.zymore.tech"
+        cfg.away_phone_alerts = bool(d.get("away_phone_alerts", False))
         cnm = str(d.get("callveil_notify_mode") or "call").strip().lower()
-        self._config.callveil_notify_mode = cnm if cnm in {"call", "notify"} else "call"
+        cfg.callveil_notify_mode = cnm if cnm in {"call", "notify"} else "call"
         cv_dev = str(d.get("callveil_device_id") or "").strip()
         cv_sec = str(d.get("callveil_secret") or "").strip()
         if len(cv_dev) >= 8:
-            self._config.callveil_device_id = cv_dev
+            cfg.callveil_device_id = cv_dev
         if len(cv_sec) >= 16:
-            self._config.callveil_secret = cv_sec
-        sm = str(d.get("speech_mode") or "all").strip().lower()
-        self._config.speech_mode = sm if sm in {"all", "questions_only", "silent"} else "all"
-        self._config.tts_preset = str(d.get("tts_preset") or "jarvis")
-        self._config.tts_engine = str(d.get("tts_engine") or "edge")
-        self._config.tts_voice = str(d.get("tts_voice") or "en-GB-OliverNeural").strip()
-        self._config.kokoro_voice = str(d.get("kokoro_voice") or "bm_george").strip()
-        self._config.profile_first_name = str(d.get("profile_first_name") or "").strip()
-        self._config.profile_last_name = str(d.get("profile_last_name") or "").strip()
-        self._config.profile_email = str(d.get("profile_email") or "").strip()
-        self._config.profile_phone = str(d.get("profile_phone") or "").strip()
-        self._config.personal_context = str(d.get("personal_context") or "").strip()
-        self._config.listen_meeting_audio = bool(d.get("listen_meeting_audio", False))
-        self._config.meet_act_on_commands = bool(d.get("meet_act_on_commands", True))
-        self._config.stealth_capture = bool(d.get("stealth_capture", True))
-        self._config.open_dashboard_on_start = bool(d.get("open_dashboard_on_start", True))
-        self._config.start_hidden = bool(d.get("start_hidden", False))
-        em = str(d.get("execution_mode") or "hybrid").strip().lower()
-        self._config.execution_mode = em if em in {"hybrid", "streaming", "offline"} else "hybrid"
-        self._config.share_screen_in_conversation = self._config.execution_mode != "offline"
-        self._config.continuous_screen_stream = self._config.execution_mode == "streaming"
+            cfg.callveil_secret = cv_sec
+
+        # Personal profile, Meeting audio, UI & Safety
+        cfg.profile_first_name = str(d.get("profile_first_name") or "").strip()
+        cfg.profile_last_name = str(d.get("profile_last_name") or "").strip()
+        cfg.profile_email = str(d.get("profile_email") or "").strip()
+        cfg.profile_phone = str(d.get("profile_phone") or "").strip()
+        cfg.personal_context = str(d.get("personal_context") or "").strip()
+        cfg.listen_meeting_audio = bool(d.get("listen_meeting_audio", False))
+        cfg.meet_act_on_commands = bool(d.get("meet_act_on_commands", True))
+        cfg.stealth_capture = bool(d.get("stealth_capture", True))
+        cfg.open_dashboard_on_start = bool(d.get("open_dashboard_on_start", True))
+        cfg.start_hidden = bool(d.get("start_hidden", False))
         us = str(d.get("ui_style") or "obsidian").strip().lower()
-        self._config.ui_style = us if us in {"obsidian", "paper", "midnight", "contrast"} else "obsidian"
+        cfg.ui_style = us if us in {"obsidian", "paper", "midnight", "contrast"} else "obsidian"
         bs = str(d.get("bar_style") or "pet").strip().lower()
-        self._config.bar_style = bs if bs in {"island", "pet"} else "pet"
-        self._config.redact_pii_in_history = bool(d.get("redact_pii_in_history", True))
-        self._config.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", True))
-        self._config.update_manifest_url = str(d.get("update_manifest_url") or "").strip()
-        self._config.auto_check_updates = bool(d.get("auto_check_updates", True))
-        self._config.telemetry_enabled = bool(d.get("telemetry_enabled", True))
+        cfg.bar_style = bs if bs in {"island", "pet"} else "pet"
+        cfg.redact_pii_in_history = bool(d.get("redact_pii_in_history", True))
+        cfg.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", True))
+        cfg.update_manifest_url = str(d.get("update_manifest_url") or "").strip()
+        cfg.auto_check_updates = bool(d.get("auto_check_updates", True))
+        cfg.telemetry_enabled = bool(d.get("telemetry_enabled", True))
         pmode = str(d.get("permission_mode") or "auto")
-        if pmode not in {"turbo", "auto", "request_review"}:
-            pmode = "auto"
-        self._config.permission_mode = pmode
-        self._config.confirm_risky_actions = pmode != "turbo"
-        return self._config
+        cfg.permission_mode = pmode if pmode in {"turbo", "auto", "request_review"} else "auto"
+        cfg.confirm_risky_actions = cfg.permission_mode != "turbo"
+
+        self._config = cfg
+        return cfg

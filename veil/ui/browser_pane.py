@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import urllib.parse
 from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal, Slot
@@ -176,7 +177,7 @@ class VeilBrowserPane(QWidget):
         if not raw:
             return
         if not raw.startswith(("http://", "https://")):
-            raw = f"https://{raw}" if "." in raw and " " not in raw else f"https://www.google.com/search?q={raw}"
+            raw = f"https://{raw}" if "." in raw and " " not in raw else f"https://www.google.com/search?q={urllib.parse.quote_plus(raw)}"
         self.view.setUrl(QUrl(raw))
 
     def set_allow_control(self, allowed: bool) -> None:
@@ -323,4 +324,10 @@ class VeilBrowserPane(QWidget):
                 .map((el, i) => `[${i+1}] ${el.tagName.toLowerCase()}: ${(el.innerText || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 50)}`)
             }))()"""
         )
-        return info if isinstance(info, dict) else {"url": self.url_bar.text(), "title": "", "items": []}
+        if isinstance(info, dict):
+            return info
+        try:
+            url_txt = str(self._invoker.invoke(self.url_bar.text, timeout=2.0) or "")
+        except Exception:
+            url_txt = ""
+        return {"url": url_txt, "title": "", "items": []}

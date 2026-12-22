@@ -11,11 +11,11 @@ import numpy as np
 
 from ..config import default_config_dir
 
-# Common Whisper phonetic approximations for default/popular agent names.
+# Common Whisper phonetic approximations (avoiding everyday English words like "well"/"will"/"bill" that cause false wakes).
 _PHONETIC_ALIASES: dict[str, tuple[str, ...]] = {
-    "veil": ("veil", "whale", "vail", "vale", "veal", "weil", "bail", "well", "will", "wail", "fail", "veils", "veil's", "wheel", "bell", "bill", "we'll"),
+    "veil": ("veil", "whale", "vail", "vale", "veal", "weil", "wail", "veils", "veil's"),
     "jarvis": ("jarvis", "jarvus", "jervis", "garvis", "charvis", "jar vis", "jarvis's"),
-    "friday": ("friday", "fri day", "freeday", "frida", "fridays", "friday's", "fray"),
+    "friday": ("friday", "fri day", "freeday", "frida", "fridays", "friday's"),
 }
 
 _GREETING_WORDS = ("hey", "hi", "ok", "okay", "yo", "hello", "please")
@@ -30,9 +30,9 @@ class WakeMatch:
     command: str
 
 
-def normalize_wake_word(name: str) -> str:
+def normalize_wake_word(name: str, *, default: str = "veil") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9\s-]", "", (name or "").strip()).lower()
-    return re.sub(r"\s+", " ", cleaned).strip() or "veil"
+    return re.sub(r"\s+", " ", cleaned).strip() or default
 
 
 def _candidate_forms(wake_word: str, extra_aliases: list[str] | tuple[str, ...] | None = None) -> list[str]:
@@ -42,7 +42,8 @@ def _candidate_forms(wake_word: str, extra_aliases: list[str] | tuple[str, ...] 
         if alias not in forms:
             forms.append(alias)
     for alias in (extra_aliases or ()):
-        norm = normalize_wake_word(alias)
+        # Never turn an empty/punctuation-only alias into "veil".
+        norm = normalize_wake_word(alias, default="")
         if norm and norm not in forms:
             forms.append(norm)
     return forms

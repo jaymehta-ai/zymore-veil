@@ -75,6 +75,16 @@ def get_monitor_dpi_scale(left: int, top: int, width: int, height: int) -> int:
         cx = int(left + max(1, width) // 2)
         cy = int(top + max(1, height) // 2)
         pt = wintypes.POINT(cx, cy)
+        # Declare 64-bit HMONITOR argtypes/restype so handles > 0x7FFFFFFF are never truncated on x64.
+        windll.user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        windll.user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        windll.shcore.GetDpiForMonitor.argtypes = [
+            wintypes.HMONITOR,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_uint),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        windll.shcore.GetDpiForMonitor.restype = ctypes.c_long
         hmon = windll.user32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
         if not hmon:
             return 100

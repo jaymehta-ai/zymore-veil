@@ -177,7 +177,8 @@ def _call_bridge(method: str, params: dict[str, Any], bridge_file: Path | None =
             req_params["_internal_token"] = internal_tok
         if caller_id:
             req_params["_caller_id"] = caller_id
-        with httpx.Client(timeout=req_timeout) as client:
+        # Bypass system HTTP_PROXY/HTTPS_PROXY env vars for localhost (127.0.0.1) bridge calls.
+        with httpx.Client(timeout=req_timeout, trust_env=False) as client:
             resp = client.post(
                 url,
                 headers={"Authorization": f"Bearer {token}"},

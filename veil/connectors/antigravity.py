@@ -244,6 +244,7 @@ class AntigravityConnector:
         controls_text: str,
         history: list[dict[str, str]],
     ) -> AgentTurn:
+        """Plan the next desktop/CLI step via Antigravity (skipping redundant system prompt on warm stream turns)."""
         backend = self._choose_backend()
         sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
         hist_slice = history[-12:] if self.low_token else history[-24:]
@@ -253,27 +254,55 @@ class AntigravityConnector:
             if screenshot is not None and screenshot.width > 0 and screenshot.height > 0
             else ""
         )
-        base_prompt = (
+        full_prompt = (
             f"{sys_text}\n\n"
             + (f"Recent context:\n{hist_text}\n\n" if hist_text else "")
             + f"{controls_text}\n"
             + screen_line
             + f"User request: {prompt}"
         )
+        # Compact delta prompt used when the persistent agy stream-json session already received sys_text.
+        delta_prompt = f"{controls_text}\n{screen_line}User request: {prompt}"
 
         if backend == "conversation_service":
             self.last_backend = "conversation_service"
             self.last_model = self.model or "flash"
             self.last_flags = []
-            return self._run_conversation_service(base_prompt)
+            return self._run_conversation_service(full_prompt)
         if backend == "sdk":
             self.last_backend = "sdk"
             self.last_model = self.model or ""
             self.last_flags = []
-            return self._run_sdk(base_prompt, screenshot)
+            return self._run_sdk(full_prompt, screenshot)
         if backend == "agy_cli":
-            return self._run_agy_cli(base_prompt, screenshot)
+            return self._run_agy_cli(full_prompt, screenshot, delta_prompt=delta_prompt)
         raise RuntimeError(f"Unknown Antigravity backend mode: {backend}")
+
+    def warmup(self) -> None:
+        """Pre-start the persistent agy stream-json process so the first user turn is fast."""
+        if self._choose_backend() != "agy_cli":
+            return
+        cli = find_agy_cli()
+        if not cli:
+            return
+        try:
+            extra_flags = self._build_agy_flags()
+            ws_dir = (getattr(self, "workspace_dir", "") or "").strip()
+            sig = (cli, tuple(extra_flags), tuple(sorted(self.extra_env.items())), ws_dir)
+            if self._stream_session is None or self._stream_session.signature != sig:
+                if self._stream_session is not None:
+                    self._stream_session.close()
+                self._stream_session = _PersistentAgySession(
+                    cli, extra_flags, extra_env=self.extra_env, workspace_dir=ws_dir
+                )
+            self._stream_session._ensure_started()
+        except Exception:
+            pass
+
+    def interrupt(self) -> None:
+        """Cancel an in-flight Antigravity turn immediately."""
+        if self._stream_session is not None:
+            self._stream_session.interrupt()
 
     def _run_conversation_service(self, prompt_text: str) -> AgentTurn:
         conn = has_conversation_service()
@@ -387,24 +416,35 @@ class AntigravityConnector:
             flags.extend(["--mode", "accept-edits"])
         return flags
 
-    def _run_agy_cli(self, prompt_text: str, screenshot: ScreenShot | None = None) -> AgentTurn:
+    def _run_agy_cli(
+        self,
+        prompt_text: str,
+        screenshot: ScreenShot | None = None,
+        *,
+        delta_prompt: str = "",
+    ) -> AgentTurn:
         cli = find_agy_cli()
         if not cli:
             raise RuntimeError("agy CLI is not installed on PATH.")
         tmp_img: str | None = None
-        full_prompt = (
-            f"[Fast desktop turn: skip workspace/repo exploration and reply directly in JSON.]\n{prompt_text}"
+        fast_prefix = (
+            "[Fast desktop turn: skip workspace/repo exploration and reply directly in JSON.]\n"
             if self.low_token
-            else prompt_text
+            else ""
         )
+        img_note = ""
         if screenshot is not None and screenshot.jpeg_bytes:
             try:
                 fd, tmp_img = tempfile.mkstemp(prefix="veil_screen_", suffix=".jpg")
                 with os.fdopen(fd, "wb") as f:
                     f.write(screenshot.jpeg_bytes)
-                full_prompt = f"{prompt_text}\n[Current screenshot image file for inspection: {tmp_img}]"
+                img_note = f"\n[Current screenshot image file for inspection: {tmp_img}]"
             except OSError:
                 tmp_img = None
+
+        # Append screenshot note instead of overwriting fast_prefix so low-token speed hint survives!
+        full_prompt = f"{fast_prefix}{prompt_text}{img_note}"
+        warm_prompt = f"{fast_prefix}{delta_prompt or prompt_text}{img_note}"
 
         extra_flags = self._build_agy_flags()
         self.last_flags = list(extra_flags)
@@ -415,21 +455,27 @@ class AntigravityConnector:
         )
         self.last_first_event_ms = None
         self.last_stream_error = ""
+        ws_dir = (getattr(self, "workspace_dir", "") or "").strip()
         try:
             # Prefer persistent stream-json session so agy keeps full conversation context across turns.
-            sig = (cli, tuple(extra_flags), tuple(sorted(self.extra_env.items())))
+            sig = (cli, tuple(extra_flags), tuple(sorted(self.extra_env.items())), ws_dir)
             if self._stream_session is None or self._stream_session.signature != sig:
                 if self._stream_session is not None:
                     self._stream_session.close()
-                self._stream_session = _PersistentAgySession(cli, extra_flags, extra_env=self.extra_env)
+                self._stream_session = _PersistentAgySession(
+                    cli, extra_flags, extra_env=self.extra_env, workspace_dir=ws_dir
+                )
             try:
+                # Only send the full system prompt + history on the first turn of a session.
+                turn_payload = warm_prompt if self._stream_session.primed else full_prompt
                 raw_reply, first_ev_ms = self._stream_session.send_turn(
-                    full_prompt,
+                    turn_payload,
                     timeout=300.0,
                     on_event=self.on_progress,
                 )
                 self.last_first_event_ms = first_ev_ms
                 if raw_reply.strip():
+                    self._stream_session.primed = True
                     self.last_backend = "agy_cli_stream"
                     return parse_agent_turn(raw_reply)
                 self.last_stream_error = "Persistent agy stream-json returned an empty response."
@@ -444,13 +490,13 @@ class AntigravityConnector:
             self.last_backend = "agy_cli_oneshot"
             t0 = time.monotonic()
             args = [cli, "-p", full_prompt, "--disable-slash-commands", "--output-format", "text", *extra_flags]
-            ws_dir = (getattr(self, "workspace_dir", "") or "").strip()
             cwd_arg = ws_dir if (ws_dir and os.path.isdir(ws_dir)) else None
             proc = subprocess.run(
                 args,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 timeout=300,
                 cwd=cwd_arg,
                 env=({**os.environ, **self.extra_env} if self.extra_env else None),
@@ -472,11 +518,20 @@ class AntigravityConnector:
 class _PersistentAgySession:
     """Long-lived `agy --input-format stream-json --output-format stream-json` process."""
 
-    def __init__(self, cli_path: str, extra_flags: list[str], extra_env: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        cli_path: str,
+        extra_flags: list[str],
+        extra_env: dict[str, str] | None = None,
+        workspace_dir: str = "",
+    ) -> None:
         self.cli_path = cli_path
         self.extra_flags = list(extra_flags)
         self.extra_env = dict(extra_env or {})
-        self.signature = (cli_path, tuple(extra_flags), tuple(sorted(self.extra_env.items())))
+        self.workspace_dir = (workspace_dir or "").strip()
+        self.signature = (cli_path, tuple(extra_flags), tuple(sorted(self.extra_env.items())), self.workspace_dir)
+        self.primed = False
+        self._aborted = False
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -486,6 +541,8 @@ class _PersistentAgySession:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
         self._lines = queue.Queue()
+        self.primed = False
+        self._aborted = False
         cmd = [
             self.cli_path,
             "-p",
@@ -497,6 +554,7 @@ class _PersistentAgySession:
             "stream-json",
             *self.extra_flags,
         ]
+        cwd_arg = self.workspace_dir if (self.workspace_dir and os.path.isdir(self.workspace_dir)) else None
         self._proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -506,6 +564,7 @@ class _PersistentAgySession:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            cwd=cwd_arg,
             env=({**os.environ, **self.extra_env} if self.extra_env else None),
             **no_window_kwargs(),
         )
@@ -519,9 +578,25 @@ class _PersistentAgySession:
             finally:
                 self._lines.put(None)
 
+        def _drain_stderr() -> None:
+            # Always drain stderr so the 4 KB Windows pipe buffer never fills and deadlocks agy.
+            try:
+                if proc.stderr is not None:
+                    for _ in proc.stderr:
+                        pass
+            except Exception:
+                pass
+
         self._reader_thread = threading.Thread(target=_read_stdout, daemon=True)
         self._reader_thread.start()
+        threading.Thread(target=_drain_stderr, daemon=True).start()
         return self._proc
+
+    def interrupt(self) -> None:
+        """Abort the active stream turn immediately by terminating the running agy process."""
+        self._aborted = True
+        self._lines.put(None)
+        self.close()
 
     @staticmethod
     def _extract_assistant_text(event: dict[str, Any]) -> str:

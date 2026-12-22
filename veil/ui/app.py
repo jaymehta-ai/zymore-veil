@@ -10,6 +10,8 @@ import sys
 import threading
 import time
 from ctypes import wintypes
+from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
@@ -96,6 +98,7 @@ class _Bridge(QObject):
     models_loaded = Signal(object)  # Live CLI model list
     wake_train_status = Signal(str, bool)  # status text, active training flag
     voice_profile_status = Signal(str, str)  # status text, applied profile id
+    callveil_control_action = Signal(str)  # 'cancel_task' | 'reset_session' | 'sync_ui' (always runs on Qt main thread)
 
 
 def _create_tray_icon() -> QIcon:
@@ -183,6 +186,7 @@ class VeilApplication:
             initial_width=getattr(self.config, "dashboard_width", 980),
             initial_height=getattr(self.config, "dashboard_height", 700),
         )
+        self.dashboard.set_ui_style(getattr(self.config, "ui_style", "obsidian"))
         self.meet_win = MeetWindow(
             stealth_enabled=self.config.stealth_capture,
             monitor_index=self.config.target_monitor,
@@ -211,6 +215,7 @@ class VeilApplication:
             conversation_enabled=self.config.conversation_mode,
             agent_name=self.config.agent_name,
         )
+        self.bar.set_bar_style(getattr(self.config, "bar_style", "pet"))
         self.bar.place_at(self.config.bar_x, self.config.bar_y, monitor_index=self.config.target_monitor)
 
         self.stt = SpeechToText(
@@ -261,6 +266,9 @@ class VeilApplication:
         )
 
         self._busy = False
+        self._busy_lock = threading.Lock()
+        self._cleaned_up = False
+        self._pending_approval_events: set[threading.Event] = set()
         self._streaming_stt_busy = False
         self._chat_dictating = False
         self._last_dictated_len = 0
@@ -337,6 +345,8 @@ class VeilApplication:
             on_control=self._on_callveil_control,
             get_pc_state=self._callveil_pc_state,
         )
+        # Share the live CallVeil client with AgentRouter so phone DND/mute state is respected.
+        self.router.callveil = self.callveil
         # Pre-warm Whisper, Codex, MCP bridge & CLI registration concurrently in background.
         if warmup:
             self._start_mcp_bridge()
@@ -399,6 +409,24 @@ class VeilApplication:
         except Exception:
             pass
 
+    def _assert_mcp_caller_allowed(self, params: dict[str, Any]) -> None:
+        """Allow an MCP action during a busy turn ONLY if it carries Veil's active internal turn token."""
+        if not self._busy:
+            return
+        in_turn = bool(getattr(self.router, "_in_model_turn", False))
+        expected_tok = str(getattr(self.router, "_mcp_internal_token", "") or "")
+        active_pid = str(getattr(self.router, "_active_provider_id", "") or "")
+        caller_tok = str(params.get("_internal_token") or "")
+        caller_pid = str(params.get("_caller_id") or "")
+        is_active_caller = (
+            in_turn
+            and bool(expected_tok)
+            and secrets.compare_digest(caller_tok, expected_tok)
+            and (not active_pid or caller_pid == active_pid)
+        )
+        if not is_active_caller:
+            raise RuntimeError("Veil is busy with another task; retry once it finishes.")
+
     def _handle_mcp_rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         exec_mode = str(getattr(getattr(self, "config", None), "execution_mode", "hybrid") or "hybrid").strip().lower()
         if exec_mode == "offline" and method in {"screenshot", "ui_controls", "desktop_act", "cdp_eval"}:
@@ -427,20 +455,7 @@ class VeilApplication:
         if method == "desktop_act":
             from ..connectors.base import AgentAction
 
-            if self._busy:
-                in_turn = bool(getattr(self.router, "_in_model_turn", False))
-                expected_tok = str(getattr(self.router, "_mcp_internal_token", "") or "")
-                active_pid = str(getattr(self.router, "_active_provider_id", "") or "")
-                caller_tok = str(params.get("_internal_token") or "")
-                caller_pid = str(params.get("_caller_id") or "")
-                is_active_caller = (
-                    in_turn
-                    and bool(expected_tok)
-                    and secrets.compare_digest(caller_tok, expected_tok)
-                    and (not active_pid or not caller_pid or caller_pid == active_pid)
-                )
-                if not is_active_caller:
-                    raise RuntimeError("Veil is busy with another task; retry once it finishes.")
+            self._assert_mcp_caller_allowed(params)
             if not self.router._action_lock.acquire(timeout=5.0):
                 raise RuntimeError("Veil is busy executing another desktop task; retry shortly.")
             try:
@@ -475,8 +490,7 @@ class VeilApplication:
             finally:
                 self.router._action_lock.release()
         if method == "cdp_eval":
-            if self._busy and not getattr(self.router, "_in_model_turn", False):
-                raise RuntimeError("Veil is busy with another task; retry once it finishes.")
+            self._assert_mcp_caller_allowed(params)
             if not self.router._action_lock.acquire(timeout=5.0):
                 raise RuntimeError("Veil is busy executing another browser/desktop task; retry shortly.")
             try:
@@ -610,6 +624,7 @@ class VeilApplication:
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
         self.bridge.step_event.connect(self.dashboard.on_step_event)
         self.bridge.models_loaded.connect(self.dashboard.set_discovered_models)
+        self.bridge.callveil_control_action.connect(self._handle_callveil_control_on_main_thread)
         self.bridge.wake_train_status.connect(self.settings_win.set_wake_train_status)
         self.bridge.voice_profile_status.connect(self.settings_win.set_voice_profile_status)
 
@@ -749,13 +764,8 @@ class VeilApplication:
             self.meet_win.hide()
             self.bar.show_reply("Stopped Meet Copilot & output audio.")
 
-    def toggle_tts(self) -> None:
-        currently_on = self.config.tts_enabled and self.config.tts_engine != "off"
-        new_val = not currently_on
-        self.config.tts_enabled = new_val
-        if new_val and self.config.tts_engine == "off":
-            self.config.tts_engine = "edge"
-        self.config.save()
+    def _configure_tts(self) -> None:
+        """Apply all current TTS settings from config to the live TTS engine (single source of truth)."""
         self.tts.configure(
             enabled=self.config.tts_enabled,
             engine=self.config.tts_engine,
@@ -763,7 +773,53 @@ class VeilApplication:
             voice=self.config.tts_voice,
             kokoro_voice=self.config.kokoro_voice,
             rate=self.config.tts_rate,
+            natural_breathing=getattr(self.config, "tts_natural_breathing", True),
+            stream_live=getattr(self.config, "tts_stream_live", True),
+            openai_api_key=self.config.resolve_api_key("openai"),
+            elevenlabs_api_key=getattr(self.config, "elevenlabs_api_key", ""),
+            elevenlabs_voice_id=getattr(self.config, "elevenlabs_voice_id", "JBFqnCBsd6RMkjVDRZzb"),
         )
+
+    def _sync_workspace_ui(
+        self,
+        *,
+        save: bool = True,
+        update_router: bool = True,
+        include_context: bool = False,
+        include_callveil: bool = False,
+    ) -> None:
+        """Persist config and refresh the Workspace controls without wiping the active chat thread."""
+        if save:
+            self.config.save()
+        if update_router:
+            self.router.update_config(self.config)
+        self.dashboard.set_model_state(
+            self.config.provider,
+            self.config.model,
+            self.config.fast_model,
+            self.config.permission_mode,
+            effort=self.config.thinking_effort,
+            agent_mode=self.config.agent_mode,
+            share_screen=getattr(self.config, "share_screen_in_conversation", True),
+            exec_mode=getattr(self.config, "execution_mode", "hybrid"),
+        )
+        if include_context:
+            self.dashboard.set_context_state(self.config)
+            self.dashboard.set_workspace_state(
+                getattr(self.config, "workspace_dir", ""),
+                getattr(self.config, "recent_workspaces", []),
+            )
+        if include_callveil and getattr(self, "callveil", None) is not None:
+            self.callveil.send_pc_state(self._callveil_pc_state())
+
+    def toggle_tts(self) -> None:
+        currently_on = self.config.tts_enabled and self.config.tts_engine != "off"
+        new_val = not currently_on
+        self.config.tts_enabled = new_val
+        if new_val and self.config.tts_engine == "off":
+            self.config.tts_engine = "edge"
+        self.config.save()
+        self._configure_tts()
         self.bar.set_tts_state(new_val)
         self.tts_action.setChecked(new_val)
         if not new_val:
@@ -801,87 +857,25 @@ class VeilApplication:
         self.router.update_config(self.config)
 
     def _on_workspace_model_changed(self, provider: str, model: str) -> None:
+        """Switch the active AI provider/model from the Workspace model picker."""
         self.config.provider = (provider or "auto").strip().lower()
         self.config.model = (model or "").strip()
-        self.config.save()
-        self.router.update_config(self.config)
-        self.dashboard.set_model_state(
-            self.config.provider,
-            self.config.model,
-            self.config.fast_model,
-            self.config.permission_mode,
-            effort=self.config.thinking_effort,
-            agent_mode=self.config.agent_mode,
-        )
-        self.dashboard.set_context_state(self.config)
-        self.dashboard.set_workspace_state(
-            getattr(self.config, "workspace_dir", ""),
-            getattr(self.config, "recent_workspaces", []),
-        )
-        if getattr(self.router, "memory", None) is not None:
-            try:
-                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
-                self.dashboard.set_thread_messages([], self.router.active_thread_id)
-            except Exception:
-                pass
+        self._sync_workspace_ui(include_context=True, include_callveil=True)
         lbl = f"{self.config.provider} ({self.config.model})" if self.config.model else self.config.provider
         self.bar.show_reply(f"Switched model to {lbl}.")
 
     def _on_workspace_effort_changed(self, effort: str) -> None:
+        """Update reasoning effort (low / medium / high / extra_high) from the Workspace bar."""
         clean = (effort or "medium").strip().lower()
-        if clean not in {"low", "medium", "high", "extra_high"}:
-            clean = "medium"
-        self.config.thinking_effort = clean
-        self.config.save()
-        self.router.update_config(self.config)
-        self.dashboard.set_model_state(
-            self.config.provider,
-            self.config.model,
-            self.config.fast_model,
-            self.config.permission_mode,
-            effort=self.config.thinking_effort,
-            agent_mode=self.config.agent_mode,
-        )
-        self.dashboard.set_context_state(self.config)
-        self.dashboard.set_workspace_state(
-            getattr(self.config, "workspace_dir", ""),
-            getattr(self.config, "recent_workspaces", []),
-        )
-        if getattr(self.router, "memory", None) is not None:
-            try:
-                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
-                self.dashboard.set_thread_messages([], self.router.active_thread_id)
-            except Exception:
-                pass
-        self.bar.show_reply(f"Thinking effort set to {clean.replace('_', ' ').title()}.")
+        self.config.thinking_effort = clean if clean in {"low", "medium", "high", "extra_high"} else "medium"
+        self._sync_workspace_ui()
+        self.bar.show_reply(f"Thinking effort set to {self.config.thinking_effort.replace('_', ' ').title()}.")
 
     def _on_workspace_agent_mode_toggled(self) -> None:
+        """Toggle continuous autonomous Agent Mode on or off."""
         self.config.agent_mode = not bool(self.config.agent_mode)
-        self.config.save()
-        self.router.update_config(self.config)
-        self.dashboard.set_model_state(
-            self.config.provider,
-            self.config.model,
-            self.config.fast_model,
-            self.config.permission_mode,
-            effort=self.config.thinking_effort,
-            agent_mode=self.config.agent_mode,
-            share_screen=self.config.share_screen_in_conversation,
-        )
-        self.dashboard.set_context_state(self.config)
-        self.dashboard.set_workspace_state(
-            getattr(self.config, "workspace_dir", ""),
-            getattr(self.config, "recent_workspaces", []),
-        )
-        if getattr(self.router, "memory", None) is not None:
-            try:
-                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
-                self.dashboard.set_thread_messages([], self.router.active_thread_id)
-            except Exception:
-                pass
+        self._sync_workspace_ui(include_callveil=True)
         self.bar.set_agent_mode(self.config.agent_mode)
-        if getattr(self, "callveil", None) is not None:
-            self.callveil.send_pc_state(self._callveil_pc_state())
         self.bar.show_reply(
             "Autonomous Agent Mode ON — continuous screen capture loop active."
             if self.config.agent_mode
@@ -889,27 +883,23 @@ class VeilApplication:
         )
 
     def _on_workspace_screen_share_toggled(self) -> None:
-        self.config.share_screen_in_conversation = not bool(getattr(self.config, "share_screen_in_conversation", True))
-        self.config.save()
-        self.router.update_config(self.config)
-        self.dashboard.set_model_state(
-            self.config.provider,
-            self.config.model,
-            self.config.fast_model,
-            self.config.permission_mode,
-            effort=self.config.thinking_effort,
-            agent_mode=self.config.agent_mode,
-            share_screen=self.config.share_screen_in_conversation,
-        )
-        if getattr(self, "callveil", None) is not None:
-            self.callveil.send_pc_state(self._callveil_pc_state())
+        """Toggle screen sharing; turning it off switches execution_mode to offline."""
+        share = not bool(getattr(self.config, "share_screen_in_conversation", True))
+        self.config.share_screen_in_conversation = share
+        if not share:
+            self.config.execution_mode = "offline"
+            self.config.continuous_screen_stream = False
+        elif str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").lower() == "offline":
+            self.config.execution_mode = "hybrid"
+        self._sync_workspace_ui(include_callveil=True)
         self.bar.show_reply(
             "Screen Share ON — Veil can view and act on your display."
-            if self.config.share_screen_in_conversation
+            if share
             else "Screen Share OFF — CLI-only mode (no screenshots or display actions)."
         )
 
     def _on_workspace_style_cycled(self) -> None:
+        """Cycle through the 4 monochrome UI themes (Obsidian, Paper, Midnight, Contrast)."""
         order = ["obsidian", "paper", "midnight", "contrast"]
         cur = str(getattr(self.config, "ui_style", "obsidian") or "obsidian").strip().lower()
         nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "obsidian"
@@ -925,26 +915,14 @@ class VeilApplication:
         self.bar.show_reply(f"Theme: {labels[nxt]}.")
 
     def _on_workspace_exec_mode_cycled(self) -> None:
+        """Cycle execution mode between Hybrid, Streaming, and Offline."""
         order = ["hybrid", "streaming", "offline"]
         cur = str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").strip().lower()
         nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "hybrid"
         self.config.execution_mode = nxt
         self.config.share_screen_in_conversation = nxt != "offline"
         self.config.continuous_screen_stream = nxt == "streaming"
-        self.config.save()
-        self.router.update_config(self.config)
-        self.dashboard.set_model_state(
-            self.config.provider,
-            self.config.model,
-            self.config.fast_model,
-            self.config.permission_mode,
-            effort=self.config.thinking_effort,
-            agent_mode=self.config.agent_mode,
-            share_screen=self.config.share_screen_in_conversation,
-            exec_mode=nxt,
-        )
-        if getattr(self, "callveil", None) is not None:
-            self.callveil.send_pc_state(self._callveil_pc_state())
+        self._sync_workspace_ui(include_callveil=True)
         labels = {
             "hybrid": "Hybrid Mode — Veil decides automatically when your display is needed.",
             "streaming": "Streaming Mode — continuous screen share & display control active.",
@@ -982,17 +960,24 @@ class VeilApplication:
                 pass
         self.dashboard.refresh()
 
+    def _handle_callveil_control_on_main_thread(self, action: str) -> None:
+        """Execute CallVeil UI/session actions safely on the Qt main thread."""
+        if action == "cancel_task":
+            self.cancel_active_task()
+        elif action == "reset_session":
+            self._start_fresh_chat_session()
+            self.bar.show_reply("Started fresh context from CallVeil phone.")
+        elif action == "sync_ui":
+            self._sync_workspace_ui(save=False, update_router=False, include_context=True)
+
     def _on_callveil_control(self, msg: dict) -> dict[str, object]:
+        """Handle remote CallVeil control messages from the WebSocket worker thread."""
         if msg.get("action") == "cancel_task":
             self._safe_emit(self.bridge.status_text, "Stopping active task from CallVeil phone…")
-            QTimer.singleShot(0, self.cancel_active_task)
+            self._safe_emit(self.bridge.callveil_control_action, "cancel_task")
             return self._callveil_pc_state()
         if msg.get("action") == "reset_session":
-            def _do_reset() -> None:
-                self._start_fresh_chat_session()
-                self._safe_emit(self.bridge.status_text, "Started fresh context from CallVeil phone.")
-
-            QTimer.singleShot(0, _do_reset)
+            self._safe_emit(self.bridge.callveil_control_action, "reset_session")
             return self._callveil_pc_state()
         changed = False
         if "exec_mode" in msg and str(msg["exec_mode"]).lower() in {"hybrid", "streaming", "offline"}:
@@ -1021,19 +1006,7 @@ class VeilApplication:
             self.config.save()
             self.router.update_config(self.config)
             self._safe_emit(self.bridge.status_text, "Updated Veil mode from CallVeil phone.")
-            QTimer.singleShot(
-                0,
-                lambda: self.dashboard.set_model_state(
-                    self.config.provider,
-                    self.config.model,
-                    self.config.fast_model,
-                    self.config.permission_mode,
-                    effort=self.config.thinking_effort,
-                    agent_mode=self.config.agent_mode,
-                    share_screen=getattr(self.config, "share_screen_in_conversation", True),
-                    exec_mode=getattr(self.config, "execution_mode", "hybrid"),
-                ),
-            )
+            self._safe_emit(self.bridge.callveil_control_action, "sync_ui")
         return self._callveil_pc_state()
 
     def pin_reference_screenshot(self, label: str = "") -> None:
@@ -1063,30 +1036,11 @@ class VeilApplication:
         threading.Thread(target=_bg, daemon=True).start()
 
     def _on_workspace_permission_changed(self, mode: str) -> None:
+        """Update the safety permission mode (turbo / auto / request_review)."""
         clean = mode if mode in {"turbo", "auto", "request_review"} else "auto"
         self.config.permission_mode = clean
-        self.config.confirm_risky_actions = (clean != "turbo")
-        self.config.save()
-        self.router.update_config(self.config)
-        self.dashboard.set_model_state(
-            self.config.provider,
-            self.config.model,
-            self.config.fast_model,
-            self.config.permission_mode,
-            effort=self.config.thinking_effort,
-            agent_mode=self.config.agent_mode,
-        )
-        self.dashboard.set_context_state(self.config)
-        self.dashboard.set_workspace_state(
-            getattr(self.config, "workspace_dir", ""),
-            getattr(self.config, "recent_workspaces", []),
-        )
-        if getattr(self.router, "memory", None) is not None:
-            try:
-                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
-                self.dashboard.set_thread_messages([], self.router.active_thread_id)
-            except Exception:
-                pass
+        self.config.confirm_risky_actions = clean != "turbo"
+        self._sync_workspace_ui(include_callveil=True)
         self.bar.show_reply(f"Safety mode set to {clean.replace('_', ' ').title()}.")
 
     def _on_run_macro(self, macro_id: str) -> None:
@@ -1094,6 +1048,7 @@ class VeilApplication:
             self._run_text_command(f"/macro {macro_id}")
 
     def _on_save_macro(self, name: str) -> None:
+        """Save the most recently recorded desktop workflow as a reusable zero-LLM macro."""
         steps = list(getattr(self.router, "_last_recorded_actions", []) or [])
         if not steps:
             self.bar.show_reply("Run an automation workflow first, then save it as a macro.")
@@ -1104,6 +1059,7 @@ class VeilApplication:
             description=f"Saved from workspace ({len(steps)} steps)",
         )
         self.dashboard.refresh_macros()
+        self.bar.show_reply(f"Saved zero-LLM macro '{saved.name}'.")
 
     def _on_dashboard_resized(self, width: int, height: int) -> None:
         w = max(980, min(1680, int(width)))
@@ -1114,6 +1070,7 @@ class VeilApplication:
             self.config.save()
 
     def _on_workspace_dir_changed(self, folder: str) -> None:
+        """Set or clear the active project workspace directory for Veil and its attached CLIs."""
         clean = (folder or "").strip()
         self.config.workspace_dir = clean
         if clean:
@@ -1128,7 +1085,7 @@ class VeilApplication:
             self.router._codex.workspace_dir = clean
         label = Path(clean).name if clean else "Global (Any Folder)"
         self._safe_emit(self.bridge.status_text, f"Workspace set to {label}.")
-        self.bar.show_reply(f"Saved zero-LLM macro '{saved.name}'.")
+        self.bar.show_reply(f"Workspace set to {label}.")
 
     def _on_workspace_onboarding_accepted(self, raw_json: str) -> None:
         try:
@@ -1150,6 +1107,7 @@ class VeilApplication:
             send_heartbeat(self.config, event="startup", async_send=True)
 
     def _on_workspace_context_saved(self, raw_json: str) -> None:
+        """Save personal autofill profile & context notes without resetting the active chat."""
         try:
             d = json.loads(raw_json or "{}")
         except json.JSONDecodeError:
@@ -1162,51 +1120,22 @@ class VeilApplication:
         sm = str(d.get("speech_mode") or self.config.speech_mode or "all").strip().lower()
         if sm in {"all", "questions_only", "silent"}:
             self.config.speech_mode = sm
-        self.config.save()
-        self.router.update_config(self.config)
         if getattr(self.router, "memory", None) is not None:
             ctx_txt = self.config.format_personal_context()
             if ctx_txt:
                 self.router.memory.upsert_fact("user_profile", ctx_txt, category="profile")
-        self.dashboard.set_context_state(self.config)
-        self.dashboard.set_workspace_state(
-            getattr(self.config, "workspace_dir", ""),
-            getattr(self.config, "recent_workspaces", []),
-        )
-        if getattr(self.router, "memory", None) is not None:
-            try:
-                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
-                self.dashboard.set_thread_messages([], self.router.active_thread_id)
-            except Exception:
-                pass
+        self._sync_workspace_ui(include_context=True)
         self.bar.show_reply("Personal context & autofill profile saved.")
 
     def _on_workspace_speech_mode_changed(self, mode: str) -> None:
+        """Switch speech mode (all / questions_only / silent) without resetting the active chat."""
         clean = (mode or "all").strip().lower()
-        if clean not in {"all", "questions_only", "silent"}:
-            clean = "all"
-        self.config.speech_mode = clean
-        if clean == "silent":
+        self.config.speech_mode = clean if clean in {"all", "questions_only", "silent"} else "all"
+        if self.config.speech_mode == "silent":
             self.tts.stop()
-        self.config.save()
-        self.router.update_config(self.config)
-        if getattr(self.router, "memory", None) is not None:
-            ctx_txt = self.config.format_personal_context()
-            if ctx_txt:
-                self.router.memory.upsert_fact("user_profile", ctx_txt, category="profile")
-        self.dashboard.set_context_state(self.config)
-        self.dashboard.set_workspace_state(
-            getattr(self.config, "workspace_dir", ""),
-            getattr(self.config, "recent_workspaces", []),
-        )
-        if getattr(self.router, "memory", None) is not None:
-            try:
-                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
-                self.dashboard.set_thread_messages([], self.router.active_thread_id)
-            except Exception:
-                pass
+        self._sync_workspace_ui(include_context=True)
         labels = {"all": "Full Conversation", "questions_only": "Ask Questions Only", "silent": "Complete Mute"}
-        self.bar.show_reply(f"Speech mode: {labels.get(clean, clean)}.")
+        self.bar.show_reply(f"Speech mode: {labels.get(self.config.speech_mode, self.config.speech_mode)}.")
 
     def _on_clear_threads(self) -> None:
         if getattr(self.router, "memory", None) is not None:
@@ -1484,7 +1413,7 @@ class VeilApplication:
             self.callveil.config = self.config
             self.callveil.reconnect()
         self.bar.set_agent_name(self.config.agent_name)
-        self.bar.set_bar_style(getattr(self.config, "bar_style", "island"))
+        self.bar.set_bar_style(getattr(self.config, "bar_style", "pet"))
         self.meet_win.set_agent_name(self.config.agent_name)
         self.dashboard.set_agent_name(self.config.agent_name)
         self.dashboard.set_ui_style(getattr(self.config, "ui_style", "obsidian"))
@@ -1503,23 +1432,8 @@ class VeilApplication:
         if prev_stt != (self.config.stt_engine, self.config.whisper_model, self.config.whisper_device):
             self._safe_emit(self.bridge.status_text, f"Loading STT model ({self.config.whisper_model})…")
             threading.Thread(target=self.stt.warmup, daemon=True).start()
-        self.dashboard.set_model_state(
-            self.config.provider,
-            self.config.model,
-            self.config.fast_model,
-            self.config.permission_mode,
-        )
-        self.tts.configure(
-            self.config.tts_enabled,
-            self.config.tts_engine,
-            self.config.tts_preset,
-            self.config.tts_voice,
-            self.config.kokoro_voice,
-            self.config.tts_rate,
-            natural_breathing=getattr(self.config, "tts_natural_breathing", True),
-            stream_live=getattr(self.config, "tts_stream_live", True),
-            openai_api_key=self.config.resolve_api_key("openai"),
-        )
+        self._sync_workspace_ui(save=False, update_router=False, include_context=True, include_callveil=True)
+        self._configure_tts()
         if self.config.listen_meeting_audio and not self.loopback.is_running:
             self.loopback.start()
             if self.loopback.is_running:
@@ -1712,6 +1626,10 @@ class VeilApplication:
 
     def _on_callveil_text(self, text: str) -> tuple[str, bytes]:
         with self._callveil_lock:
+            with self._busy_lock:
+                if self._busy:
+                    return "Veil is busy with another task on your PC. Say stop or retry in a moment.", b""
+                self._busy = True
             self._callveil_command_active = True
             try:
                 res = self.router.run_command(text, source="CallVeil")
@@ -1719,9 +1637,15 @@ class VeilApplication:
                 return reply, self._synthesize_call_mp3(reply)
             finally:
                 self._callveil_command_active = False
+                with self._busy_lock:
+                    self._busy = False
 
     def _on_callveil_audio(self, raw_audio: bytes, mime: str) -> tuple[str, str, bytes]:
         with self._callveil_lock:
+            with self._busy_lock:
+                if self._busy:
+                    return "", "Veil is busy with another task on your PC. Say stop or retry in a moment.", b""
+                self._busy = True
             self._callveil_command_active = True
             try:
                 wav = decode_audio_to_wav16k(raw_audio, mime=mime)
@@ -1735,6 +1659,8 @@ class VeilApplication:
                 return transcript, reply, self._synthesize_call_mp3(reply)
             finally:
                 self._callveil_command_active = False
+                with self._busy_lock:
+                    self._busy = False
 
     def _apply_voice_profile(self, profile_id: str) -> None:
         def _worker() -> None:
@@ -1760,17 +1686,7 @@ class VeilApplication:
                     agent_name=self.config.effective_wake_word,
                     custom_vocabulary=self.config.custom_vocabulary,
                 )
-                self.tts.configure(
-                    self.config.tts_enabled,
-                    self.config.tts_engine,
-                    self.config.tts_preset,
-                    self.config.tts_voice,
-                    self.config.kokoro_voice,
-                    self.config.tts_rate,
-                    natural_breathing=getattr(self.config, "tts_natural_breathing", True),
-                    stream_live=self.config.tts_stream_live,
-                    openai_api_key=self.config.resolve_api_key("openai"),
-                )
+                self._configure_tts()
                 self._safe_emit(self.bridge.voice_profile_status, str(spec["label"]), str(spec["id"]))
             except Exception as exc:
                 self._safe_emit(self.bridge.voice_profile_status, f"Voice edition download failed: {exc}", "")
@@ -1830,14 +1746,20 @@ class VeilApplication:
         if self._wake_training_target:
             threading.Thread(target=self._capture_wake_training_sample, args=(wav_bytes,), daemon=True).start()
             return
-        if self._busy:
-            return
-        self._busy = True
+        with self._busy_lock:
+            if self._busy:
+                return
+            self._busy = True
+        # Read Qt widget focus state here on the main thread before spawning _worker_voice.
+        chat_dictating = bool(
+            self._chat_dictating
+            or (self.config.dictation_mode and self.dashboard.isVisible() and self.dashboard.isActiveWindow())
+        )
         self._esc_timer.start()
         self.dashboard.set_busy(True, "Listening…")
         if self._is_awake():
             self.bar.set_thinking(True, "Looking into it…")
-        threading.Thread(target=self._worker_voice, args=(wav_bytes,), daemon=True).start()
+        threading.Thread(target=self._worker_voice, args=(wav_bytes, chat_dictating), daemon=True).start()
 
     def _on_meeting_utterance_ready(self, wav_bytes: bytes) -> None:
         if self._meeting_transcribing:
@@ -2055,12 +1977,9 @@ class VeilApplication:
         self.dashboard.set_busy(True, f"Running: {text[:36]}")
         threading.Thread(target=self._worker_text, args=(text,), daemon=True).start()
 
-    def _worker_voice(self, wav_bytes: bytes) -> None:
+    def _worker_voice(self, wav_bytes: bytes, chat_dictating: bool = False) -> None:
         try:
             transcript = self.stt.transcribe(wav_bytes)
-            chat_dictating = self._chat_dictating or (
-                self.config.dictation_mode and self.dashboard.isVisible() and self.dashboard.isActiveWindow()
-            )
             if not transcript:
                 if chat_dictating:
                     self._dictation_stabilizer.reset()
@@ -2173,26 +2092,33 @@ class VeilApplication:
                     pass
 
     def _confirm_from_worker(self, description: str, timeout: float = 120.0) -> bool:
+        """Ask the user for risky-action approval on desktop (and CallVeil phone if enabled), safely unblocking on timeout/shutdown."""
         if getattr(self, "_shutting_down", False):
             return False
         evt = threading.Event()
         box = [False]
         req_id = ""
-        phone_needed = bool(getattr(self, "_callveil_command_active", False) or getattr(self.config, "away_phone_alerts", False))
-        if phone_needed and getattr(self, "callveil", None) is not None:
-            req_id = self.callveil.send_approval_request(description, evt, box)
-            threading.Thread(
-                target=self.callveil.ring_phone,
-                args=(f"Permission needed: {description[:140]}",),
-                daemon=True,
-            ).start()
-        self._safe_emit(self.bridge.request_approval, description, evt, box)
-        evt.wait(timeout=max(1.0, float(timeout)))
-        if req_id and getattr(self, "callveil", None) is not None:
-            self.callveil.clear_approval_request(req_id)
-        if getattr(self, "_shutting_down", False):
-            return False
-        return box[0]
+        self._pending_approval_events.add(evt)
+        try:
+            phone_needed = bool(getattr(self, "_callveil_command_active", False) or getattr(self.config, "away_phone_alerts", False))
+            if phone_needed and getattr(self, "callveil", None) is not None:
+                req_id = self.callveil.send_approval_request(description, evt, box)
+                threading.Thread(
+                    target=self.callveil.ring_phone,
+                    args=(f"Permission needed: {description[:140]}",),
+                    daemon=True,
+                ).start()
+            self._safe_emit(self.bridge.request_approval, description, evt, box)
+            evt.wait(timeout=max(1.0, float(timeout)))
+            # Always signal evt on timeout so any open ApprovalDialog closes instead of hanging modal.
+            evt.set()
+            if req_id and getattr(self, "callveil", None) is not None:
+                self.callveil.clear_approval_request(req_id)
+            if getattr(self, "_shutting_down", False):
+                return False
+            return box[0]
+        finally:
+            self._pending_approval_events.discard(evt)
 
     def _show_approval_dialog(self, description: str, evt: threading.Event, box: list[bool]) -> None:
         if evt.is_set():
@@ -2345,7 +2271,14 @@ class VeilApplication:
         return self.qt_app.exec()
 
     def cleanup(self) -> None:
+        """Idempotent teardown of background services, timers, approval dialogs, and global hotkeys."""
+        if getattr(self, "_cleaned_up", False):
+            return
+        self._cleaned_up = True
         self._shutting_down = True
+        # Unblock any waiting ApprovalDialog so shutdown never hangs.
+        for evt in list(getattr(self, "_pending_approval_events", ())):
+            evt.set()
         if getattr(self, "_mcp_bridge", None) is not None:
             self._mcp_bridge.stop()
             self._mcp_bridge = None
@@ -2358,9 +2291,16 @@ class VeilApplication:
         self.router.close()
         self._wake_timer.stop()
         self._esc_timer.stop()
+        if getattr(self, "_telemetry_timer", None) is not None:
+            self._telemetry_timer.stop()
         self.dashboard.close()
         self.meet_win.close()
         self.settings_win.close()
+        if getattr(self, "_hotkey_filter", None) is not None:
+            try:
+                self.qt_app.removeNativeEventFilter(self._hotkey_filter)
+            except Exception:
+                pass
         user32 = getattr(ctypes, "windll", None)
         if user32 is not None and self._hotkey_registered:
             user32.user32.UnregisterHotKey(None, HOTKEY_ID)

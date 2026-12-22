@@ -97,6 +97,8 @@ class ScreenShot:
             jpeg_bytes=buf.getvalue(),
             image_width=sw,
             image_height=sh,
+            monitor_index=self.monitor_index,
+            dpi_scale_pct=self.dpi_scale_pct,
             _pil_image=img,
         )
 
@@ -286,26 +288,36 @@ class FrameStreamBuffer:
         return self._thread is not None and self._thread.is_alive()
 
     def configure(self, monitor_index: int = 1, max_dim: int = 1280, jpeg_quality: int = 72) -> None:
-        self._monitor_index = max(1, int(monitor_index or 1))
-        self._max_dim = max(640, int(max_dim or 1280))
-        self._jpeg_quality = max(45, min(95, int(jpeg_quality or 72)))
+        """Update capture settings (monitor, max image size, JPEG quality) safely while running."""
+        with self._lock:
+            self._monitor_index = max(1, int(monitor_index or 1))
+            self._max_dim = max(640, int(max_dim or 1280))
+            self._jpeg_quality = max(45, min(95, int(jpeg_quality or 72)))
 
     def start(self) -> None:
+        """Start the background screenshot loop if it isn't already running."""
         import threading
 
-        if self.running:
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="VeilFrameStream", daemon=True)
-        self._thread.start()
+        with self._lock:
+            if self.running:
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, name="VeilFrameStream", daemon=True)
+            self._thread.start()
 
     def stop(self) -> None:
+        """Stop the background screenshot loop and free buffered images from memory."""
         self._stop.set()
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
-        self._thread = None
+        with self._lock:
+            thread = self._thread
+            self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.5)
+        with self._lock:
+            self._buf.clear()
 
     def latest(self, max_age_sec: float = 1.5) -> ScreenShot | None:
+        """Return the newest buffered screenshot if it is fresher than `max_age_sec`, else None."""
         with self._lock:
             if not self._buf:
                 return None
@@ -315,13 +327,18 @@ class FrameStreamBuffer:
         return None
 
     def _loop(self) -> None:
+        """Continuously grab frames at the target FPS and push them into the ring buffer."""
         while not self._stop.is_set():
             started = self._time.monotonic()
+            with self._lock:
+                mon = self._monitor_index
+                max_edge = self._max_dim
+                quality = self._jpeg_quality
             try:
                 shot = self._capturer.capture(
-                    max_dim=self._max_dim,
-                    jpeg_quality=self._jpeg_quality,
-                    monitor_index=self._monitor_index,
+                    max_edge=max_edge,
+                    jpeg_quality=quality,
+                    monitor_index=mon,
                 )
                 with self._lock:
                     self._buf.append((self._time.monotonic(), shot))

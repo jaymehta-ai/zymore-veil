@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write config files atomically via temp file + rename so concurrent CLIs never see truncated files."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def veil_mcp_command() -> tuple[str, list[str]]:
@@ -35,33 +44,45 @@ def _upsert_json_mcp(
         if servers.get(server_name) == entry:
             return True
         servers[server_name] = entry
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _atomic_write_text(path, json.dumps(data, indent=2))
         return True
     except Exception:
         return False
 
 
 def _upsert_codex_toml(path: Path, cmd: str, args: list[str], server_name: str = "veil") -> bool:
+    """Upsert [mcp_servers.<name>] command & args while preserving any custom user keys in that block."""
     if not path.exists() and not path.parent.is_dir():
         return False
     try:
         raw = path.read_text(encoding="utf-8") if path.exists() else ""
         args_toml = ", ".join(json.dumps(a) for a in args)
         safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", server_name) or "veil"
-        block = f'[mcp_servers.{safe_name}]\ncommand = {json.dumps(cmd)}\nargs = [{args_toml}]\n'
         pat = re.compile(
-            rf"^\[mcp_servers\.{re.escape(safe_name)}\]\r?\n(?:(?![ \t]*\[)[^\r\n]*(?:\r?\n|$))*",
+            rf"^(\[mcp_servers\.{re.escape(safe_name)}\]\r?\n)((?:(?![ \t]*\[)[^\r\n]*(?:\r?\n|$))*)",
             flags=re.MULTILINE,
         )
-        if pat.search(raw):
-            updated = pat.sub(lambda _m: block, raw, count=1)
+        m = pat.search(raw)
+        if m:
+            # Preserve any extra user lines (e.g. startup_timeout_sec, tool_timeout_sec, env).
+            extra_lines = [
+                ln for ln in m.group(2).splitlines()
+                if not re.match(r"^\s*(?:command|args)\s*=", ln) and ln.strip()
+            ]
+            block_lines = [
+                f"[mcp_servers.{safe_name}]",
+                f"command = {json.dumps(cmd)}",
+                f"args = [{args_toml}]",
+                *extra_lines,
+            ]
+            block = "\n".join(block_lines) + "\n"
+            updated = raw[: m.start()] + block + raw[m.end() :]
         else:
+            block = f"[mcp_servers.{safe_name}]\ncommand = {json.dumps(cmd)}\nargs = [{args_toml}]\n"
             sep = "\n\n" if raw and not raw.endswith("\n\n") else ("\n" if raw and not raw.endswith("\n") else "")
             updated = raw + sep + block
         if updated != raw:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(updated, encoding="utf-8")
+            _atomic_write_text(path, updated)
         return True
     except Exception:
         return False
@@ -123,3 +144,45 @@ def register_veil_mcp(home: Path | None = None) -> dict[str, bool]:
     )
     results["codex"] = _upsert_codex_toml(root / ".codex" / "config.toml", cmd, args)
     return results
+
+
+def list_attached_mcps(home: Path | None = None) -> list[str]:
+    """Discover all external MCP servers currently attached across Antigravity, Codex, Claude, and OpenCode."""
+    root = home or Path.home()
+    names: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_name: str) -> None:
+        clean = (raw_name or "").strip()
+        low = clean.lower()
+        if clean and low != "veil" and low not in seen:
+            seen.add(low)
+            names.append(clean)
+
+    # JSON-based CLI MCP configs
+    for path, key in (
+        (root / ".gemini" / "antigravity" / "mcp_config.json", "mcpServers"),
+        (root / ".claude.json", "mcpServers"),
+        (root / ".config" / "opencode" / "opencode.json", "mcp"),
+    ):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            servers = data.get(key) if isinstance(data, dict) else None
+            if isinstance(servers, dict):
+                for srv_name in servers:
+                    _add(str(srv_name))
+        except Exception:
+            continue
+
+    # Codex TOML config ([mcp_servers.<name>])
+    codex_toml = root / ".codex" / "config.toml"
+    if codex_toml.is_file():
+        try:
+            raw = codex_toml.read_text(encoding="utf-8")
+            for m in re.finditer(r"^\s*\[mcp_servers\.([A-Za-z0-9_-]+)\]", raw, flags=re.MULTILINE):
+                _add(m.group(1))
+        except Exception:
+            pass
+    return names

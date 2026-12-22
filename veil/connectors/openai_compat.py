@@ -22,6 +22,7 @@ class OpenAICompatConnector:
         low_token: bool = True,
         agent_name: str = "Veil",
         effort: str = "medium",
+        speech_mode: str = "all",
     ) -> None:
         self.id = provider
         self.api_key = api_key
@@ -30,12 +31,22 @@ class OpenAICompatConnector:
         self.low_token = low_token
         self.agent_name = agent_name
         self.effort = (effort or "medium").lower().strip()
+        self.speech_mode = (speech_mode or "all").lower().strip()
         self._http: httpx.Client | None = None
 
     def _client(self, timeout: float = 45.0) -> httpx.Client:
         if self._http is None or self._http.is_closed:
-            self._http = httpx.Client(timeout=timeout)
+            # Local Ollama bypasses system proxies; cloud endpoints respect normal env.
+            self._http = httpx.Client(timeout=timeout, trust_env=(self.id != "ollama"))
         return self._http
+
+    def close(self) -> None:
+        if self._http is not None and not self._http.is_closed:
+            try:
+                self._http.close()
+            except Exception:
+                pass
+        self._http = None
 
     @property
     def name(self) -> str:
@@ -163,22 +174,18 @@ class OpenAICompatConnector:
             raise RuntimeError("GEMINI_API_KEY is not configured.")
         model = self.model or "gemini-2.5-flash"
         user_text = self._build_user_text(prompt, controls_text, history)
-        sys_prompt = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
+        sys_prompt = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
         budget_map = {"low": 0, "medium": 1024, "high": 4096, "extra_high": 8192, "xhigh": 8192}
         gen_cfg: dict[str, Any] = {"responseMimeType": "application/json"}
         if "2.5" in model:
             gen_cfg["thinkingConfig"] = {"thinkingBudget": budget_map.get(self.effort, 1024)}
+        user_parts: list[dict[str, Any]] = [{"text": user_text}]
+        # Only attach image bytes when a real screenshot was captured (never send empty base64).
+        if screenshot is not None and screenshot.jpeg_base64:
+            user_parts.append({"inline_data": {"mime_type": "image/jpeg", "data": screenshot.jpeg_base64}})
         payload = {
             "system_instruction": {"parts": [{"text": sys_prompt}]},
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": user_text},
-                        {"inline_data": {"mime_type": "image/jpeg", "data": screenshot.jpeg_base64}},
-                    ],
-                }
-            ],
+            "contents": [{"role": "user", "parts": user_parts}],
             "generationConfig": gen_cfg,
         }
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -209,22 +216,22 @@ class OpenAICompatConnector:
             model = self.model or "gpt-4.1-mini"
 
         user_text = self._build_user_text(prompt, controls_text, history)
-        sys_prompt = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
+        sys_prompt = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
+        user_content: Any = user_text
+        if screenshot is not None and screenshot.jpeg_base64:
+            user_content = [
+                {"type": "text", "text": user_text},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{screenshot.jpeg_base64}"},
+                },
+            ]
         payload: dict[str, Any] = {
             "model": model,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": sys_prompt},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": user_text},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{screenshot.jpeg_base64}"},
-                        },
-                    ],
-                },
+                {"role": "user", "content": user_content},
             ],
         }
         resp = self._client(45.0).post(
@@ -246,18 +253,17 @@ class OpenAICompatConnector:
     ) -> AgentTurn:
         model = self.model or "qwen2.5vl:7b"
         user_text = self._build_user_text(prompt, controls_text, history)
-        sys_prompt = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
+        sys_prompt = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
+        user_msg: dict[str, Any] = {"role": "user", "content": user_text}
+        if screenshot is not None and screenshot.jpeg_base64:
+            user_msg["images"] = [screenshot.jpeg_base64]
         payload = {
             "model": model,
             "stream": False,
             "format": "json",
             "messages": [
                 {"role": "system", "content": sys_prompt},
-                {
-                    "role": "user",
-                    "content": user_text,
-                    "images": [screenshot.jpeg_base64],
-                },
+                user_msg,
             ],
         }
         resp = self._client(90.0).post(f"{self.ollama_url}/api/chat", json=payload)

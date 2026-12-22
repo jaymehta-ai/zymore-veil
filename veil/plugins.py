@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import subprocess
+import sys
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -118,6 +122,7 @@ class PluginStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or (default_config_dir() / "plugins.json")
+        self._lock = threading.RLock()
         self._plugins: list[VeilPlugin] = []
         self._load()
 
@@ -148,9 +153,13 @@ class PluginStore:
         self._plugins = loaded
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = [asdict(p) for p in self._plugins]
-        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        """Atomically persist plugins.json under lock so concurrent UI/router calls never corrupt it."""
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            payload = [asdict(p) for p in self._plugins]
+            tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            tmp.replace(self.path)
 
     def list_plugins(self) -> list[VeilPlugin]:
         return list(self._plugins)
@@ -212,12 +221,18 @@ class PluginStore:
             return True
         return False
 
+    @staticmethod
+    def _is_mcp_server_command(cmd: str) -> bool:
+        """True if a command launches a long-running stdio MCP server (must NOT be invoked via run_plugin)."""
+        low = (cmd or "").strip().lower()
+        return any(tok in low for tok in ("@playwright/mcp", "server-github", "-mcp", "/mcp", "mcp-server", "uvx mcp"))
+
     def build_prompt_context(self) -> str:
         """Format enabled plugins so ANY attached CLI/LLM can follow instructions or invoke run_plugin."""
         enabled = self.enabled_plugins()
         if not enabled:
             return ""
-        lines = ["Active User Plugins (compatible with all attached CLIs):"]
+        lines = ["[Active Plugins] Active User Plugins (compatible with all attached CLIs):"]
         for p in enabled:
             summary = f"- [{p.id}] {p.name}"
             if p.description:
@@ -225,7 +240,7 @@ class PluginStore:
             lines.append(summary)
             if p.instructions:
                 lines.append(f"  Skill rule: {p.instructions}")
-            if p.command:
+            if p.command and not self._is_mcp_server_command(p.command):
                 lines.append(
                     f'  Callable CLI tool: emit {{"action":"run_plugin","target":"{p.id}","text":"<args>"}}'
                 )
@@ -239,17 +254,35 @@ class PluginStore:
             raise RuntimeError(f"Plugin '{plugin.name}' is disabled.")
         if not plugin.command:
             raise RuntimeError(f"Plugin '{plugin.name}' has no executable CLI command.")
+        if self._is_mcp_server_command(plugin.command):
+            raise RuntimeError(
+                f"Plugin '{plugin.name}' is an MCP server — use its MCP tools directly instead of run_plugin."
+            )
 
         arg = (arg_text or "").strip()
-        cmd = plugin.command
-        if "{input}" in cmd:
-            cmd = cmd.replace("{input}", arg)
-        elif arg:
-            cmd = f"{cmd} {arg}"
+        # Parse the configured plugin command into an argv list (shell=False) so LLM/user args
+        # can NEVER inject shell metacharacters (&, |, ;, >) into cmd.exe.
+        raw_parts = shlex.split(plugin.command, posix=False)
+        if not raw_parts:
+            raise RuntimeError(f"Plugin '{plugin.name}' command is empty.")
+        argv: list[str] = []
+        used_placeholder = False
+        for tok in raw_parts:
+            clean_tok = tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"} else tok
+            if "{input}" in clean_tok:
+                argv.append(clean_tok.replace("{input}", arg))
+                used_placeholder = True
+            else:
+                argv.append(clean_tok)
+        if not used_placeholder and arg:
+            argv.append(arg)
+        # Resolve bare 'python'/'python3' to Veil's own interpreter so frozen builds always work.
+        if argv[0].lower() in {"python", "python3", "python.exe"}:
+            argv[0] = sys.executable
 
         res = subprocess.run(
-            cmd,
-            shell=True,
+            argv,
+            shell=False,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -260,7 +293,7 @@ class PluginStore:
         out = ((res.stdout or "") + ("\n" + res.stderr if res.stderr else "")).strip()
         if res.returncode != 0:
             raise RuntimeError(f"Plugin '{plugin.name}' exited with {res.returncode}: {out[:600]}")
-        return out
+        return out[:2000] if out else f"Plugin '{plugin.name}' completed cleanly."
 
     def install_from_github_or_mcp(self, spec: str) -> VeilPlugin:
         """Install any GitHub MCP/skill repo URL or npm/uvx MCP package across all Veil CLIs."""
@@ -328,7 +361,7 @@ class PluginStore:
             name=name,
             description=desc,
             instructions=instructions,
-            command=f"{mcp_cmd} {' '.join(mcp_args)}".strip() if mcp_cmd else "",
+            # MCP servers run via external CLI MCP config — keep command blank so run_plugin never hangs.
+            command="",
             enabled=True,
         )
-        return (out[:2000] if out else f"Plugin '{plugin.name}' completed cleanly.")

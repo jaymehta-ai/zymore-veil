@@ -829,7 +829,17 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
 <script>
 let bridge = null;
 
-function hydrate(payload) {
+function escHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Refresh only live provider/display/window status panels without touching user-edited inputs.
+function updateStatuses(payload) {
   const list = document.getElementById("statusList");
   list.innerHTML = "";
   for (const st of payload.statuses || []) {
@@ -838,12 +848,40 @@ function hydrate(payload) {
     row.innerHTML = `
       <div class="status-dot ${st.available ? "on" : ""}"></div>
       <div>
-        <div class="status-name">${st.name}</div>
-        <div class="status-detail">${st.detail}</div>
+        <div class="status-name">${escHtml(st.name)}</div>
+        <div class="status-detail">${escHtml(st.detail)}</div>
       </div>`;
     list.appendChild(row);
   }
 
+  const displays = payload.displays || [];
+  const windows = payload.windows || [];
+  const monSel = document.getElementById("target_monitor");
+  const prevChoice = monSel.value;
+  monSel.innerHTML = "";
+  for (const d of displays) {
+    const opt = document.createElement("option");
+    opt.value = String(d.index);
+    opt.textContent = d.name;
+    monSel.appendChild(opt);
+  }
+  if (!displays.length) {
+    const opt = document.createElement("option");
+    opt.value = "1";
+    opt.textContent = "Display 1 (Primary)";
+    monSel.appendChild(opt);
+  }
+  const desired = prevChoice || String(payload.target_monitor || 1);
+  monSel.value = desired;
+  document.getElementById("screenSummary").textContent =
+    `${displays.length} screen${displays.length === 1 ? "" : "s"} · ${windows.length} open window${windows.length === 1 ? "" : "s"}`;
+  document.getElementById("windowsSummary").innerHTML = windows
+    .slice(0, 12)
+    .map(w => `• [Display ${escHtml(w.monitor)}] ${escHtml(w.title || "")}`)
+    .join("<br>");
+}
+
+function hydrate(payload) {
   const c = payload.config || {};
   for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
@@ -873,29 +911,13 @@ function hydrate(payload) {
     setUpdateStatus(`Current version v${payload.app_version}`, false);
   }
 
-  const displays = payload.displays || [];
-  const windows = payload.windows || [];
-  const monSel = document.getElementById("target_monitor");
-  monSel.innerHTML = "";
-  for (const d of displays) {
-    const opt = document.createElement("option");
-    opt.value = String(d.index);
-    opt.textContent = d.name;
-    monSel.appendChild(opt);
-  }
-  if (!displays.length) {
-    const opt = document.createElement("option");
-    opt.value = "1";
-    opt.textContent = "Display 1 (Primary)";
-    monSel.appendChild(opt);
-  }
-  monSel.value = String(c.target_monitor || 1);
-  document.getElementById("screenSummary").textContent =
-    `${displays.length} screen${displays.length === 1 ? "" : "s"} · ${windows.length} open window${windows.length === 1 ? "" : "s"}`;
-  document.getElementById("windowsSummary").innerHTML = windows
-    .slice(0, 12)
-    .map(w => `• [Display ${w.monitor}] ${w.title.replace(/</g, "&lt;")}`)
-    .join("<br>");
+  updateStatuses({
+    statuses: payload.statuses || [],
+    displays: payload.displays || [],
+    windows: payload.windows || [],
+    target_monitor: c.target_monitor || 1,
+  });
+  document.getElementById("target_monitor").value = String(c.target_monitor || 1);
 }
 
 function updateWakeHint() {

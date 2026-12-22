@@ -8,37 +8,58 @@ import json
 import os
 import socket
 import struct
+import time
 import urllib.parse
 from typing import Any
 
 import httpx
 
 
+def _ws_recv_exact(sock: socket.socket, n: int) -> bytes:
+    """Read exactly `n` bytes from a TCP socket or raise ConnectionError on premature EOF."""
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("CDP WebSocket closed unexpectedly.")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def _ws_recv_frame(sock: socket.socket) -> tuple[int, bytes]:
-    hdr = b""
-    while len(hdr) < 2:
-        chunk = sock.recv(2 - len(hdr))
-        if not chunk:
-            raise ConnectionError("CDP WebSocket closed.")
-        hdr += chunk
-    b1, b2 = hdr[0], hdr[1]
-    opcode = b1 & 0x0F
-    length = b2 & 0x7F
-    if length == 126:
-        ext = sock.recv(2)
-        length = struct.unpack("!H", ext)[0]
-    elif length == 127:
-        ext = sock.recv(8)
-        length = struct.unpack("!Q", ext)[0]
-    if b2 & 0x80:
-        sock.recv(4)
-    data = bytearray()
-    while len(data) < length:
-        chunk = sock.recv(length - len(data))
-        if not chunk:
-            break
-        data.extend(chunk)
-    return opcode, bytes(data)
+    """Receive one complete RFC 6455 WebSocket message (handling fragmentation, masking, and Ping)."""
+    msg_opcode = 0
+    fragments: list[bytes] = []
+    while True:
+        hdr = _ws_recv_exact(sock, 2)
+        b1, b2 = hdr[0], hdr[1]
+        fin = bool(b1 & 0x80)
+        opcode = b1 & 0x0F
+        masked = bool(b2 & 0x80)
+        length = b2 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", _ws_recv_exact(sock, 2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", _ws_recv_exact(sock, 8))[0]
+        mask_key = _ws_recv_exact(sock, 4) if masked else b""
+        payload = _ws_recv_exact(sock, length) if length else b""
+        if masked and payload:
+            payload = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+        # Respond to Ping (0x9) with masked Pong (0xA) and keep reading.
+        if opcode == 0x9:
+            p_mask = os.urandom(4)
+            p_hdr = bytearray([0x8A, 0x80 | min(125, len(payload))])
+            p_hdr.extend(p_mask)
+            p_body = bytes(b ^ p_mask[i % 4] for i, b in enumerate(payload[:125]))
+            sock.sendall(bytes(p_hdr) + p_body)
+            continue
+        if opcode == 0xA:
+            continue
+        if opcode != 0:
+            msg_opcode = opcode
+        fragments.append(payload)
+        if fin:
+            return msg_opcode, b"".join(fragments)
 
 
 def _ws_send_text(sock: socket.socket, text: str) -> None:
@@ -77,6 +98,7 @@ class CDPClient:
         self.host = host
         self._msg_id = 0
         self._last_url = ""
+        self._unavailable_until = 0.0
 
     def _detect_active_tab_title(self) -> str:
         """Read the active browser tab title from the foreground or topmost browser window."""
@@ -107,10 +129,15 @@ class CDPClient:
 
     def active_page_ws(self, timeout: float = 0.18, prefer_hint: str = "") -> tuple[str, str, str] | None:
         """Return (ws_url, current_url, title) for the matching/active browser tab, or None."""
+        # Fast negative cache: avoid repeated TCP connection-refused stalls when Chrome :9222 isn't open.
+        if time.monotonic() < self._unavailable_until:
+            return None
         try:
-            with httpx.Client(timeout=timeout) as client:
+            # Localhost CDP must bypass system HTTP_PROXY env vars.
+            with httpx.Client(timeout=timeout, trust_env=False) as client:
                 r = client.get(f"http://{self.host}:{self.port}/json/list")
             if r.status_code != 200:
+                self._unavailable_until = time.monotonic() + 3.0
                 return None
             pages = r.json()
             if not isinstance(pages, list):
@@ -149,6 +176,7 @@ class CDPClient:
                         http_fallback = cand
             return exact_win_match or partial_win_match or last_url_match or http_fallback or fallback
         except Exception:
+            self._unavailable_until = time.monotonic() + 3.0
             return None
         return None
 

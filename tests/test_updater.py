@@ -142,3 +142,47 @@ def test_patch_update_detection_and_runtime_gate():
         runtime_version=RUNTIME_VERSION,
     )
     assert can_use_patch(match, is_frozen=True) is True
+
+
+def test_phase3_security_hardening(tmp_path):
+    import zipfile
+    import pytest
+    from veil.history import redact_pii
+    from veil.plugins import PluginStore
+    from veil.updater import _safe_extract_zip, is_newer_version
+    from veil.win32.input import Win32Input
+
+    # 1. Pre-release ranks below stable
+    assert is_newer_version("0.2.25-rc1", "0.2.25") is False
+    assert is_newer_version("0.2.25", "0.2.25-rc1") is True
+
+    # 2. Zip-Slip traversal blocked
+    evil_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../../outside.txt", "pwned")
+    with zipfile.ZipFile(evil_zip, "r") as zf:
+        with pytest.raises(RuntimeError, match="unsafe zip entry"):
+            _safe_extract_zip(zf, tmp_path / "stage")
+
+    # 3. Plugin run_plugin uses shell=False so '& echo INJECTED' is passed literally, not executed
+    pstore = PluginStore(path=tmp_path / "plugins.json")
+    pstore.upsert_plugin(
+        name="Echo Safe",
+        description="Safe echo",
+        command='python -c "import sys; print(sys.argv[1])" {input}',
+        enabled=True,
+    )
+    out = pstore.run_plugin("echo-safe", "hello & echo PWNED")
+    assert out == "hello & echo PWNED"
+
+    # 4. Browser CLI flag injection blocked
+    win_in = Win32Input()
+    with pytest.raises(ValueError, match="unsafe browser URL"):
+        win_in.open_url_in_browser("chrome", "--gpu-launcher=calc.exe")
+
+    # 5. Expanded PII redaction scrubs AWS keys, JWTs, and password= values
+    scrubbed = redact_pii("aws=AKIAIOSFODNN7EXAMPLE password=supersecret123 email=a@b.com")
+    assert "AKIAIOSFODNN7EXAMPLE" not in scrubbed
+    assert "supersecret123" not in scrubbed
+    assert "a@b.com" not in scrubbed
+
