@@ -1,52 +1,15 @@
-"""Speech-to-Text engine: local faster-whisper (thread-safe + CUDA) and pooled cloud STT."""
+"""Speech-to-Text engine: lightweight CPU-only faster-whisper (int8) and pooled cloud STT."""
 
 from __future__ import annotations
 
 import base64
 import io
-import os
-import sys
 import threading
 import wave
-from pathlib import Path
 from typing import Any
 
 import httpx
 import numpy as np
-
-from ..resources import resource_roots
-
-_CUDA_DLL_HANDLES: list[Any] = []
-_CUDA_DIRS_ADDED = False
-
-
-def register_cuda_dlls() -> None:
-    """Register NVIDIA CUDA 12 DLL directories across venv and frozen PyInstaller bundles on Windows."""
-    global _CUDA_DIRS_ADDED
-    if _CUDA_DIRS_ADDED or sys.platform != "win32":
-        return
-    _CUDA_DIRS_ADDED = True
-
-    candidate_roots: list[Path] = [
-        Path(sys.prefix) / "Lib" / "site-packages" / "nvidia",
-        *[r / "nvidia" for r in resource_roots()],
-    ]
-    extra_paths: list[str] = []
-    for nvidia_root in candidate_roots:
-        if not nvidia_root.is_dir():
-            continue
-        for bin_dir in nvidia_root.glob("*/bin"):
-            if bin_dir.is_dir():
-                s = str(bin_dir)
-                if s not in extra_paths:
-                    extra_paths.append(s)
-                    if hasattr(os, "add_dll_directory"):
-                        try:
-                            _CUDA_DLL_HANDLES.append(os.add_dll_directory(s))
-                        except OSError:
-                            pass
-    if extra_paths:
-        os.environ["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + os.environ.get("PATH", "")
 
 
 def build_whisper_prompt(
@@ -196,7 +159,6 @@ class SpeechToText:
             with self._lock:
                 self._model = None
                 self._loaded_device = ""
-                self._sherpa_rec = None
 
     def _get_whisper_model(self, force_cpu: bool = False):
         with self._lock:
@@ -204,21 +166,12 @@ class SpeechToText:
                 return self._model
             from faster_whisper import WhisperModel
 
-            if force_cpu or self.device == "cpu":
-                attempts = [("cpu", "int8")]
-            else:
-                register_cuda_dlls()
-                attempts = [("cuda", "int8_float16"), ("cuda", "float16"), ("cpu", "int8")]
-
-            last_err: Exception | None = None
-            for dev, compute in attempts:
-                try:
-                    self._model = WhisperModel(self.model_size, device=dev, compute_type=compute)
-                    self._loaded_device = dev
-                    return self._model
-                except Exception as exc:
-                    last_err = exc
-            raise RuntimeError(f"Failed to load Whisper model '{self.model_size}': {last_err}")
+            try:
+                self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+                self._loaded_device = "cpu"
+                return self._model
+            except Exception as exc:
+                raise RuntimeError(f"Failed to load CPU Whisper model '{self.model_size}': {exc}") from exc
 
     def warmup(self) -> None:
         if self.engine == "faster-whisper":
@@ -286,10 +239,6 @@ class SpeechToText:
                 return "" if _is_whisper_hallucination(txt) else txt
             except Exception:
                 pass
-        if self.engine in {"sherpa-nemotron", "sherpa-moonshine"}:
-            sherpa_txt = self._transcribe_sherpa(wav_bytes)
-            if sherpa_txt is not None:
-                return sherpa_txt
         prompt = (
             initial_prompt
             if initial_prompt is not None
@@ -349,64 +298,9 @@ class SpeechToText:
             kwargs["initial_prompt"] = initial_prompt
 
         with self._infer_lock:
-            try:
-                segments, _ = model.transcribe(audio_np, **kwargs)
-                out = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
-                return "" if (final and _is_whisper_hallucination(out)) else out
-            except Exception as exc:
-                if self._loaded_device == "cuda" and ("cublas" in str(exc).lower() or "cuda" in str(exc).lower()):
-                    model = self._get_whisper_model(force_cpu=True)
-                    segments, _ = model.transcribe(audio_np, **kwargs)
-                    out = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
-                    return "" if (final and _is_whisper_hallucination(out)) else out
-                raise
-
-    def _transcribe_sherpa(self, wav_bytes: bytes) -> str | None:
-        """Optional CPU-only sherpa-onnx streaming STT (Nemotron 3.5 / Moonshine v2); returns None to fall back cleanly."""
-        try:
-            import sherpa_onnx  # type: ignore
-
-            from .model_pack import local_models_dir
-
-            root = local_models_dir()
-            model_dir = root / (
-                "sherpa-onnx-moonshine-v2-streaming-en"
-                if self.engine == "sherpa-moonshine"
-                else "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8"
-            )
-            if not model_dir.is_dir():
-                return None
-            audio_np = wav_bytes_to_float32(wav_bytes, target_rate=16000)
-            if audio_np.size == 0:
-                return ""
-            tokens = model_dir / "tokens.txt"
-            if not tokens.is_file():
-                return None
-            rec = getattr(self, "_sherpa_rec", None)
-            if rec is None:
-                enc = next(model_dir.glob("*encoder*.onnx"), None)
-                dec = next(model_dir.glob("*decoder*.onnx"), None)
-                joiner = next(model_dir.glob("*joiner*.onnx"), None)
-                if enc and dec and joiner and hasattr(sherpa_onnx, "OnlineRecognizer"):
-                    rec = sherpa_onnx.OnlineRecognizer.from_transducer(
-                        tokens=str(tokens),
-                        encoder=str(enc),
-                        decoder=str(dec),
-                        joiner=str(joiner),
-                        num_threads=4,
-                        provider="cpu",
-                    )
-                    self._sherpa_rec = rec
-            if rec is None:
-                return None
-            stream = rec.create_stream()
-            stream.accept_waveform(16000, audio_np)
-            stream.input_finished()
-            while rec.is_ready(stream):
-                rec.decode_stream(stream)
-            return str(rec.get_result(stream) or "").strip()
-        except Exception:
-            return None
+            segments, _ = model.transcribe(audio_np, **kwargs)
+            out = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+            return "" if (final and _is_whisper_hallucination(out)) else out
 
     def _transcribe_openai(self, wav_bytes: bytes, language: str | None = None) -> str:
         files = {"file": ("speech.wav", wav_bytes, "audio/wav")}

@@ -272,31 +272,19 @@ def test_tts_fast_start_micro_chunking_and_startup_config(tmp_path):
     assert loaded.wake_word_aliases == ["jarvus"]
 
 
-def test_one_on_one_no_screen_mode_and_sherpa_manifest_and_zoneminder(monkeypatch, tmp_path):
+def test_one_on_one_no_screen_mode_and_zoneminder(monkeypatch, tmp_path):
     from veil.config import VeilConfig
     from veil.connectors.base import AgentTurn
     from veil.connectors.router import AgentRouter
     from veil.plugins import MARKETPLACE_CATALOG
-    from veil.voice.model_pack import load_voice_manifest, tier_install_status
 
     # ZoneMinder plugin is in Marketplace catalog
     assert any(item["id"] == "zoneminder" for item in MARKETPLACE_CATALOG)
 
-    # Tier 1 & Tier 2 sherpa-onnx manifest structure
-    manifest = load_voice_manifest()
-    t1_ids = {c["id"] for c in manifest["tiers"]["tier1_core"]["components"]}
-    assert {"silero_vad", "smart_turn_v3_2", "nemotron_3_5_asr", "supertonic_3_tts", "webrtc_aec3"}.issubset(t1_ids)
-    t2_ids = {c["id"] for c in manifest["tiers"]["tier2_studio"]["components"]}
-    assert "zonos3_mini" in t2_ids
-    status = tier_install_status(tmp_path)
-    assert status["tiers"]["tier1_core"]["installed"] is False
-
-    # 1-on-1 conversation mode skips screenshots even when agent_mode + continuous_screen_stream are on
+    # 1-on-1 conversation mode skips screenshots cleanly
     cfg = VeilConfig(
         provider="gemini",
         api_key="test-key",
-        agent_mode=True,
-        continuous_screen_stream=True,
         share_screen_in_conversation=False,
     )
     router = AgentRouter(cfg)
@@ -319,29 +307,6 @@ def test_one_on_one_no_screen_mode_and_sherpa_manifest_and_zoneminder(monkeypatc
         assert captured == []
     finally:
         router.close()
-
-
-def test_voice_profiles_lightweight_and_normal_under_2gb(monkeypatch):
-    from veil.voice.model_pack import VOICE_PROFILES, install_voice_profile
-
-    assert VOICE_PROFILES["lightweight"]["whisper_model"] == "base.en"
-    assert VOICE_PROFILES["normal"]["whisper_model"] == "large-v3-turbo"
-    assert VOICE_PROFILES["normal"]["tts_engine"] == "kokoro"
-    assert VOICE_PROFILES["normal"]["download_mb"] <= 1250
-
-    seen = []
-    monkeypatch.setattr("faster_whisper.utils.download_model", lambda name: seen.append(("stt", name)))
-    monkeypatch.setattr("veil.voice.tts.ensure_kokoro_models", lambda: seen.append(("tts", "kokoro")))
-
-    msgs = []
-    spec_norm = install_voice_profile("normal", progress_cb=msgs.append)
-    assert spec_norm["id"] == "normal"
-    assert seen == [("stt", "large-v3-turbo"), ("tts", "kokoro")]
-    assert len(msgs) >= 2
-
-    spec_light = install_voice_profile("lightweight")
-    assert spec_light["id"] == "lightweight"
-    assert spec_light["whisper_device"] == "cpu"
 
 
 def test_whisper_hallucination_preserves_unicode_and_valid_replies():

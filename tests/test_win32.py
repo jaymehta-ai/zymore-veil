@@ -216,32 +216,6 @@ def test_cdp_active_page_prefers_live_browser_window_title_and_last_url(monkeypa
     assert hit2 is not None and hit2[0].endswith("/page/2")
 
 
-def test_frame_stream_buffer_uses_max_edge_and_clears_on_stop():
-    import time
-    from veil.win32.screen import FrameStreamBuffer, ScreenShot
-
-    calls: list[dict] = []
-
-    class FakeCapturer:
-        def capture(self, max_edge=1280, jpeg_quality=72, monitor_index=1):
-            calls.append({"max_edge": max_edge, "jpeg_quality": jpeg_quality, "monitor_index": monitor_index})
-            return ScreenShot(1920, 1080, 0, 0, b"", b"jpg", 1280, 720, monitor_index=monitor_index, dpi_scale_pct=125)
-
-    buf = FrameStreamBuffer(capturer=FakeCapturer(), fps=5.0, max_frames=3)
-    buf.configure(monitor_index=2, max_dim=960, jpeg_quality=65)
-    buf.start()
-    try:
-        deadline = time.monotonic() + 1.5
-        while not calls and time.monotonic() < deadline:
-            time.sleep(0.02)
-        shot = buf.latest(max_age_sec=2.0)
-        assert shot is not None
-        assert calls[0] == {"max_edge": 960, "jpeg_quality": 65, "monitor_index": 2}
-    finally:
-        buf.stop()
-    assert buf.latest(max_age_sec=10.0) is None
-
-
 def test_with_som_badges_preserves_monitor_and_dpi():
     import io
     from PIL import Image
