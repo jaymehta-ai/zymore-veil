@@ -1,52 +1,20 @@
-"""CLI / python -m veil entry point."""
+"""Veil CLI Harness & MCP Server entrypoint."""
 
 from __future__ import annotations
 
-import multiprocessing
 import sys
-
-_INSTANCE_MUTEX_HANDLE = None
-
-
-def _acquire_single_instance_mutex() -> bool:
-    """Return True if this is the primary Veil GUI instance on Windows."""
-    global _INSTANCE_MUTEX_HANDLE
-    if sys.platform != "win32":
-        return True
-    try:
-        import ctypes
-
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, "Local\\Zymore.Veil.SingleInstance")
-        if not handle:
-            return True
-        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-            kernel32.CloseHandle(handle)
-            return False
-        _INSTANCE_MUTEX_HANDLE = handle
-    except Exception:
-        pass
-    return True
 
 
 def main() -> int:
-    multiprocessing.freeze_support()
-    if "--mcp" in sys.argv[1:]:
-        from veil.mcp_server import run_mcp_stdio
+    if "--mcp" in sys.argv:
+        from .mcp_server import run_mcp_stdio_server
 
-        return run_mcp_stdio()
-
-    if not _acquire_single_instance_mutex():
+        run_mcp_stdio_server()
         return 0
+    from .ui.app import VeilApplication
 
-    from veil.win32.dpi import ensure_dpi_aware
-    from veil.ui.app import VeilApplication
-
-    ensure_dpi_aware()
-    app = VeilApplication(sys.argv)
-    return app.run()
+    return VeilApplication(sys.argv).run()
 
 
 if __name__ == "__main__":
-    multiprocessing.freeze_support()
     raise SystemExit(main())

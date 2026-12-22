@@ -1,5 +1,1 @@
-"""PySide6 desktop UI components for Veil."""
-
-from .app import VeilApplication
-
-__all__ = ["VeilApplication"]
+"""Veil UI layer: Stealth Workspace CLI Harness, Translucent Meet Gist Overlay, and Approval Dialog."""
