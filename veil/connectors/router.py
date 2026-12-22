@@ -1689,18 +1689,30 @@ class AgentRouter:
                     except Exception:
                         ext_plugins = []
                 attached_mcps: list[str] = []
+                installed_skills: list[str] = []
                 try:
-                    from ..mcp_installer import list_attached_mcps
+                    from ..mcp_installer import list_attached_mcps, list_installed_skills
 
                     attached_mcps = list_attached_mcps()
+                    installed_skills = list_installed_skills()
                 except Exception:
                     attached_mcps = []
+                    installed_skills = []
                 ext_parts: list[str] = []
                 if ext_plugins:
                     ext_parts.append(f"Enabled plugins: {', '.join(ext_plugins)}")
                 if attached_mcps:
                     ext_parts.append(f"Attached external MCP servers: {', '.join(attached_mcps)}")
+                if installed_skills:
+                    ext_parts.append(f"Installed skills: {', '.join(installed_skills)}")
                 ext_txt = (" | " + " | ".join(ext_parts)) if ext_parts else ""
+                mcp_guidance = (
+                    f"[Attached MCP Servers & Skills]: {' | '.join(ext_parts)}\n"
+                    "Whenever the user's task involves an app or domain matching an attached MCP server or skill "
+                    "(e.g. Blender, Premiere Pro, Playwright, GitHub), use that MCP server or skill first instead of manual GUI clicking.\n\n"
+                    if ext_parts
+                    else ""
+                )
                 if mcp_active:
                     if exec_mode == "offline":
                         ctx = (
@@ -1708,6 +1720,7 @@ class AgentRouter:
                             "Connected MCP tools you can use anytime: veil_call_user (ring user's phone or send phone notification via mode='ring'|'notify'), "
                             "veil_notify, veil_ask_user, veil_get_profile, veil_memory_search, veil_memory_remember, veil_memory_forget"
                             f"{ext_txt}. Display tools (veil_screenshot, veil_ui_controls, veil_desktop_act, veil_cdp_eval) are DISABLED in Offline mode.\n\n"
+                            + mcp_guidance
                             + ctx
                         )
                     else:
@@ -1717,6 +1730,7 @@ class AgentRouter:
                             "veil_desktop_act, veil_cdp_eval, veil_call_user (ring user's phone or send phone notification via mode='ring'|'notify'), "
                             "veil_notify, veil_ask_user, veil_get_profile, veil_memory_search, veil_memory_remember, veil_memory_forget"
                             f"{ext_txt}. Call veil_screenshot only when you need to see the screen.\n\n"
+                            + mcp_guidance
                             + ctx
                         )
                 elif exec_mode == "offline":
@@ -1724,11 +1738,13 @@ class AgentRouter:
                         "[Veil Mode: OFFLINE — Display & Screen-Share Disabled]\n"
                         "Phone calling/notification available: use action:'call_user' (target:'ring'|'notify', text:'reason') anytime to ring or notify the user's phone.\n"
                         f"Answer directly without touching the display{ext_txt}.\n\n"
+                        + mcp_guidance
                         + ctx
                     )
                 else:
                     ctx = (
                         "[CallVeil Phone Tool Available]: Use action:'call_user' (target:'ring'|'notify', text:'reason') anytime you need to call or notify the user's phone.\n\n"
+                        + mcp_guidance
                         + ctx
                     )
             if step_idx == 0 and getattr(self, "memory", None) is not None:
@@ -1748,7 +1764,7 @@ class AgentRouter:
                     f"NEVER say a message was sent or task finished if you only opened the app.\n\n{ctx}"
                 )
 
-            _NON_GUI_ACTIONS = {"call_user", "run_plugin", "run_macro", "copy_file"}
+            _NON_GUI_ACTIONS = {"call_user", "run_plugin", "run_macro"}
 
             if isinstance(provider, CodexConnector):
                 codex_did_act = False
@@ -1824,7 +1840,7 @@ class AgentRouter:
                                     time.sleep(0.08)
                                     cur_title, cur_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=cur_shot, timeout_sec=0.18)
                                     live_title, live_controls = cur_title, cur_controls
-                                elif not has_more and share_screen and act.action in {"click", "double_click", "right_click", "click_control", "click_number", "press", "type"}:
+                                elif not has_more and share_screen and act.action in {"click", "double_click", "right_click", "click_control", "click_number", "press", "type", "scroll", "browser_shortcut"}:
                                     need_fresh_visual = True
                                     time.sleep(0.16)
 
@@ -1884,13 +1900,21 @@ class AgentRouter:
                 self._in_model_turn = True
                 self._active_provider_id = getattr(provider, "id", "")
                 try:
+                    # Only pass fresh_thread when the provider supports it (keeps FakeCodex test doubles compatible).
+                    import inspect
+
+                    plan_kwargs: dict[str, Any] = {
+                        "tool_executor": _codex_exec,
+                        "effort": getattr(self.config, "thinking_effort", "medium"),
+                    }
+                    if "fresh_thread" in inspect.signature(provider.plan_step).parameters:
+                        plan_kwargs["fresh_thread"] = (step_idx == 0)
                     turn = provider.plan_step(
                         cmd_text,
                         model_shot,
                         ctx,
                         ctx_history,
-                        tool_executor=_codex_exec,
-                        effort=getattr(self.config, "thinking_effort", "medium"),
+                        **plan_kwargs,
                     )
                 finally:
                     self._in_model_turn = False
@@ -1921,7 +1945,10 @@ class AgentRouter:
                             f"Call `desktop` with valid actions now."
                         )
                         continue
-                    if not last_reply:
+                    if not codex_did_act:
+                        # NEVER return a hallucinated "Sent/Done" reply when zero actions were executed!
+                        last_reply = "I didn't execute any actions for that request yet. Please try again."
+                    elif not last_reply:
                         last_reply = "I hit a snag trying to do that. Want me to try another way?"
 
                 # Apply the same premature-done multi-step guard to Codex as other providers.
@@ -2184,11 +2211,6 @@ class AgentRouter:
             if self.plugin_store is None:
                 raise RuntimeError("No plugin store is attached.")
             return self.plugin_store.run_plugin(act.target, act.text)
-
-        if kind == "copy_file" and (act.target or act.text):
-            if hasattr(self.input, "copy_file_to_clipboard"):
-                return self.input.copy_file_to_clipboard(act.target or act.text, name_query=act.text if act.target else "")
-            raise RuntimeError("copy_file is not supported by the current input backend.")
 
         if kind == "run_macro" and act.target:
             if self.macro_store is None:

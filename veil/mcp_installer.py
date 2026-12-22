@@ -186,3 +186,29 @@ def list_attached_mcps(home: Path | None = None) -> list[str]:
         except Exception:
             pass
     return names
+
+
+def list_installed_skills(home: Path | None = None, max_skills: int = 30) -> list[str]:
+    """Discover installed skill names across Antigravity, Codex, and ~/.agents/skills."""
+    root = home or Path.home()
+    skills: list[str] = []
+    seen: set[str] = set()
+    for base in (
+        root / ".gemini" / "config" / "skills",
+        root / ".agents" / "skills",
+        root / ".codex" / "skills",
+    ):
+        if not base.is_dir():
+            continue
+        try:
+            for child in sorted(base.iterdir()):
+                if child.is_dir() and (child / "SKILL.md").is_file():
+                    low = child.name.lower()
+                    if low not in seen:
+                        seen.add(low)
+                        skills.append(child.name)
+                        if len(skills) >= max_skills:
+                            return skills
+        except OSError:
+            continue
+    return skills
