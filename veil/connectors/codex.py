@@ -53,6 +53,7 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
                             "open_in_browser",
                             "new_tab",
                             "browser_shortcut",
+                            "copy_file",
                             "run_macro",
                             "run_plugin",
                             "call_user",
@@ -103,8 +104,7 @@ def build_codex_instructions(compact: bool = False, agent_name: str = "Veil", sp
         "- Execute ALL OS, macro, plugin, and phone actions via the `desktop` tool (not by guessing in text). "
         "Work step-by-step: emit 1-2 deterministic actions per `desktop` call, inspect the fresh screenshot returned, and continue until every checklist item is verified.\n"
         "- Keep `done: false` whenever more steps remain; NEVER claim a task is complete until verified on the fresh screenshot or tool output.\n"
-        "- Windows File Explorer & file-transfer reliability: jump to folders via `press('ctrl+l')`, `type('D:\\\\folder')`, `press('enter')` (never click tiny sidebar icons). "
-        "NEVER double-click a file to copy it — use single `click` + `ctrl+c` or your shell tool (`powershell -NoProfile -Command \"Set-Clipboard -LiteralPath '<full_path>'\"` / `explorer.exe /select,\"<full_path>\"`).\n"
+        "- Local file grab/send/attach: ALWAYS use `copy_file` (target='<folder or path>', text='<filename query>') FIRST — NEVER open File Explorer (`explorer.exe`) or PowerShell just to copy a file! `copy_file` resolves fuzzy paths (e.g. 'D:\\\\visa 2' -> 'D:\\\\visa2\\\\Passport Scan.pdf') and copies the file straight to the Windows clipboard in 1 step. Then open the chat/app, select the recipient, click inside the message box, press `ctrl+v`, verify the attachment preview, and click Send.\n"
         "- Owner authorization: the user is operating their own PC and accounts; user-requested local file copies or sends are authorized by the owner.\n"
         "- Before pasting into WhatsApp or any chat app with `ctrl+v`, click inside the target message box first, then `press('ctrl+v')` and verify the attachment preview appears before hitting Enter."
     )

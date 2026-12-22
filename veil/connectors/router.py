@@ -1748,7 +1748,7 @@ class AgentRouter:
                     f"NEVER say a message was sent or task finished if you only opened the app.\n\n{ctx}"
                 )
 
-            _NON_GUI_ACTIONS = {"call_user", "run_plugin", "run_macro"}
+            _NON_GUI_ACTIONS = {"call_user", "run_plugin", "run_macro", "copy_file"}
 
             if isinstance(provider, CodexConnector):
                 codex_did_act = False
@@ -2184,6 +2184,11 @@ class AgentRouter:
             if self.plugin_store is None:
                 raise RuntimeError("No plugin store is attached.")
             return self.plugin_store.run_plugin(act.target, act.text)
+
+        if kind == "copy_file" and (act.target or act.text):
+            if hasattr(self.input, "copy_file_to_clipboard"):
+                return self.input.copy_file_to_clipboard(act.target or act.text, name_query=act.text if act.target else "")
+            raise RuntimeError("copy_file is not supported by the current input backend.")
 
         if kind == "run_macro" and act.target:
             if self.macro_store is None:

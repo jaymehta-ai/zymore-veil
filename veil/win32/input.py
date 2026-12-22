@@ -353,6 +353,37 @@ class Win32Input:
             return
         self.type_text(text)
 
+    def copy_file_to_clipboard(self, path_hint: str, name_query: str = "") -> str:
+        """Resolve a local file (tolerating spacing/case typos like 'D:\\visa 2' -> 'D:\\visa2') and copy it to the Windows clipboard."""
+        resolved = resolve_local_file(path_hint, name_query=name_query)
+        from .subprocess_util import no_window_kwargs
+
+        env = dict(os.environ)
+        env["VEIL_CLIP_PATH"] = str(resolved)
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Set-Clipboard -LiteralPath $env:VEIL_CLIP_PATH",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6.0,
+            env=env,
+            **no_window_kwargs(),
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(f"Failed to copy file to clipboard: {err[:200]}")
+        return (
+            f"Copied file '{resolved}' to Windows clipboard. "
+            f"Now open the target app, click its message box, and press ctrl+v (or use Attach with path '{resolved}')."
+        )
+
     def press_shortcut(self, chord: str) -> None:
         parts = [p.strip().lower() for p in chord.split("+") if p.strip()]
         if not parts:
@@ -547,6 +578,114 @@ class Win32Input:
             raise ValueError(f"Refused to launch unsafe target via ShellExecute: {raw!r}")
         os.startfile(raw)
         return f"Opened {raw}."
+
+
+def _norm_fs_token(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
+def _resolve_folder_fuzzy(folder_hint: str) -> Path | None:
+    """Resolve a folder path, tolerating minor spacing/case differences (e.g. 'D:\\visa 2' -> 'D:\\visa2')."""
+    raw = (folder_hint or "").strip().strip('"').strip("'")
+    if not raw:
+        return None
+    low = raw.lower()
+    if low in KNOWN_FOLDERS and KNOWN_FOLDERS[low].is_dir():
+        return KNOWN_FOLDERS[low]
+    p = Path(raw).expanduser()
+    if p.is_dir():
+        return p
+    # Walk from the deepest existing ancestor and fuzzy-match remaining segments.
+    parts = p.parts
+    if not parts:
+        return None
+    cur = Path(parts[0])
+    if not cur.exists():
+        return None
+    for seg in parts[1:]:
+        direct = cur / seg
+        if direct.exists():
+            cur = direct
+            continue
+        want = _norm_fs_token(seg)
+        match = None
+        try:
+            for child in cur.iterdir():
+                if _norm_fs_token(child.name) == want:
+                    match = child
+                    break
+            if match is None and want:
+                for child in cur.iterdir():
+                    if want in _norm_fs_token(child.name):
+                        match = child
+                        break
+        except OSError:
+            return None
+        if match is None:
+            return None
+        cur = match
+    return cur if cur.is_dir() else (cur.parent if cur.is_file() else None)
+
+
+def resolve_local_file(path_hint: str, name_query: str = "") -> Path:
+    """Find a local file from a file/folder hint + optional filename query (fuzzy on spaces/case)."""
+    raw = (path_hint or "").strip().strip('"').strip("'")
+    q = (name_query or "").strip()
+    if raw:
+        direct = Path(raw).expanduser()
+        if direct.is_file():
+            return direct
+    folder = _resolve_folder_fuzzy(raw) if raw else KNOWN_FOLDERS.get("downloads")
+    if folder is None and raw:
+        # Maybe path_hint was '<folder>\<file>' where the folder had a spacing typo (e.g. D:\visa 2\passport.pdf).
+        parent = _resolve_folder_fuzzy(str(Path(raw).parent))
+        if parent is not None:
+            folder = parent
+            q = q or Path(raw).name
+    if folder is None or not folder.is_dir():
+        raise FileNotFoundError(f"Could not find folder or file '{path_hint}'.")
+
+    # Search immediate folder first (and 1 level deep if needed).
+    candidates: list[Path] = []
+    try:
+        for item in folder.iterdir():
+            if item.is_file():
+                candidates.append(item)
+    except OSError as exc:
+        raise FileNotFoundError(f"Cannot read folder '{folder}': {exc}") from exc
+    if not candidates:
+        raise FileNotFoundError(f"No files found inside '{folder}'.")
+    if not q:
+        candidates.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        return candidates[0]
+
+    q_norm = _norm_fs_token(q)
+    q_tokens = [t for t in re.findall(r"[a-z0-9]+", q.lower()) if len(t) >= 2]
+
+    def _score(f: Path) -> tuple[int, float]:
+        stem_norm = _norm_fs_token(f.stem)
+        full_norm = _norm_fs_token(f.name)
+        name_low = f.name.lower()
+        score = 0
+        if q_norm and (q_norm == stem_norm or q_norm == full_norm):
+            score += 100
+        elif q_norm and (q_norm in stem_norm or q_norm in full_norm):
+            score += 60
+        for tok in q_tokens:
+            if tok in name_low:
+                score += 20
+        try:
+            mtime = f.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (score, mtime)
+
+    ranked = sorted(candidates, key=_score, reverse=True)
+    best_score, _ = _score(ranked[0])
+    if best_score <= 0:
+        avail = ", ".join(f.name for f in ranked[:8])
+        raise FileNotFoundError(f"No file matching '{q}' in '{folder}' (found: {avail}).")
+    return ranked[0]
 
 
 _SHORTCUT_CACHE: list[tuple[str, Path]] | None = None

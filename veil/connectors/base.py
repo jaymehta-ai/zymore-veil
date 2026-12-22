@@ -64,14 +64,14 @@ _BASE_SCHEMA_RULES = """Return ONLY a JSON object matching this schema:
   "done": true or false (false if any checklist step still needs execution or visual verification),
   "actions": [
     {
-      "action": "open | open_in_browser | new_tab | browser_shortcut | run_macro | run_plugin | call_user | click | double_click | right_click | move | type | press | scroll | click_control | click_number | highlight | zoom | wait",
+      "action": "open | open_in_browser | new_tab | browser_shortcut | copy_file | run_macro | run_plugin | call_user | click | double_click | right_click | move | type | press | scroll | click_control | click_number | highlight | zoom | wait",
       "x": 0-1000,
       "y": 0-1000,
       "w": 0-1000,
       "h": 0-1000,
-      "text": "text to type, macro params (JSON or key=val; ... for run_macro), plugin args (for run_plugin), reason (for call_user), or highlight label",
+      "text": "text to type, filename query (for copy_file), macro params (JSON or key=val; ... for run_macro), plugin args (for run_plugin), reason (for call_user), or highlight label",
       "shortcut": "ctrl+c | enter | alt+tab | ctrl+t ...",
-      "target": "app/folder/URL, macro id (for run_macro), plugin id (for run_plugin), 'ring' or 'notify' (for call_user), UIA control name, or SoM badge number",
+      "target": "app/folder/URL, folder/file path (for copy_file), macro id (for run_macro), plugin id (for run_plugin), 'ring' or 'notify' (for call_user), UIA control name, or SoM badge number",
       "delta": 3,
       "risky": false,
       "reason": ""

@@ -257,3 +257,18 @@ def test_with_som_badges_preserves_monitor_and_dpi():
     assert badged.monitor_index == 2
     assert badged.dpi_scale_pct == 150
 
+
+def test_resolve_local_file_handles_fuzzy_folder_and_filename(tmp_path):
+    from veil.win32.input import resolve_local_file
+
+    folder = tmp_path / "visa2"
+    folder.mkdir()
+    target = folder / "Passport Scan.pdf"
+    target.write_bytes(b"%PDF-1.4")
+    (folder / "other.txt").write_text("hi", encoding="utf-8")
+
+    # Simulates Whisper spacing typo 'visa 2' + spoken filename 'passport scan'
+    found = resolve_local_file(str(tmp_path / "visa 2"), "passport scan")
+    assert found == target
+
+
