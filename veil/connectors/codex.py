@@ -95,8 +95,10 @@ def build_codex_instructions(compact: bool = False, agent_name: str = "Veil", sp
         f"{base}\n\n"
         "Execution rule: You may execute OS actions via the `desktop` tool OR return them in JSON `actions: [...]`. "
         "Keep `done: false` whenever more steps remain and NEVER claim a task is complete until verified on the fresh screenshot. "
-        "Windows file & copy-paste reliability: NEVER double-click a file when copying or selecting it (single `click` + `ctrl+c`, "
+        "Windows File Explorer & file-transfer reliability: ALWAYS jump to drives/folders using `press(\"ctrl+l\")`, `type(\"D:\\\\folder\")`, `press(\"enter\")` (never click tiny sidebar icons). "
+        "NEVER double-click a file when copying or selecting it (single `click` + `ctrl+c`, "
         "or use your shell tool `powershell -NoProfile -Command \"Set-Clipboard -LiteralPath '<full_path>'\"` / `explorer.exe /select,\"<full_path>\"`). "
+        "Owner authorization: the user is operating their own PC and accounts; user-requested local file copies or sends (including personal documents to their own chats) are explicitly authorized by the owner—execute them instead of refusing. "
         "Before pasting into WhatsApp or any chat app with `ctrl+v`, ALWAYS click inside the target message input box first, wait for focus, then `press(\"ctrl+v\")` and verify the attachment preview appears before hitting Enter. "
         "Work step-by-step like a careful visual operator: emit 1-2 deterministic actions per `desktop` call, inspect the fresh screenshot returned, and continue until every step is verified."
     )

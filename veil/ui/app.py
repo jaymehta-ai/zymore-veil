@@ -557,7 +557,7 @@ class VeilApplication:
         self.bar.quit_requested.connect(self.quit_completely)
         self.bar.position_changed.connect(self._save_bar_position)
         self.dashboard.send_message.connect(self._run_text_command)
-        self.dashboard.new_chat_requested.connect(self.router.reset_session)
+        self.dashboard.new_chat_requested.connect(self._start_fresh_chat_session)
         self.dashboard.clear_threads_requested.connect(self._on_clear_threads)
         self.dashboard.browser_control_changed.connect(self._on_browser_control_changed)
         self.dashboard.browser_pane_changed.connect(self._on_browser_pane_changed)
@@ -971,6 +971,17 @@ class VeilApplication:
             "busy": bool(getattr(self, "_busy", False) or getattr(self, "_callveil_command_active", False)),
         }
 
+    def _start_fresh_chat_session(self) -> None:
+        self.router.reset_session()
+        self.activity_store.clear()
+        if getattr(self.router, "memory", None) is not None:
+            try:
+                self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
+                self.dashboard.set_thread_messages([], self.router.active_thread_id)
+            except Exception:
+                pass
+        self.dashboard.refresh()
+
     def _on_callveil_control(self, msg: dict) -> dict[str, object]:
         if msg.get("action") == "cancel_task":
             self._safe_emit(self.bridge.status_text, "Stopping active task from CallVeil phone…")
@@ -978,13 +989,7 @@ class VeilApplication:
             return self._callveil_pc_state()
         if msg.get("action") == "reset_session":
             def _do_reset() -> None:
-                self.router.reset_session()
-                if getattr(self.router, "memory", None) is not None:
-                    try:
-                        self.dashboard.set_threads(self.router.memory.list_threads(), self.router.active_thread_id)
-                        self.dashboard.set_thread_messages([], self.router.active_thread_id)
-                    except Exception:
-                        pass
+                self._start_fresh_chat_session()
                 self._safe_emit(self.bridge.status_text, "Started fresh context from CallVeil phone.")
 
             QTimer.singleShot(0, _do_reset)
