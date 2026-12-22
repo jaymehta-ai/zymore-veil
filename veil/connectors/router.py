@@ -208,6 +208,7 @@ class AgentRouter:
         self._cancel_requested = False
         self._in_model_turn = False
         self._active_provider_id = ""
+        self._mcp_actions_this_turn: list[str] = []
         self._mcp_internal_token = secrets.token_urlsafe(24)
         self._mcp_clients: dict[str, bool] = {}
         self._action_lock = threading.RLock()
@@ -1818,7 +1819,7 @@ class AgentRouter:
                         ctx = f"{rag_ctx}\n\n{ctx}"
                 except Exception:
                     pass
-            if multi_step:
+            if multi_step and not mcp_active:
                 done_txt = ", ".join(executed_labels[-8:]) if executed_labels else "none yet"
                 ctx = (
                     f"[ACTIVE MULTI-STEP GOAL — DO NOT STOP EARLY]\n"
@@ -1963,6 +1964,7 @@ class AgentRouter:
                 t_mod = time.monotonic()
                 self._in_model_turn = True
                 self._active_provider_id = getattr(provider, "id", "")
+                self._mcp_actions_this_turn = []
                 try:
                     # Only pass fresh_thread when the provider supports it (keeps FakeCodex test doubles compatible).
                     import inspect
@@ -1983,6 +1985,11 @@ class AgentRouter:
                 finally:
                     self._in_model_turn = False
                     self._active_provider_id = ""
+                if self._mcp_actions_this_turn:
+                    codex_did_act = True
+                    executed_labels.extend(self._mcp_actions_this_turn)
+                    self._carried_steps.extend(self._mcp_actions_this_turn)
+                    self._mcp_actions_this_turn = []
                 perf["model_ms"] = round(perf["model_ms"] + (time.monotonic() - t_mod) * 1000.0, 1)
                 perf["turns"] += 1
                 if perf["first_event_ms"] is None and getattr(provider, "last_first_event_ms", None) is not None:
@@ -2072,11 +2079,22 @@ class AgentRouter:
             t_mod = time.monotonic()
             self._in_model_turn = True
             self._active_provider_id = getattr(provider, "id", "")
+            self._mcp_actions_this_turn = []
+            had_mcp_native = hasattr(provider, "mcp_native")
+            prev_mcp_native = getattr(provider, "mcp_native", False)
+            if had_mcp_native:
+                provider.mcp_native = bool(mcp_active)
             try:
                 turn = provider.plan_step(cmd_text, model_shot, ctx, ctx_history)
             finally:
                 self._in_model_turn = False
                 self._active_provider_id = ""
+                if had_mcp_native:
+                    provider.mcp_native = prev_mcp_native
+            if self._mcp_actions_this_turn:
+                executed_labels.extend(self._mcp_actions_this_turn)
+                self._carried_steps.extend(self._mcp_actions_this_turn)
+                self._mcp_actions_this_turn = []
             perf["model_ms"] = round(perf["model_ms"] + (time.monotonic() - t_mod) * 1000.0, 1)
             perf["turns"] += 1
             if perf["first_event_ms"] is None and getattr(provider, "last_first_event_ms", None) is not None:

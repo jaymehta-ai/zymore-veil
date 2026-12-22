@@ -1301,7 +1301,7 @@ def test_perf_instrumentation_codex_multistep_and_antigravity_lifecycle(monkeypa
         lambda force_refresh=False: [{"model": "gemini-helium-low", "title": "Helium Low"}],
     )
     agy = AntigravityConnector(model="gemini-helium-low", effort="low", permission_mode="auto")
-    assert agy._build_agy_flags() == ["--model", "gemini-helium-low", "--mode", "accept-edits"]
+    assert agy._build_agy_flags() == ["--model", "gemini-helium-low", "--mode", "accept-edits", "--dangerously-skip-permissions"]
 
     # 2. Normal multi_step request (agent_mode=False) continues Codex when done=False & emits zero-PII perf
     turns = {"n": 0}

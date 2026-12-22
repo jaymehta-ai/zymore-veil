@@ -412,7 +412,7 @@ class VeilApplication:
             pass
 
     def _assert_mcp_caller_allowed(self, params: dict[str, Any]) -> None:
-        """Allow an MCP action during a busy turn ONLY if it carries Veil's active internal turn token."""
+        """Allow an MCP action during an active model turn; reject conflicting external callers."""
         if not self._busy:
             return
         in_turn = bool(getattr(self.router, "_in_model_turn", False))
@@ -420,9 +420,14 @@ class VeilApplication:
         active_pid = str(getattr(self.router, "_active_provider_id", "") or "")
         caller_tok = str(params.get("_internal_token") or "")
         caller_pid = str(params.get("_caller_id") or "")
+        if not in_turn:
+            raise RuntimeError("Veil is busy with another task; retry once it finishes.")
+        # Antigravity CLI may route MCP calls through a shared host process that does not inherit
+        # Veil's per-turn env vars; allow empty caller_tok only when Antigravity owns the turn.
+        if active_pid == "antigravity" and not caller_tok:
+            return
         is_active_caller = (
-            in_turn
-            and bool(expected_tok)
+            bool(expected_tok)
             and secrets.compare_digest(caller_tok, expected_tok)
             and (not active_pid or caller_pid == active_pid)
         )
@@ -488,6 +493,9 @@ class VeilApplication:
                             raise RuntimeError("MCP approval deadline expired; action aborted.")
                     msg = self.router._execute_action(act, shot=None, active_window=active_win)
                     results.append(msg or act.action)
+                    if hasattr(self.router, "_mcp_actions_this_turn"):
+                        lbl = f"mcp:{act.action}({act.target or act.shortcut or act.text or act.delta})"
+                        self.router._mcp_actions_this_turn.append(lbl)
                 return {"executed": results}
             finally:
                 self.router._action_lock.release()
@@ -497,6 +505,8 @@ class VeilApplication:
                 raise RuntimeError("Veil is busy executing another browser/desktop task; retry shortly.")
             try:
                 act = str(params.get("action") or "dom").lower()
+                if hasattr(self.router, "_mcp_actions_this_turn"):
+                    self.router._mcp_actions_this_turn.append(f"mcp:cdp_{act}({params.get('target') or params.get('url') or ''})")
                 if act == "navigate":
                     return {"message": self.router.cdp.navigate(str(params.get("url") or ""))}
                 if act == "click":
@@ -520,6 +530,8 @@ class VeilApplication:
             return {"approved": approved, "question": q}
         if method == "call_user":
             mode = str(params.get("mode") or "").strip().lower() or None
+            if hasattr(self.router, "_mcp_actions_this_turn"):
+                self.router._mcp_actions_this_turn.append(f"mcp:call_user({mode or 'ring'})")
             return self.callveil.ring_phone(str(params.get("reason") or "Veil needs your attention."), mode=mode)
         if method == "memory_search":
             hits = self.router.memory.search_memory(

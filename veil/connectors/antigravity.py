@@ -147,6 +147,7 @@ class AntigravityConnector:
         self._stream_session: _PersistentAgySession | None = None
         self.on_progress: Callable[[str], None] | None = None
         self.on_stream: Callable[[str], None] | None = None
+        self.mcp_native: bool = False
         self.last_backend: str = ""
         self.last_model: str = ""
         self.last_flags: list[str] = []
@@ -247,7 +248,24 @@ class AntigravityConnector:
     ) -> AgentTurn:
         """Plan the next desktop/CLI step via Antigravity (skipping redundant system prompt on warm stream turns)."""
         backend = self._choose_backend()
-        sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
+        if self.mcp_native and backend == "agy_cli":
+            # Native MCP mode: let agy call veil_* MCP tools & shell directly (6s native speed),
+            # returning plain text instead of forcing legacy JSON-action-per-turn wrapping.
+            who = (self.agent_name or "Veil").strip()
+            quiet_note = (
+                " Quiet Mode: reply 'Done.' unless a question is needed."
+                if (self.speech_mode or "all").strip().lower() in {"questions_only", "silent"}
+                else ""
+            )
+            sys_text = (
+                f"Your name is {who}. You are connected directly to Veil's MCP server (`veil_screenshot`, "
+                f"`veil_ui_controls`, `veil_desktop_act`, `veil_cdp_eval`, `veil_call_user`, `veil_notify`, "
+                f"`veil_ask_user`, `veil_get_profile`, `veil_memory_*`) plus any other connected MCPs. "
+                f"Execute the task directly using your MCP tools and shell in one turn, verify the result, "
+                f"and reply concisely in plain text.{quiet_note}"
+            )
+        else:
+            sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name, speech_mode=self.speech_mode)
         hist_slice = history[-12:] if self.low_token else history[-24:]
         hist_text = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
         screen_line = (
@@ -409,12 +427,12 @@ class AntigravityConnector:
         else:
             flags.extend(["--effort", cli_effort])
 
-        if self.permission_mode == "turbo":
-            flags.extend(["--mode", "accept-edits", "--dangerously-skip-permissions"])
-        elif self.permission_mode == "request_review":
+        if self.permission_mode == "request_review":
             flags.extend(["--mode", "plan"])
         else:
-            flags.extend(["--mode", "accept-edits"])
+            # Headless stream-json cannot answer interactive CLI approval prompts (which caused 300s hangs).
+            # Veil's MCP bridge still enforces Veil's risky-action confirmation dialog in Auto mode.
+            flags.extend(["--mode", "accept-edits", "--dangerously-skip-permissions"])
         return flags
 
     def _run_agy_cli(
