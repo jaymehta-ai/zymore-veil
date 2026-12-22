@@ -2147,13 +2147,18 @@ class AgentRouter:
         self._save_activity(source, provider.name, cmd_text, final_reply, executed_labels, last_shot_b64)
         pending_call = getattr(self, "_call_after_done", None)
         self._call_after_done = None
-        if pending_call:
+        already_called = any(lbl.startswith("call_user(") for lbl in executed_labels)
+        if pending_call and not already_called:
             try:
                 from ..call_agent import CallVeilClient
 
-                CallVeilClient(self.config).ring_phone(final_reply[:160], mode=pending_call)
-            except Exception:
-                pass
+                cv = self.callveil if self.callveil is not None else CallVeilClient(self.config)
+                call_res = cv.ring_phone(final_reply[:160], mode=pending_call)
+                if not call_res.get("ok") or int(call_res.get("notified") or 0) <= 0:
+                    note = str(call_res.get("message") or "Phone is not connected to CallVeil.")
+                    final_reply = f"{final_reply} ({note})"
+            except Exception as exc:
+                final_reply = f"{final_reply} (Could not reach CallVeil: {exc})"
         if getattr(self, "memory", None) is not None:
             try:
                 self.active_thread_id = self.memory.remember_turn(

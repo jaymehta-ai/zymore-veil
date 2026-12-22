@@ -80,7 +80,7 @@ BUILTIN_ROUTINE_MACROS: list[dict[str, Any]] = [
     {
         "id": "whatsapp-send",
         "name": "WhatsApp Send",
-        "description": "Open WhatsApp Desktop, search contact, focus chat, type message, and send.",
+        "description": "TEXT-ONLY message (NEVER use when sending/attaching a file, PDF, image, or document!). Open WhatsApp Desktop, search contact, focus chat, type plain text message, and send.",
         "params": ["contact", "message"],
         "steps": [
             {"action": "open", "target": "WhatsApp"},
