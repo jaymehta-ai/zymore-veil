@@ -331,23 +331,20 @@ class SpeechToText:
             return ""
 
         model = self._get_whisper_model()
-        # Default to English for speed & accuracy (skips slow per-clip language auto-detect).
+        # Default to English + greedy decoding (beam_size=1) and skip redundant internal VAD
+        # because MicRecorder already segments utterances with Silero VAD.
         resolved_lang = None if language == "auto" else (language or "en")
-        fast_turbo = "turbo" in (self.model_size or "").lower() or "distil" in (self.model_size or "").lower()
-        use_beam = 1 if (not final or fast_turbo) else (3 if self._loaded_device == "cuda" else 1)
         kwargs: dict[str, Any] = {
             "language": resolved_lang,
-            "beam_size": use_beam,
+            "beam_size": 1,
             "temperature": 0.0,
             "no_speech_threshold": 0.62,
             "compression_ratio_threshold": 2.4,
             "log_prob_threshold": -1.0,
-            "vad_filter": bool(final),
+            "vad_filter": False,
             "condition_on_previous_text": False,
             "without_timestamps": True,
         }
-        if final:
-            kwargs["vad_parameters"] = {"min_silence_duration_ms": 400}
         if initial_prompt:
             kwargs["initial_prompt"] = initial_prompt
 

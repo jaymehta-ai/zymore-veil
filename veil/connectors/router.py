@@ -1603,7 +1603,18 @@ class AgentRouter:
             exec_mode = str(getattr(self.config, "execution_mode", "hybrid") or "hybrid").strip().lower()
             share_screen = bool(getattr(self.config, "share_screen_in_conversation", True)) and exec_mode != "offline"
             call_chat_only = source == "CallVeil" and not needs_action
-            use_visual = share_screen and not call_chat_only and (
+            # In Hybrid mode with Veil MCP active, skip pre-turn screenshot/UIA capture on step 0
+            # so Antigravity/Codex starts in <5ms like native CLI and calls veil_screenshot only if needed.
+            skip_precapture_for_mcp = (
+                mcp_active
+                and exec_mode == "hybrid"
+                and step_idx == 0
+                and not step_feedback
+                and pending_zoom_shot is None
+                and not self.pin_ref_mode
+                and not bool(getattr(self.config, "continuous_screen_stream", False))
+            )
+            use_visual = share_screen and not call_chat_only and not skip_precapture_for_mcp and (
                 exec_mode == "streaming"
                 or step_idx > 0
                 or bool(step_feedback)
@@ -1660,14 +1671,9 @@ class AgentRouter:
                     ctx = f"{personal_ctx}\n\n{ctx}"
             if step_idx == 0:
                 ws_dir = (getattr(self.config, "workspace_dir", "") or "").strip()
-                if ws_dir:
-                    ctx = f"[Active Workspace Folder: {ws_dir}]\n\n" + ctx
-                if source in {"Voice", "CallVeil"}:
-                    ctx = (
-                        "[Live Spoken Conversation — respond naturally and crisply like a human talking out loud; "
-                        "never repeat the user's request back, no markdown/URLs, no robotic sign-offs.]\n\n" + ctx
-                    )
-                ext_plugins = []
+                agent_who = (getattr(self.config, "agent_name", "Veil") or "Veil").strip()
+                speech_mode = (getattr(self.config, "speech_mode", "all") or "all").strip()
+                ext_plugins: list[str] = []
                 if self.plugin_store is not None:
                     try:
                         ext_plugins = [p.name for p in self.plugin_store.enabled_plugins() if getattr(p, "name", "")]
@@ -1683,55 +1689,30 @@ class AgentRouter:
                 except Exception:
                     attached_mcps = []
                     installed_skills = []
-                ext_parts: list[str] = []
-                if ext_plugins:
-                    ext_parts.append(f"Enabled plugins: {', '.join(ext_plugins)}")
-                if attached_mcps:
-                    ext_parts.append(f"Attached external MCP servers: {', '.join(attached_mcps)}")
+
+                all_mcps = (["veil"] if mcp_active else []) + attached_mcps
+                hdr_parts = [f"Name: {agent_who}", f"Mode: {exec_mode.upper()}", f"Speech: {speech_mode}"]
+                if ws_dir:
+                    hdr_parts.append(f"Workspace: {ws_dir}")
+                if all_mcps:
+                    hdr_parts.append(f"Connected MCPs: {', '.join(all_mcps)}")
                 if installed_skills:
-                    ext_parts.append(f"Installed skills: {', '.join(installed_skills)}")
-                ext_txt = (" | " + " | ".join(ext_parts)) if ext_parts else ""
-                mcp_guidance = (
-                    f"[Attached MCP Servers & Skills]: {' | '.join(ext_parts)}\n"
-                    "Whenever the user's task involves an app or domain matching an attached MCP server or skill "
-                    "(e.g. Blender, Premiere Pro, Playwright, GitHub), use that MCP server or skill first instead of manual GUI clicking.\n\n"
-                    if ext_parts
-                    else ""
-                )
-                if mcp_active:
-                    if exec_mode == "offline":
-                        ctx = (
-                            "[Veil Mode: OFFLINE — Display & Screen-Share Disabled]\n"
-                            "Connected MCP tools you can use anytime: veil_call_user (ring user's phone or send phone notification via mode='ring'|'notify'), "
-                            "veil_notify, veil_ask_user, veil_get_profile, veil_memory_search, veil_memory_remember, veil_memory_forget"
-                            f"{ext_txt}. Display tools (veil_screenshot, veil_ui_controls, veil_desktop_act, veil_cdp_eval) are DISABLED in Offline mode.\n\n"
-                            + mcp_guidance
-                            + ctx
-                        )
-                    else:
-                        ctx = (
-                            f"[Veil Mode: {exec_mode.upper()} — Veil MCP Active]\n"
-                            "Connected MCP tools you can use anytime: veil_screenshot, veil_ui_controls, "
-                            "veil_desktop_act, veil_cdp_eval, veil_call_user (ring user's phone or send phone notification via mode='ring'|'notify'), "
-                            "veil_notify, veil_ask_user, veil_get_profile, veil_memory_search, veil_memory_remember, veil_memory_forget"
-                            f"{ext_txt}. Call veil_screenshot only when you need to see the screen.\n\n"
-                            + mcp_guidance
-                            + ctx
-                        )
-                elif exec_mode == "offline":
-                    ctx = (
-                        "[Veil Mode: OFFLINE — Display & Screen-Share Disabled]\n"
-                        "Phone calling/notification available: use action:'call_user' (target:'ring'|'notify', text:'reason') anytime to ring or notify the user's phone.\n"
-                        f"Answer directly without touching the display{ext_txt}.\n\n"
-                        + mcp_guidance
-                        + ctx
-                    )
+                    hdr_parts.append(f"Skills: {', '.join(installed_skills)}")
+                if ext_plugins:
+                    hdr_parts.append(f"Plugins: {', '.join(ext_plugins)}")
+
+                notes: list[str] = []
+                if source in {"Voice", "CallVeil"}:
+                    notes.append("Live spoken reply — be concise and natural, no markdown or URLs.")
+                if exec_mode == "offline":
+                    notes.append("Offline mode: display tools disabled; CLI, web, and CallVeil phone tools remain active.")
+                elif mcp_active:
+                    notes.append("Call veil_screenshot/veil_ui_controls only if you need the display; use the most efficient MCP/tool.")
                 else:
-                    ctx = (
-                        "[CallVeil Phone Tool Available]: Use action:'call_user' (target:'ring'|'notify', text:'reason') anytime you need to call or notify the user's phone.\n\n"
-                        + mcp_guidance
-                        + ctx
-                    )
+                    notes.append("Use action:'call_user' (target:'ring'|'notify') for phone alerts. Use the most efficient path.")
+
+                header = f"[Veil Harness | {' | '.join(hdr_parts)}]\n" + " ".join(notes)
+                ctx = f"{header}\n\n{ctx}" if ctx else header
             if step_idx == 0 and getattr(self, "memory", None) is not None:
                 try:
                     rag_ctx = self.memory.retrieve_context(cmd_text, thread_id=self.active_thread_id, limit=5)
@@ -1812,22 +1793,22 @@ class AgentRouter:
                                         f"Stopped batch right after {label} so you see the newly opened window. "
                                         f"Inspect this fresh screenshot & UIA controls, then execute the next step."
                                     )
-                                    time.sleep(0.55)
+                                    time.sleep(0.28)
                                     break
                                 if has_more and len(summaries) >= batch_cap:
                                     need_fresh_visual = True
                                     paused_reason = (
                                         f"Executed {len(summaries)} steps; inspect this fresh screenshot before continuing."
                                     )
-                                    time.sleep(0.25)
+                                    time.sleep(0.12)
                                     break
                                 if has_more and act.action in {"click", "click_control", "click_number"}:
-                                    time.sleep(0.08)
+                                    time.sleep(0.06)
                                     cur_title, cur_controls = self._inspect_controls(max_ctrl=max_ctrl, shot=cur_shot, timeout_sec=0.18)
                                     live_title, live_controls = cur_title, cur_controls
                                 elif not has_more and share_screen and act.action in {"click", "double_click", "right_click", "click_control", "click_number", "press", "type", "scroll", "browser_shortcut"}:
                                     need_fresh_visual = True
-                                    time.sleep(0.16)
+                                    time.sleep(0.08)
 
                         if zoom_result_shot is not None:
                             last_shot_b64 = zoom_result_shot.jpeg_base64

@@ -209,7 +209,8 @@ def test_tts_strips_slashes_paths_and_stt_defaults_english():
     stt._transcribe_array(audio, final=True)
     stt._transcribe_array(audio, final=False)
     assert seen_kwargs[0]["language"] == "en"
-    assert seen_kwargs[0]["beam_size"] == 3
+    assert seen_kwargs[0]["beam_size"] == 1
+    assert seen_kwargs[0]["vad_filter"] is False
     assert seen_kwargs[0]["temperature"] == 0.0
     assert seen_kwargs[1]["beam_size"] == 1
 

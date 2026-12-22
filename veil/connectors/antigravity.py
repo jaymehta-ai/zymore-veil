@@ -427,11 +427,6 @@ class AntigravityConnector:
         if not cli:
             raise RuntimeError("agy CLI is not installed on PATH.")
         tmp_img: str | None = None
-        fast_prefix = (
-            "[Fast desktop turn: skip workspace/repo exploration and reply directly in JSON.]\n"
-            if self.low_token
-            else ""
-        )
         img_note = ""
         if screenshot is not None and screenshot.jpeg_bytes:
             try:
@@ -442,9 +437,8 @@ class AntigravityConnector:
             except OSError:
                 tmp_img = None
 
-        # Append screenshot note instead of overwriting fast_prefix so low-token speed hint survives!
-        full_prompt = f"{fast_prefix}{prompt_text}{img_note}"
-        warm_prompt = f"{fast_prefix}{delta_prompt or prompt_text}{img_note}"
+        full_prompt = f"{prompt_text}{img_note}"
+        warm_prompt = f"{delta_prompt or prompt_text}{img_note}"
 
         extra_flags = self._build_agy_flags()
         self.last_flags = list(extra_flags)

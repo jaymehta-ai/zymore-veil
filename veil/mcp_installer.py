@@ -6,8 +6,19 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
+
+_DISCOVERY_CACHE_TTL = 15.0
+_MCP_CACHE: dict[str, tuple[float, list[str]]] = {}
+_SKILLS_CACHE: dict[tuple[str, int], tuple[float, list[str]]] = {}
+
+
+def invalidate_discovery_cache() -> None:
+    """Clear cached MCP/skill discovery lists after registering a new MCP server."""
+    _MCP_CACHE.clear()
+    _SKILLS_CACHE.clear()
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -94,7 +105,7 @@ def register_external_mcp(name: str, cmd: str, args: list[str], home: Path | Non
     safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", (name or "").strip().lower()) or "custom_mcp"
     std_entry = {"command": cmd, "args": list(args)}
     opencode_entry = {"type": "local", "command": [cmd, *args], "enabled": True}
-    return {
+    res = {
         "antigravity": _upsert_json_mcp(
             root / ".gemini" / "antigravity" / "mcp_config.json",
             "mcpServers",
@@ -116,6 +127,8 @@ def register_external_mcp(name: str, cmd: str, args: list[str], home: Path | Non
         ),
         "codex": _upsert_codex_toml(root / ".codex" / "config.toml", cmd, list(args), server_name=safe_name),
     }
+    invalidate_discovery_cache()
+    return res
 
 
 def register_veil_mcp(home: Path | None = None) -> dict[str, bool]:
@@ -143,12 +156,18 @@ def register_veil_mcp(home: Path | None = None) -> dict[str, bool]:
         opencode_entry,
     )
     results["codex"] = _upsert_codex_toml(root / ".codex" / "config.toml", cmd, args)
+    invalidate_discovery_cache()
     return results
 
 
 def list_attached_mcps(home: Path | None = None) -> list[str]:
     """Discover all external MCP servers currently attached across Antigravity, Codex, Claude, and OpenCode."""
     root = home or Path.home()
+    cache_key = str(root)
+    now = time.monotonic()
+    cached = _MCP_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < _DISCOVERY_CACHE_TTL:
+        return list(cached[1])
     names: list[str] = []
     seen: set[str] = set()
 
@@ -185,12 +204,18 @@ def list_attached_mcps(home: Path | None = None) -> list[str]:
                 _add(m.group(1))
         except Exception:
             pass
+    _MCP_CACHE[cache_key] = (now, list(names))
     return names
 
 
 def list_installed_skills(home: Path | None = None, max_skills: int = 30) -> list[str]:
     """Discover installed skill names across Antigravity, Codex, and ~/.agents/skills."""
     root = home or Path.home()
+    cache_key = (str(root), int(max_skills))
+    now = time.monotonic()
+    cached = _SKILLS_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < _DISCOVERY_CACHE_TTL:
+        return list(cached[1])
     skills: list[str] = []
     seen: set[str] = set()
     for base in (
@@ -208,7 +233,9 @@ def list_installed_skills(home: Path | None = None, max_skills: int = 30) -> lis
                         seen.add(low)
                         skills.append(child.name)
                         if len(skills) >= max_skills:
+                            _SKILLS_CACHE[cache_key] = (now, list(skills))
                             return skills
         except OSError:
             continue
+    _SKILLS_CACHE[cache_key] = (now, list(skills))
     return skills

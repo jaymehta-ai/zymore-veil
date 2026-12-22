@@ -824,7 +824,7 @@ class TextToSpeech:
                                 if not arr.size:
                                     continue
                                 if not trimmed_head:
-                                    nz = np.flatnonzero(np.abs(arr) >= 0.006)
+                                    nz = np.flatnonzero(np.abs(arr) >= 0.004)
                                     if nz.size == 0:
                                         continue
                                     arr = arr[max(0, int(nz[0]) - 240) :]
@@ -856,7 +856,7 @@ class TextToSpeech:
             try:
                 while not self._is_stale(seq):
                     try:
-                        chunk = pcm_q.get(timeout=0.05)
+                        chunk = pcm_q.get(timeout=0.015)
                     except queue.Empty:
                         continue
                     if chunk is None:
@@ -879,7 +879,7 @@ class TextToSpeech:
             voice, rate, pitch = self._resolved_edge_params()
             if self.stream_live and self._stream_edge_live(text, voice, rate, pitch, seq):
                 return True
-            clauses = split_speech_clauses(text)
+            clauses = split_speech_clauses(text, fast_start=True)
             if not clauses:
                 return True
 

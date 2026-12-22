@@ -263,7 +263,7 @@ MEET_HTML = r"""<!DOCTYPE html>
 
   <div class="body" id="answerArea">
     <div class="placeholder">
-      Meet Mode is active using <strong>MEET_AGENT.md</strong>. When a speaker asks a question in a meeting or mock interview, a fast, structured answer with explanation appears here automatically.
+      Meet Mode is active. When a speaker asks a question in a meeting or mock interview, a fast, structured answer with explanation appears here automatically.
     </div>
   </div>
 
@@ -338,7 +338,7 @@ function setAnswer(question, answer) {
   const area = document.getElementById("answerArea");
   const clean = (answer || "").trim();
   if (!clean) {
-    area.innerHTML = `<div class="placeholder">Meet Mode is active using <strong>MEET_AGENT.md</strong>. Listening for the next question…</div>`;
+    area.innerHTML = `<div class="placeholder">Meet Mode is active. Listening for the next question…</div>`;
     return;
   }
   area.innerHTML = `<div class="answer-card">${formatStructuredMarkdown(clean)}</div>`;

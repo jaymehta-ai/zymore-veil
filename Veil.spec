@@ -9,9 +9,6 @@ VENV_SITE = ROOT / ".venv" / "Lib" / "site-packages"
 
 datas = [
     (str(ROOT / "AGENT.md"), "."),
-    (str(ROOT / "AGENT_QUIET.md"), "."),
-    (str(ROOT / "MEET_AGENT.md"), "."),
-    (str(ROOT / "PIN_REF_AGENT.md"), "."),
     (str(ROOT / "LICENSE"), "."),
     (str(ROOT / "veil" / "assets"), "veil/assets"),
     (str(ROOT / "veil" / "voice" / "models.json"), "veil/voice"),

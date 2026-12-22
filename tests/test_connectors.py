@@ -35,7 +35,7 @@ def test_local_commands_fast_path():
     assert open_yt.actions and open_yt.actions[0].action == "open_in_browser"
     assert open_yt.actions[0].target == "https://www.youtube.com"
 
-    assert "Optional Context Linking" in load_agent_markdown()
+    assert "Veil Harness" in load_agent_markdown()
 
     num = match_local_command("click 3")
     assert num.handled is True
@@ -259,7 +259,7 @@ def test_permission_modes_turbo_auto_request_review(monkeypatch):
 def test_compact_prompt_keeps_safety_and_provider_fallback(tmp_path, monkeypatch):
     compact = build_system_prompt(compact=True, agent_name="Jarvis")
     assert "Jarvis" in compact
-    assert "[Meeting audio]" in compact
+    assert "Veil" in compact
 
     assert "[REDACTED_KEY]" in redact_pii("key sk-1234567890abcdef12345")
     store = ActivityStore(path=tmp_path / "act.json")
@@ -308,7 +308,7 @@ def test_meet_agent_new_task_and_self_verification(monkeypatch):
     meet_prompt = build_meet_prompt("Friday")
     assert "Friday" in meet_prompt
     assert "**Answer:**" in meet_prompt
-    assert "MEET" in load_agent_markdown("MEET_AGENT.md").upper()
+    assert load_agent_markdown("MEET_AGENT.md") == ""
 
     class FakeScreen:
         def capture(self, **kwargs):
@@ -1239,8 +1239,8 @@ def test_tts_tight_gaps_vad_silence_and_cdp_spa_controls(monkeypatch):
     from veil.voice.tts import _trim_pcm_silence, synthesize_soft_breath
     from veil.win32.cdp import CDPClient
 
-    # 1. End-of-speech pause raised to 1150ms so mid-sentence pauses don't cut off
-    assert VeilConfig().vad_silence_ms >= 1100
+    # 1. End-of-speech pause tuned to 750ms for snappy voice turnaround
+    assert 600 <= VeilConfig().vad_silence_ms <= 900
 
     # 2. Tight breath (<70ms total) and dead-air trimming for natural human pacing
     breath = synthesize_soft_breath(24000)
@@ -1408,11 +1408,11 @@ def test_personal_context_autofill_and_speech_modes(monkeypatch):
     assert "jay@zymore.tech" in ctx_block
     assert "Founder at Zymore" in ctx_block
 
-    # 2. Speech mode switches between AGENT.md and AGENT_QUIET.md
+    # 2. Speech mode adds a concise Quiet Mode modifier when questions_only is active
     quiet_prompt = build_system_prompt(compact=False, agent_name="Veil", speech_mode="questions_only")
-    assert "Quiet Execution Mode" in quiet_prompt
+    assert "Quiet Mode:" in quiet_prompt
     full_prompt = build_system_prompt(compact=False, agent_name="Veil", speech_mode="all")
-    assert "Quiet Execution Mode" not in full_prompt
+    assert "Quiet Mode:" not in full_prompt
 
     # 3. Router passes personal context into model turn
     seen_ctx: list[str] = []

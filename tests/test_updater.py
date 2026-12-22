@@ -54,7 +54,7 @@ def test_version_comparison_and_manifest_parsing():
 
 def test_find_resource_markdown_and_silero():
     assert find_resource("AGENT.md") is not None
-    assert find_resource("MEET_AGENT.md") is not None
+    assert find_resource("MEET_AGENT.md") is None
 
 
 def test_streamed_update_download_progress_and_detached_launch(tmp_path, monkeypatch):

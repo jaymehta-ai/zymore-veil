@@ -29,7 +29,7 @@ $InternalVeil = Join-Path $Root "dist\Veil\_internal\veil"
 if (Test-Path $InternalVeil) {
     Copy-Item $InternalVeil (Join-Path $PatchStage "_internal\veil") -Recurse -Force
 }
-foreach ($md in @("AGENT.md", "AGENT_QUIET.md", "MEET_AGENT.md", "PIN_REF_AGENT.md", "LICENSE")) {
+foreach ($md in @("AGENT.md", "LICENSE")) {
     $srcMd = Join-Path $Root "dist\Veil\_internal\$md"
     if (Test-Path $srcMd) { Copy-Item $srcMd (Join-Path $PatchStage "_internal\$md") -Force }
 }

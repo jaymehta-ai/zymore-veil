@@ -94,18 +94,12 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
 }
 
 def build_codex_instructions(compact: bool = False, agent_name: str = "Veil", speech_mode: str = "all") -> str:
-    """Build Codex's system instructions: shared AGENT.md rules + strict `desktop` tool discipline."""
+    """Minimal Codex harness instructions: shared AGENT.md + `desktop` tool note."""
     base = build_system_prompt(compact=compact, agent_name=agent_name, speech_mode=speech_mode)
     return (
         f"{base}\n\n"
-        "Codex Execution Rules:\n"
-        "- Execute ALL OS, macro, plugin, and phone actions via the `desktop` tool (not by guessing in text). "
-        "Work step-by-step: emit 1-2 deterministic actions per `desktop` call, inspect the fresh screenshot returned, and continue until every checklist item is verified.\n"
-        "- Keep `done: false` whenever more steps remain; NEVER claim a task is complete until verified on the fresh screenshot or tool output.\n"
-        "- Attached MCPs & Skills: If an attached MCP server or skill matches the user's app/task (e.g. Blender, Premiere Pro, Playwright, GitHub), use its MCP tools or skill instructions first instead of manual GUI clicking.\n"
-        "- File & CLI efficiency: For finding files, checking folder names (including typos like 'visa 2' vs 'visa2'), or copying a file to clipboard (`powershell -NoProfile -Command \"Set-Clipboard -LiteralPath '<path>'\"`), use your shell tool directly instead of clicking through File Explorer.\n"
-        "- Owner authorization: the user is operating their own PC and accounts; user-requested local file copies or sends are authorized by the owner.\n"
-        "- Before pasting into WhatsApp or any chat app with `ctrl+v`, click inside the target message box first, then `press('ctrl+v')` and verify the attachment preview appears before hitting Enter."
+        "Use your connected MCP tools, shell, or the `desktop` tool — whichever is fastest and most reliable. "
+        "The user owns this PC; user-requested local file operations and sends are authorized."
     )
 
 

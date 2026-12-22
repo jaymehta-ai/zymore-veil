@@ -19,7 +19,7 @@ def default_config_dir() -> Path:
 
 @dataclass
 class VeilConfig:
-    config_version: int = 7
+    config_version: int = 8
     agent_name: str = "Veil"
     user_nickname: str = ""  # Nickname Veil calls you by on startup greeting
     greet_on_start: bool = True  # Speak "Hi <nickname>, how are you?" when Veil opens
@@ -56,7 +56,7 @@ class VeilConfig:
     clipboard_paste_dictation: bool = True  # Fast save->paste->restore for longer chunks
     vad_engine: str = "silero"  # silero | rms
     vad_rms_threshold: float = 0.012
-    vad_silence_ms: int = 1500
+    vad_silence_ms: int = 750
     barge_in_enabled: bool = True
     tts_enabled: bool = True
     speech_mode: str = "all"  # all (Full Convo) | questions_only (Quiet actions, speak only if asking) | silent (Complete mute)
@@ -152,19 +152,19 @@ class VeilConfig:
             valid_fields = {f for f in cls.__dataclass_fields__}
             filtered = {k: v for k, v in raw.items() if k in valid_fields}
             cfg = cls(**filtered)
-            # Upgrade older configs once to fluent Edge neural voice, Silero VAD & GitHub updater defaults.
-            if raw.get("config_version", 1) < 7:
+            # Upgrade older configs once to fluent Edge neural voice, snappy VAD & GitHub updater defaults.
+            if raw.get("config_version", 1) < 8:
                 if cfg.tts_engine == "sapi":
                     cfg.tts_engine = "edge"
                 if not cfg.tts_voice:
                     cfg.tts_voice = "en-GB-OliverNeural"
                 if cfg.whisper_model == "small" and raw.get("config_version", 1) == 2:
                     cfg.whisper_model = "base"
-                if cfg.vad_silence_ms < 1400:
-                    cfg.vad_silence_ms = 1500
+                if cfg.vad_silence_ms == 1500:
+                    cfg.vad_silence_ms = 750
                 if not cfg.update_manifest_url:
                     cfg.update_manifest_url = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
-                cfg.config_version = 7
+                cfg.config_version = 8
                 try:
                     cfg.save(target)
                 except OSError:

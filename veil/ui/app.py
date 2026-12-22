@@ -755,7 +755,7 @@ class VeilApplication:
             self.meeting_action.setChecked(True)
             self.meet_win.set_stealth(self.config.stealth_capture)
             self.meet_win.show()
-            self.bar.show_reply("Meet Copilot active (using MEET_AGENT.md).")
+            self.bar.show_reply("Meet Copilot active.")
         else:
             self.loopback.stop()
             self.bar.set_meeting_audio_state(False)
