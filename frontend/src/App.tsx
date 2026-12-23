@@ -549,6 +549,8 @@ export default function App() {
             onCheckUpdates={() => send("check_updates")}
             onTestCallveil={() => send("test_callveil")}
             onToggleStealth={() => send("toggle_stealth")}
+            onTrainWake={() => send("train_wake_word")}
+            onClearWake={() => send("clear_wake_training")}
           />
         </Suspense>
       ) : null}

@@ -121,6 +121,16 @@ export interface VeilSettings {
   user_nickname: string;
 }
 
+export interface WakeTrainingState {
+  active: boolean;
+  count: number;
+  target: number;
+  status: string;
+  trained: boolean;
+  samples: number;
+  effective_word: string;
+}
+
 export interface VoiceState {
   status: VoiceStatus;
   mic_active: boolean;
@@ -164,6 +174,7 @@ export interface AppState {
   version: string;
   settings: VeilSettings;
   voice_state: VoiceState;
+  wake_training?: WakeTrainingState;
   pairing_info: PairingInfo;
 }
 

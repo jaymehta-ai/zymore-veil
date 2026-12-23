@@ -14,6 +14,8 @@ interface SettingsModalProps {
   onCheckUpdates: () => void;
   onTestCallveil: () => void;
   onToggleStealth: () => void;
+  onTrainWake: () => void;
+  onClearWake: () => void;
 }
 
 const CopyButton: React.FC<{ value: string; label?: string }> = ({ value, label = "Copy" }) => {
@@ -48,6 +50,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCheckUpdates,
   onTestCallveil,
   onToggleStealth,
+  onTrainWake,
+  onClearWake,
 }) => {
   const [sec, setSec] = useState<SectionId>(initialSection);
   const [agentName, setAgentName] = useState(state.agent_name || "Veil");
@@ -227,10 +231,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Row title="Auto-start voice on launch" desc="Start listening automatically without a scripted greeting">
                   <Toggle checked={s.auto_start_voice} onChange={(v) => onUpdateSettings({ auto_start_voice: v })} />
                 </Row>
-                <Row title="Wake word standby" desc="Listen silently while idle and activate live voice on your wake phrase">
+                <Row title="Wake word standby" desc={`Listen silently while idle (e.g., "Hey ${state.wake_training?.effective_word || state.agent_name || "Veil"}", "Hi ${state.wake_training?.effective_word || state.agent_name || "Veil"}")`}>
                   <Toggle checked={Boolean(s.wake_word_enabled)} onChange={(v) => onUpdateSettings({ wake_word_enabled: v })} />
                 </Row>
-                <Row title="Wake phrase" desc="Leave blank to use your agent name (e.g., Hey JARVIS / Hey Veil)">
+                <Row title="Wake phrase" desc="Automatically follows your Agent Name unless overridden">
                   <input
                     type="text"
                     value={s.wake_word || ""}
@@ -238,6 +242,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => onUpdateSettings({ wake_word: e.target.value })}
                     className="w-[180px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-muted"
                   />
+                </Row>
+                <Row
+                  title="Train wake word audio (5 samples)"
+                  desc={
+                    state.wake_training?.status
+                      ? state.wake_training.status
+                      : state.wake_training?.trained
+                        ? `Trained (${state.wake_training.samples} samples) for "${state.wake_training.effective_word}"`
+                        : `Say "Hey ${state.wake_training?.effective_word || state.agent_name || "Veil"}" 5 times so local audio matching recognizes your voice`
+                  }
+                >
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onTrainWake}
+                      disabled={Boolean(state.wake_training?.active)}
+                      className="rounded-lg bg-[var(--pill)] px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-[var(--pill-hover)] disabled:opacity-60"
+                    >
+                      {state.wake_training?.active
+                        ? `Listening ${state.wake_training.count}/${state.wake_training.target}`
+                        : "Train (5×)"}
+                    </button>
+                    {state.wake_training?.trained ? (
+                      <button
+                        type="button"
+                        onClick={onClearWake}
+                        className="rounded-lg border border-line px-2.5 py-1.5 text-[12px] text-muted hover:bg-[var(--pill)] hover:text-ink"
+                      >
+                        Clear
+                      </button>
+                    ) : null}
+                  </div>
                 </Row>
                 <Row title="CLI Voice Preset" desc="Available voice preset for the active CLI">
                   <select

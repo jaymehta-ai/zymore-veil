@@ -231,5 +231,50 @@ def test_startup_skips_greeting_and_wake_word_standby_hands_off(tmp_path, monkey
         assert any(k == "wake_triggered" for k, _ in events)
         assert veil_app._wake_standby is False
         fake_mic.stop.assert_called()
+
+        # 3. Changing agent_name updates effective_wake_word & clears stale override
+        veil_app.config.wake_word = "OldName"
+        veil_app._handle_local_server_action("update_settings", {"settings": {"agent_name": "Nova"}})
+        assert veil_app.config.agent_name == "Nova"
+        assert veil_app.config.wake_word == ""
+        assert veil_app.config.effective_wake_word == "Nova"
+
+        # 4. Greeting prefixes ("hey", "hi", "okay", "hello") work with dynamic agent name & toggle off stops standby
+        from veil.voice.wake import match_wake_word
+        for phrase in ("hey jarvis", "hi jarvis", "Hey JARVIS, open Chrome"):
+            assert match_wake_word(phrase, wake_word="JARVIS", enabled=True).matched is True
+        for phrase in ("hey nova", "hi nova", "okay nova"):
+            assert match_wake_word(phrase, wake_word="Nova", enabled=True).matched is True
+
+        veil_app._wake_standby = True
+        veil_app.config.wake_word_enabled = False
+        veil_app._sync_wake_standby()
+        assert veil_app._wake_standby is False
+
+        # 5. 5-sample wake-word training saves centroid + matches same audio
+        import io, math, struct, wave
+        from veil.voice.wake import WakeEnrollmentStore
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            frames = [int(12000 * math.sin(2 * math.pi * 440 * i / 16000)) for i in range(16000)]
+            wf.writeframes(struct.pack(f"<{len(frames)}h", *frames))
+        sample_wav = buf.getvalue()
+
+        store = WakeEnrollmentStore(path=tmp_path / "wake_enrollment.json")
+        veil_app._wake_store = store
+        veil_app._wake_training = True
+        veil_app._wake_training_samples = []
+        veil_app._wake_training_transcripts = []
+        veil_app.stt = None
+        for _ in range(5):
+            veil_app._on_utterance_ready(sample_wav)
+        assert veil_app._wake_training is False
+        assert store.status("Nova")["trained"] is True
+        assert store.status("Nova")["samples"] == 5
+        assert store.matches_audio("Nova", sample_wav) is True
     finally:
         veil_app.cleanup()

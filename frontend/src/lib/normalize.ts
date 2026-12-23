@@ -197,6 +197,18 @@ export function normalizeAppState(raw: unknown, fallback: AppState): AppState {
       cli_voice: asStr(vs.cli_voice, ""),
       meet_active: asBool(vs.meet_active, false),
     },
+    wake_training: (() => {
+      const wt = r.wake_training && typeof r.wake_training === "object" ? (r.wake_training as Record<string, unknown>) : {};
+      return {
+        active: asBool(wt.active, false),
+        count: asNum(wt.count, 0),
+        target: asNum(wt.target, 5),
+        status: asStr(wt.status, ""),
+        trained: asBool(wt.trained, false),
+        samples: asNum(wt.samples, 0),
+        effective_word: asStr(wt.effective_word, asStr(r.agent_name, "Veil") || "Veil"),
+      };
+    })(),
     pairing_info: {
       server_url: asStr(pi.server_url, ""),
       device_id: asStr(pi.device_id, ""),

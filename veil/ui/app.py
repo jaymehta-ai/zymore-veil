@@ -282,6 +282,12 @@ class VeilApplication:
         self._dictating: bool = False
         self._wake_standby: bool = False
         self._wake_checking: bool = False
+        self._wake_store: Any = None
+        self._wake_training: bool = False
+        self._wake_training_samples: list[bytes] = []
+        self._wake_training_transcripts: list[str] = []
+        self._wake_training_status: str = ""
+        self._wake_target_samples: int = 5
         self._discovered_models: list[dict[str, Any]] = []
         self._meet_audio_devices: list[str] = []
         self._update_status_text: str = ""
@@ -864,6 +870,75 @@ class VeilApplication:
             srv.broadcast_voice_state(st)
         self._sync_wake_standby()
 
+    def _get_wake_store(self):
+        if self._wake_store is None:
+            from ..voice.wake import WakeEnrollmentStore
+
+            self._wake_store = WakeEnrollmentStore()
+        return self._wake_store
+
+    def _wake_training_state(self) -> dict[str, Any]:
+        target = self.config.effective_wake_word
+        trained = False
+        samples = 0
+        if self._wake_store is not None:
+            st = self._wake_store.status(target)
+            trained = bool(st.get("trained"))
+            samples = int(st.get("samples") or 0)
+        else:
+            # Avoid importing numpy/wake at startup when no enrollment file exists
+            p = default_config_dir() / "wake_enrollment.json"
+            if p.is_file():
+                try:
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    key = target.strip().lower()
+                    entry = raw.get(key) if isinstance(raw, dict) else None
+                    if isinstance(entry, dict) and entry.get("centroid"):
+                        trained = True
+                        samples = int(entry.get("samples") or 0)
+                except Exception:
+                    pass
+        return {
+            "active": bool(self._wake_training),
+            "count": len(self._wake_training_samples),
+            "target": self._wake_target_samples,
+            "status": self._wake_training_status,
+            "trained": trained,
+            "samples": samples,
+            "effective_word": target,
+        }
+
+    def start_wake_training(self) -> None:
+        """Record 5 short samples of the user saying the active wake word and save an acoustic voiceprint."""
+        self._stop_wake_standby()
+        if self.pty_voice.is_live:
+            threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
+        ok, msg = self._ensure_one_way_mic()
+        if not ok or self.mic is None:
+            self._wake_training = False
+            self._wake_training_status = msg or "Microphone unavailable for training."
+            self.bar.show_reply(self._wake_training_status)
+            self._broadcast_local_state()
+            return
+        target = self.config.effective_wake_word
+        self._wake_training = True
+        self._wake_training_samples = []
+        self._wake_training_transcripts = []
+        self._wake_training_status = f"Sample 1/{self._wake_target_samples} — say 'Hey {target}' now…"
+        self.bar.show_reply(self._wake_training_status)
+        self.mic.start()
+        self._broadcast_local_state()
+
+    def clear_wake_training(self) -> None:
+        target = self.config.effective_wake_word
+        self._get_wake_store().clear(target)
+        self._wake_training = False
+        self._wake_training_samples = []
+        self._wake_training_transcripts = []
+        self._wake_training_status = f"Cleared voice training for '{target}'."
+        self.bar.show_reply(self._wake_training_status)
+        self._broadcast_local_state()
+
     def _stop_wake_standby(self) -> None:
         if not self._wake_standby:
             return
@@ -880,6 +955,7 @@ class VeilApplication:
             self.config.wake_word_enabled
             and not self._shutting_down
             and not self._dictating
+            and not self._wake_training
             and not self.config.listen_meeting_audio
             and self._voice_state == "idle"
             and not self.pty_voice.is_live
@@ -1329,6 +1405,42 @@ class VeilApplication:
         threading.Thread(target=_bg, daemon=True).start()
 
     def _on_utterance_ready(self, wav_bytes: bytes) -> None:
+        if self._wake_training:
+            target = self.config.effective_wake_word
+            self._wake_training_samples.append(wav_bytes)
+            idx = len(self._wake_training_samples)
+            if self.stt is not None:
+                try:
+                    heard = (self.stt.transcribe(wav_bytes) or "").strip()
+                    if heard:
+                        self._wake_training_transcripts.append(heard)
+                except Exception:
+                    pass
+            if idx < self._wake_target_samples:
+                self._wake_training_status = (
+                    f"Sample {idx + 1}/{self._wake_target_samples} — say 'Hey {target}' again…"
+                )
+                self._safe_emit(self.bridge.status_text, self._wake_training_status)
+                self._broadcast_local_state()
+                return
+            if self.mic is not None and self.mic.is_running:
+                self.mic.stop()
+            samples = list(self._wake_training_samples)
+            transcripts = list(self._wake_training_transcripts)
+            self._wake_training = False
+            self._wake_training_samples = []
+            self._wake_training_transcripts = []
+            res = self._get_wake_store().enroll_samples(target, samples, transcripts)
+            n = int(res.get("samples") or 0)
+            self._wake_training_status = (
+                f"Trained {n} audio sample{'s' if n != 1 else ''} for '{target}'."
+                if n > 0
+                else f"Could not extract voiceprint for '{target}' — try speaking closer to the mic."
+            )
+            self._safe_emit(self.bridge.status_text, self._wake_training_status)
+            self._broadcast_local_state()
+            self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
+            return
         if self.stt is None:
             return
         was_dictating = self._dictating
@@ -1350,20 +1462,29 @@ class VeilApplication:
 
         def _bg():
             try:
-                transcript = (self.stt.transcribe(wav_bytes) or "").strip()
-                if not transcript:
-                    return
-                if was_dictating:
-                    self._safe_emit(self.bridge.dictation_text_ready, transcript)
-                    return
                 if was_wake_standby:
                     from ..voice.wake import match_wake_word
 
+                    target = self.config.effective_wake_word
+                    store = self._get_wake_store()
+                    st = store.status(target)
+                    audio_hit = bool(st.get("trained")) and store.matches_audio(target, wav_bytes)
+                    transcript = (self.stt.transcribe(wav_bytes) or "").strip() if not audio_hit else ""
+                    if audio_hit:
+                        self._safe_emit(
+                            self.bridge.local_ws_ui_action,
+                            "wake_triggered",
+                            {"command": ""},
+                        )
+                        return
+                    if not transcript:
+                        return
+                    extra_aliases = list(self.config.wake_word_aliases) + list(st.get("aliases") or [])
                     match = match_wake_word(
                         transcript,
-                        wake_word=self.config.effective_wake_word,
+                        wake_word=target,
                         enabled=True,
-                        extra_aliases=self.config.wake_word_aliases,
+                        extra_aliases=extra_aliases,
                     )
                     if match.matched:
                         self._safe_emit(
@@ -1371,6 +1492,12 @@ class VeilApplication:
                             "wake_triggered",
                             {"command": match.command},
                         )
+                    return
+                transcript = (self.stt.transcribe(wav_bytes) or "").strip()
+                if not transcript:
+                    return
+                if was_dictating:
+                    self._safe_emit(self.bridge.dictation_text_ready, transcript)
                     return
                 if self.config.listen_meeting_audio:
                     self._run_meet_question(transcript)
@@ -1894,6 +2021,7 @@ class VeilApplication:
                 "cli_voice": self.config.cli_voice,
                 "meet_active": bool(self.config.listen_meeting_audio),
             },
+            "wake_training": self._wake_training_state(),
             "pairing_info": get_pairing_info(self.config),
         }
 
@@ -2057,6 +2185,14 @@ class VeilApplication:
             self._safe_emit(self.bridge.local_ws_ui_action, "open_debug_terminal", {})
             return {"opened": True}
 
+        if act == "train_wake_word":
+            self._safe_emit(self.bridge.local_ws_ui_action, "train_wake_word", {})
+            return {"training": True}
+
+        if act == "clear_wake_training":
+            self._safe_emit(self.bridge.local_ws_ui_action, "clear_wake_training", {})
+            return {"cleared": True}
+
         if act == "test_callveil":
             self._test_callveil(str(msg.get("reason") or "Test alert from Veil."))
             return {"sent": True}
@@ -2137,6 +2273,9 @@ class VeilApplication:
                     self.config.execution_mode = normalize_display_mode(str(v))
                 else:
                     setattr(self.config, k, v)
+            if "agent_name" in patch and "wake_word" not in patch:
+                # Wake word automatically follows the entered agent name unless a custom override is provided
+                self.config.wake_word = ""
             if "personal_context" in patch:
                 save_profile_md(self.config.personal_context)
             self.config.save()
@@ -2194,6 +2333,10 @@ class VeilApplication:
             self._broadcast_local_state()
         elif kind == "sync_wake":
             self._sync_wake_standby()
+        elif kind == "train_wake_word":
+            self.start_wake_training()
+        elif kind == "clear_wake_training":
+            self.clear_wake_training()
         elif kind == "wake_triggered":
             cmd = str(data.get("command") or "").strip()
             self._stop_wake_standby()
