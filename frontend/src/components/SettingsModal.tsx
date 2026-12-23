@@ -1,0 +1,420 @@
+import React, { useState } from "react";
+import { Check, Copy, Terminal, X } from "lucide-react";
+import type { AppState, PermissionMode, VeilSettings } from "../types";
+
+type SectionId = "general" | "appearance" | "voice" | "models" | "permissions" | "callveil" | "context" | "system";
+
+interface SettingsModalProps {
+  open: boolean;
+  initialSection?: SectionId;
+  state: AppState;
+  onClose: () => void;
+  onUpdateSettings: (patch: Partial<VeilSettings> & { agent_name?: string; permission_mode?: PermissionMode; execution_mode?: string }) => void;
+  onOpenDebugTerminal: () => void;
+  onCheckUpdates: () => void;
+  onTestCallveil: () => void;
+  onToggleStealth: () => void;
+}
+
+const CopyButton: React.FC<{ value: string; label?: string }> = ({ value, label = "Copy" }) => {
+  const [ok, setOk] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setOk(true);
+          window.setTimeout(() => setOk(false), 1400);
+        } catch {
+          // ignore
+        }
+      }}
+      className="inline-flex items-center gap-1 rounded-lg bg-[var(--pill)] px-2.5 py-1 text-[11.5px] text-ink2 hover:bg-[var(--pill-hover)] hover:text-ink"
+    >
+      {ok ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+      <span>{ok ? "Copied" : label}</span>
+    </button>
+  );
+};
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  initialSection = "appearance",
+  state,
+  onClose,
+  onUpdateSettings,
+  onOpenDebugTerminal,
+  onCheckUpdates,
+  onTestCallveil,
+  onToggleStealth,
+}) => {
+  const [sec, setSec] = useState<SectionId>(initialSection);
+  const [agentName, setAgentName] = useState(state.agent_name || "Veil");
+  const [nickname, setNickname] = useState(state.settings.user_nickname || "");
+  const [personalCtx, setPersonalCtx] = useState(state.settings.personal_context || "");
+
+  if (!open) return null;
+
+  const s = state.settings;
+  const groups: { heading: string; items: { id: SectionId; label: string }[] }[] = [
+    {
+      heading: "PREFERENCES",
+      items: [
+        { id: "general", label: "General" },
+        { id: "appearance", label: "Appearance" },
+        { id: "voice", label: "Voice & Subtitles" },
+        { id: "context", label: "Personal Context" },
+      ],
+    },
+    {
+      heading: "AGENT",
+      items: [
+        { id: "models", label: "Models & CLI" },
+        { id: "permissions", label: "Permissions" },
+        { id: "callveil", label: "CallVeil Phone" },
+      ],
+    },
+    {
+      heading: "SYSTEM",
+      items: [{ id: "system", label: "System & Updates" }],
+    },
+  ];
+
+  const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void }> = ({ checked, onChange }) => (
+    <button
+      type="button"
+      onClick={() => onChange(!checked)}
+      className={`relative h-6 w-11 rounded-full transition ${checked ? "bg-blue-500" : "bg-zinc-600"}`}
+    >
+      <span
+        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition ${checked ? "left-[22px]" : "left-0.5"}`}
+      />
+    </button>
+  );
+
+  const Row: React.FC<{ title: string; desc?: string; children: React.ReactNode }> = ({ title, desc, children }) => (
+    <div className="flex items-center justify-between gap-4 border-b border-line py-3.5 last:border-b-0">
+      <div className="min-w-0">
+        <div className="text-[13.5px] font-medium text-ink">{title}</div>
+        {desc ? <div className="text-[12px] text-muted">{desc}</div> : null}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="fixed inset-0 bg-black/65 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative z-10 flex h-[600px] max-h-[88vh] w-full max-w-[820px] overflow-hidden rounded-2xl border border-line-strong bg-[var(--shell)] shadow-2xl">
+        {/* Left rail */}
+        <div className="hidden w-52 shrink-0 flex-col border-r border-line bg-[var(--surface)]/60 p-3 sm:flex">
+          <div className="mb-3 px-2 text-[14px] font-semibold text-ink">Settings</div>
+          <div className="space-y-4 overflow-y-auto">
+            {groups.map((g) => (
+              <div key={g.heading}>
+                <div className="mb-1 px-2 text-[10.5px] font-semibold tracking-wider text-muted">{g.heading}</div>
+                <div className="space-y-0.5">
+                  {g.items.map((it) => (
+                    <button
+                      key={it.id}
+                      type="button"
+                      onClick={() => setSec(it.id)}
+                      className={`w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] transition ${
+                        sec === it.id ? "bg-[var(--pill-hover)] text-ink font-medium" : "text-ink2 hover:bg-[var(--pill)]"
+                      }`}
+                    >
+                      {it.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Main content */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+            <h2 className="text-[15px] font-semibold text-ink capitalize">
+              {groups.flatMap((g) => g.items).find((i) => i.id === sec)?.label || sec}
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-[var(--pill)] hover:text-ink"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-5 py-3">
+            {sec === "general" ? (
+              <div className="rounded-xl border border-line bg-[var(--card)] px-4">
+                <Row title="Assistant Name" desc="Shown across Workspace, companion pill, and Meet HUD">
+                  <div className="flex gap-2">
+                    <input
+                      value={agentName}
+                      onChange={(e) => setAgentName(e.target.value)}
+                      className="w-36 rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[13px] text-ink"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ agent_name: agentName.trim() || "Veil" })}
+                      className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-ink)]"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </Row>
+                <Row title="Meeting Stealth (WDA_EXCLUDEFROMCAPTURE)" desc="Hide Veil windows from screen shares & recordings">
+                  <Toggle checked={state.stealth} onChange={onToggleStealth} />
+                </Row>
+                <Row title="Global Hotkey" desc="Recovers companion orb to primary monitor">
+                  <span className="rounded-lg bg-[var(--pill)] px-2.5 py-1 font-mono text-[12px] text-ink2">
+                    {s.hotkey || "Ctrl+Space"}
+                  </span>
+                </Row>
+              </div>
+            ) : null}
+
+            {sec === "appearance" ? (
+              <div className="rounded-xl border border-line bg-[var(--card)] px-4">
+                <Row title="Theme" desc="Onyx Dark or crisp Light workspace">
+                  <div className="inline-flex rounded-lg bg-[var(--surface)] p-0.5 border border-line">
+                    {[
+                      { id: "obsidian", label: "Dark" },
+                      { id: "paper", label: "Light" },
+                    ].map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ ui_style: t.id })}
+                        className={`rounded-md px-3 py-1 text-[12px] ${
+                          (t.id === "paper" ? s.ui_style === "paper" : s.ui_style !== "paper")
+                            ? "bg-[var(--pill-hover)] text-ink font-medium"
+                            : "text-muted hover:text-ink"
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </Row>
+                <Row title="Conversation steps" desc="Choose how much detail is shown during a conversation">
+                  <div className="inline-flex rounded-lg bg-[var(--surface)] p-0.5 border border-line">
+                    {(["default", "verbose"] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => onUpdateSettings({ conversation_steps_mode: m })}
+                        className={`rounded-md px-3 py-1 text-[12px] capitalize ${
+                          s.conversation_steps_mode === m
+                            ? "bg-[var(--pill-hover)] text-ink font-medium"
+                            : "text-muted hover:text-ink"
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </Row>
+              </div>
+            ) : null}
+
+            {sec === "voice" ? (
+              <div className="rounded-xl border border-line bg-[var(--card)] px-4">
+                <Row title="Auto-start voice & greet on launch" desc="Start listening automatically and greet you directly">
+                  <Toggle checked={s.auto_start_voice} onChange={(v) => onUpdateSettings({ auto_start_voice: v })} />
+                </Row>
+                <Row title="CLI Voice Preset" desc="Available voice preset for the active CLI">
+                  <select
+                    value={s.cli_voice}
+                    onChange={(e) => onUpdateSettings({ cli_voice: e.target.value })}
+                    className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    {(state.cli_voice_presets || []).map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+                <Row title="Show subtitles above companion" desc="Optional caption bar when speaking or one-way mode">
+                  <Toggle checked={s.show_subtitles} onChange={(v) => onUpdateSettings({ show_subtitles: v })} />
+                </Row>
+                <Row title="Meeting Audio Device" desc="WASAPI loopback output device for Meet Mode">
+                  <select
+                    value={s.meet_audio_device || "auto"}
+                    onChange={(e) => onUpdateSettings({ meet_audio_device: e.target.value })}
+                    className="max-w-[220px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    <option value="auto">Auto (default output)</option>
+                    {(state.meet_audio_devices || []).map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+                <Row title="Local Whisper Model" desc="Used lazily for Dictate, one-way mode, and Meet Mode">
+                  <select
+                    value={s.whisper_model || "base"}
+                    onChange={(e) => onUpdateSettings({ whisper_model: e.target.value })}
+                    className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    {["tiny", "base", "small", "medium"].map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+              </div>
+            ) : null}
+
+            {sec === "models" ? (
+              <div className="rounded-xl border border-line bg-[var(--card)] px-4">
+                <Row title="Resolved CLI command" desc="Exact flags used by warm sessions and hidden ConPTY voice">
+                  <code className="max-w-[300px] truncate rounded-lg bg-[var(--code-bg)] px-2.5 py-1 font-mono text-[11.5px] text-sky-300">
+                    {state.cli_preview}
+                  </code>
+                </Row>
+                <Row title="Target Monitor" desc="Default monitor for screenshots & annotations">
+                  <select
+                    value={s.target_monitor || 1}
+                    onChange={(e) => onUpdateSettings({ target_monitor: Number(e.target.value) })}
+                    className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    {(state.displays || [{ index: 1, name: "Display 1" }]).map((d) => (
+                      <option key={d.index} value={d.index}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+              </div>
+            ) : null}
+
+            {sec === "permissions" ? (
+              <div className="rounded-xl border border-line bg-[var(--card)] px-4">
+                <Row title="Action Permission Mode" desc="Turbo runs all actions; Auto runs standard UI actions; Review always prompts">
+                  <div className="inline-flex rounded-lg bg-[var(--surface)] p-0.5 border border-line">
+                    {([
+                      { id: "review", label: "Review" },
+                      { id: "auto", label: "Auto" },
+                      { id: "bypass", label: "Turbo" },
+                    ] as const).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ permission_mode: p.id })}
+                        className={`rounded-md px-3 py-1 text-[12px] ${
+                          state.permission_mode === p.id
+                            ? "bg-[var(--pill-hover)] text-ink font-medium"
+                            : "text-muted hover:text-ink"
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </Row>
+                <Row title="CLI Flags Preview">
+                  <code className="rounded-lg bg-[var(--code-bg)] px-2.5 py-1 font-mono text-[11.5px] text-sky-300">
+                    {state.cli_preview}
+                  </code>
+                </Row>
+              </div>
+            ) : null}
+
+            {sec === "callveil" ? (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-line bg-[var(--card)] px-4">
+                  <Row title="Enable CallVeil Remote" desc="Sync calls, approvals, and push alerts with your phone PWA">
+                    <Toggle checked={s.callveil_enabled} onChange={(v) => onUpdateSettings({ callveil_enabled: v })} />
+                  </Row>
+                  <Row title="Pairing Link" desc="Open on your phone browser to pair">
+                    <CopyButton value={state.pairing_info.pair_url} label="Copy Link" />
+                  </Row>
+                  <Row title="Pairing ID" desc={state.pairing_info.device_id}>
+                    <CopyButton value={state.pairing_info.device_id} label="Copy ID" />
+                  </Row>
+                  <Row title="Pair Key" desc="••••••••••••••••">
+                    <CopyButton value={state.pairing_info.secret} label="Copy Key" />
+                  </Row>
+                </div>
+                <button
+                  type="button"
+                  onClick={onTestCallveil}
+                  className="rounded-xl bg-[var(--accent)] px-4 py-2 text-[13px] font-medium text-[var(--accent-ink)]"
+                >
+                  Send Test Ring / Alert
+                </button>
+              </div>
+            ) : null}
+
+            {sec === "context" ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-[12px] text-muted">How should I address you?</label>
+                  <input
+                    value={nickname}
+                    onChange={(e) => setNickname(e.target.value)}
+                    placeholder="e.g., Mr. Mehta or Jay"
+                    className="w-full rounded-xl border border-line bg-[var(--card)] px-3 py-2 text-[13.5px] text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] text-muted">Personal Context (%APPDATA%\Veil\profile.md)</label>
+                  <textarea
+                    value={personalCtx}
+                    onChange={(e) => setPersonalCtx(e.target.value)}
+                    rows={9}
+                    placeholder="Your role, preferences, and background..."
+                    className="w-full rounded-xl border border-line bg-[var(--card)] px-3 py-2.5 text-[13px] text-ink font-mono leading-relaxed focus:outline-none focus:border-line-strong"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      user_nickname: nickname.trim(),
+                      personal_context: personalCtx,
+                    })
+                  }
+                  className="rounded-xl bg-[var(--accent)] px-4 py-2 text-[13px] font-medium text-[var(--accent-ink)]"
+                >
+                  Save Personal Context
+                </button>
+              </div>
+            ) : null}
+
+            {sec === "system" ? (
+              <div className="rounded-xl border border-line bg-[var(--card)] px-4">
+                <Row title="Veil Version" desc={state.update_status || `v${state.version}`}>
+                  <button
+                    type="button"
+                    onClick={onCheckUpdates}
+                    className="rounded-lg bg-[var(--pill)] px-3 py-1.5 text-[12px] text-ink2 hover:bg-[var(--pill-hover)]"
+                  >
+                    Check Updates
+                  </button>
+                </Row>
+                <Row title="CLI Debug Terminal" desc="Normal voice & agent runs stay hidden in ConPTY">
+                  <button
+                    type="button"
+                    onClick={onOpenDebugTerminal}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--pill)] px-3 py-1.5 text-[12px] text-ink2 hover:bg-[var(--pill-hover)]"
+                  >
+                    <Terminal className="h-3.5 w-3.5" /> Open Debug Terminal
+                  </button>
+                </Row>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

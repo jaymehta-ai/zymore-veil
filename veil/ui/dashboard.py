@@ -5,15 +5,16 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes
 import json
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSizeGrip, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QSizeGrip, QSplitter, QVBoxLayout, QWidget
 
 from ..history import ActivityStore
 from ..plugins import PluginStore, inspect_install_spec
@@ -317,6 +318,8 @@ class DashboardDialog(QWidget):
         self._stealth = stealth_enabled
         self._agent_name = (agent_name or "").strip() or "Veil"
         self._page_ready = False
+        self._using_react_ui = False
+        self._win11_styles_applied = False
         self._busy = False
         self._chat_dictating = False
         self._model_args: tuple[str, str, str, str, list[dict[str, Any]], str, bool] = (
@@ -336,7 +339,7 @@ class DashboardDialog(QWidget):
 
         self.setWindowTitle(f"{self._agent_name} Workspace")
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
-        self.setStyleSheet("background: #0E0F12;")
+        self.setStyleSheet("background: #111113;")
         self.setMinimumSize(self.MIN_WIDTH, self.MIN_HEIGHT)
         start_w = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(initial_width or 980)))
         start_h = max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, int(initial_height or 700)))
@@ -352,15 +355,57 @@ class DashboardDialog(QWidget):
             )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+
+        # Slim native 36px Qt titlebar above QWebEngineView for native Win11 Snap Layouts (HTMAXBUTTON + HTCAPTION)
+        self._titlebar = QWidget(self)
+        self._titlebar.setFixedHeight(36)
+        self._titlebar.setStyleSheet("background: #111113;")
+        tb_layout = QHBoxLayout(self._titlebar)
+        tb_layout.setContentsMargins(14, 0, 0, 0)
+        tb_layout.setSpacing(4)
+        self._tb_title = QLabel(f"{self._agent_name}", self._titlebar)
+        self._tb_title.setStyleSheet(
+            "color: rgba(255,255,255,0.72); font-family: 'Segoe UI'; font-size: 12px; font-weight: 500; background: transparent;"
+        )
+        tb_layout.addWidget(self._tb_title)
+        tb_layout.addStretch(1)
+
+        btn_base = (
+            "QPushButton { background: transparent; color: rgba(255,255,255,0.78); border: none; "
+            "font-family: 'Segoe MDL2 Assets', 'Segoe UI'; font-size: 11px; width: 46px; height: 36px; }"
+            "QPushButton:hover { background: rgba(255,255,255,0.10); color: #FFFFFF; }"
+        )
+        self._btn_min = QPushButton("—", self._titlebar)
+        self._btn_min.setFixedSize(46, 36)
+        self._btn_min.setStyleSheet(btn_base)
+        self._btn_min.clicked.connect(self.showMinimized)
+
+        self._btn_max = QPushButton("□", self._titlebar)
+        self._btn_max.setFixedSize(46, 36)
+        self._btn_max.setStyleSheet(btn_base)
+        self._btn_max.clicked.connect(self.toggle_maximize)
+
+        self._btn_close = QPushButton("✕", self._titlebar)
+        self._btn_close.setFixedSize(46, 36)
+        self._btn_close.setStyleSheet(
+            "QPushButton { background: transparent; color: rgba(255,255,255,0.78); border: none; font-size: 12px; }"
+            "QPushButton:hover { background: #E81123; color: #FFFFFF; }"
+        )
+        self._btn_close.clicked.connect(self.hide)
+
+        tb_layout.addWidget(self._btn_min)
+        tb_layout.addWidget(self._btn_max)
+        tb_layout.addWidget(self._btn_close)
+        layout.addWidget(self._titlebar, 0)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setHandleWidth(1)
         self.splitter.setStyleSheet("QSplitter::handle { background: rgba(255,255,255,0.08); }")
 
         self.view = QWebEngineView(self.splitter)
-        self.view.page().setBackgroundColor(QColor("#0E0F12"))
+        self.view.page().setBackgroundColor(QColor("#111113"))
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
 
         self.browser_pane = VeilBrowserPane(allow_control=allow_browser_control, parent=self.splitter)
@@ -434,16 +479,84 @@ class DashboardDialog(QWidget):
         if not self.isMaximized():
             self.move(self.x() + dx, self.y() + dy)
 
+    def _legacy_js(self, code: str) -> None:
+        if self._page_ready and not self._using_react_ui:
+            self.view.page().runJavaScript(code)
+
+    def load_frontend_url(self, url: str) -> None:
+        """Load the compiled shared React UI served by LocalUnifiedServer."""
+        clean = (url or "").strip()
+        if not clean:
+            return
+        self._using_react_ui = True
+        self._page_ready = True
+        self.view.load(QUrl(clean))
+
+    def _apply_win11_snap_styles(self, hwnd: int) -> None:
+        """Enable native Win32 frame flags + DWM rounded corners/shadow for Win11 Snap Layouts & Aero Snap."""
+        if sys.platform != "win32" or not hwnd or self._win11_styles_applied:
+            return
+        try:
+            u32 = ctypes.windll.user32
+            GWL_STYLE = -16
+            WS_CAPTION = 0x00C00000
+            WS_THICKFRAME = 0x00040000
+            WS_MINIMIZEBOX = 0x00020000
+            WS_MAXIMIZEBOX = 0x00010000
+            SWP_FRAMECHANGED = 0x0020
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOZORDER = 0x0004
+            SWP_NOACTIVATE = 0x0010
+            is_64 = sys.maxsize > 2**32
+            get_fn = u32.GetWindowLongPtrW if is_64 else u32.GetWindowLongW
+            set_fn = u32.SetWindowLongPtrW if is_64 else u32.SetWindowLongW
+            get_fn.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            get_fn.restype = ctypes.c_ssize_t
+            set_fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+            set_fn.restype = ctypes.c_ssize_t
+
+            cur = int(get_fn(ctypes.c_void_p(hwnd), GWL_STYLE))
+            needed = WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_CAPTION
+            set_fn(ctypes.c_void_p(hwnd), GWL_STYLE, cur | needed)
+            u32.SetWindowPos(
+                ctypes.c_void_p(hwnd),
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+
+            class _Margins(ctypes.Structure):
+                _fields_ = [
+                    ("cxLeftWidth", ctypes.c_int),
+                    ("cxRightWidth", ctypes.c_int),
+                    ("cyTopHeight", ctypes.c_int),
+                    ("cyBottomHeight", ctypes.c_int),
+                ]
+
+            dwm = ctypes.windll.dwmapi
+            m = _Margins(0, 0, 1, 0)
+            dwm.DwmExtendFrameIntoClientArea(ctypes.c_void_p(hwnd), ctypes.byref(m))
+            # Enable Windows 11 rounded corners (DWMWCP_ROUND = 2)
+            corner_pref = ctypes.c_int(2)
+            dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref))
+            self._win11_styles_applied = True
+        except Exception:
+            pass
+
     def toggle_maximize(self) -> None:
         if self.isMaximized():
             self.showNormal()
+            self._btn_max.setText("□")
         else:
             self.showMaximized()
-        if self._page_ready:
-            is_max = json.dumps(self.isMaximized())
-            self.view.page().runJavaScript(
-                f"if (typeof window.setWindowMaximized === 'function') window.setWindowMaximized({is_max});"
-            )
+            self._btn_max.setText("❐")
+        self._legacy_js(
+            f"if (typeof window.setWindowMaximized === 'function') window.setWindowMaximized({json.dumps(self.isMaximized())});"
+        )
 
     def _on_ready(self) -> None:
         self._page_ready = True
@@ -504,21 +617,18 @@ class DashboardDialog(QWidget):
 
     def set_chat_dictation_state(self, active: bool) -> None:
         self._chat_dictating = bool(active)
-        if self._page_ready:
-            self.view.page().runJavaScript(f"setChatDictationState({json.dumps(self._chat_dictating)})")
+        self._legacy_js(f"setChatDictationState({json.dumps(self._chat_dictating)})")
 
     def set_chat_dictation_preview(self, text: str) -> None:
-        if self._page_ready and self._chat_dictating:
-            self.view.page().runJavaScript(f"setChatDictationPreview({json.dumps(text)})")
+        if self._chat_dictating:
+            self._legacy_js(f"setChatDictationPreview({json.dumps(text)})")
 
     def append_chat_dictation(self, text: str) -> None:
-        if self._page_ready:
-            self.view.page().runJavaScript(f"appendChatDictation({json.dumps(text)})")
+        self._legacy_js(f"appendChatDictation({json.dumps(text)})")
 
     def set_discovered_models(self, models: list[dict[str, Any]]) -> None:
         self._discovered_models = list(models or [])
-        if self._page_ready:
-            self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)})")
+        self._legacy_js(f"setDiscoveredModels({json.dumps(self._discovered_models)})")
 
     def set_model_state(
         self,
@@ -541,23 +651,19 @@ class DashboardDialog(QWidget):
         if exec_mode is None:
             exec_mode = str(self._model_args[8]) if len(self._model_args) > 8 else ("hybrid" if share_screen else "offline")
         self._model_args = (provider, model, fast_model, permission_mode, st_dicts, effort, bool(agent_mode), bool(share_screen), str(exec_mode))
-        if self._page_ready:
-            self.view.page().runJavaScript(
-                f"setModelState({json.dumps(provider)}, {json.dumps(model)}, {json.dumps(fast_model)}, "
-                f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)}, {json.dumps(effort)}, {json.dumps(bool(agent_mode))}, {json.dumps(bool(share_screen))}, {json.dumps(str(exec_mode))})"
-            )
+        self._legacy_js(
+            f"setModelState({json.dumps(provider)}, {json.dumps(model)}, {json.dumps(fast_model)}, "
+            f"{json.dumps(permission_mode)}, {json.dumps(st_dicts)}, {json.dumps(effort)}, {json.dumps(bool(agent_mode))}, {json.dumps(bool(share_screen))}, {json.dumps(str(exec_mode))})"
+        )
 
     def on_step_event(self, evt: dict[str, Any]) -> None:
-        if self._page_ready:
-            self.view.page().runJavaScript(f"onStepEvent({json.dumps(evt)})")
+        self._legacy_js(f"onStepEvent({json.dumps(evt)})")
 
     def on_turn_event(self, evt: dict[str, Any]) -> None:
-        if self._page_ready:
-            self.view.page().runJavaScript(f"onTurnEvent({json.dumps(evt)})")
+        self._legacy_js(f"onTurnEvent({json.dumps(evt)})")
 
     def clear_running_tasks(self) -> None:
-        if self._page_ready:
-            self.view.page().runJavaScript("clearRunningTasks()")
+        self._legacy_js("clearRunningTasks()")
 
     def set_context_state(self, config: VeilConfig) -> None:
         payload = {
@@ -574,49 +680,60 @@ class DashboardDialog(QWidget):
             "terms_accepted": bool(getattr(config, "terms_accepted", False)),
         }
         self._context_payload = payload
-        if self._page_ready:
-            self.view.page().runJavaScript(f"setContextState({json.dumps(payload)})")
+        self._legacy_js(f"setContextState({json.dumps(payload)})")
 
     def set_threads(self, threads: list[dict[str, Any]], active_tid: str = "") -> None:
         self._threads_payload = list(threads or [])
         self._active_tid = active_tid or ""
-        if self._page_ready:
-            self.view.page().runJavaScript(
-                f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(self._active_tid)})"
-            )
+        self._legacy_js(
+            f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(self._active_tid)})"
+        )
 
     def set_thread_messages(self, messages: list[dict[str, str]], active_tid: str = "") -> None:
         self._thread_messages_payload = list(messages or [])
         self._active_tid = active_tid or ""
-        if self._page_ready:
-            self.view.page().runJavaScript(
-                f"setThreadMessages({json.dumps(self._thread_messages_payload)}, {json.dumps(self._active_tid)})"
-            )
+        self._legacy_js(
+            f"setThreadMessages({json.dumps(self._thread_messages_payload)}, {json.dumps(self._active_tid)})"
+        )
 
     def set_memory_results(self, hits: list[dict[str, Any]]) -> None:
-        if self._page_ready:
-            self.view.page().runJavaScript(f"setMemoryResults({json.dumps(hits or [])})")
+        self._legacy_js(f"setMemoryResults({json.dumps(hits or [])})")
 
     def set_ui_style(self, style: str) -> None:
         self._ui_style = (style or "obsidian").strip().lower()
-        shell_hex = "#F5F6F8" if self._ui_style == "paper" else "#0E0F12"
-        handle_css = "rgba(15,23,42,0.10)" if self._ui_style == "paper" else "rgba(255,255,255,0.08)"
+        is_light = self._ui_style == "paper"
+        shell_hex = "#F8F9FA" if is_light else "#111113"
+        fg_css = "#0A0A0C" if is_light else "rgba(255,255,255,0.78)"
+        hover_css = "rgba(10,10,12,0.08)" if is_light else "rgba(255,255,255,0.10)"
+        handle_css = "rgba(15,23,42,0.10)" if is_light else "rgba(255,255,255,0.08)"
         self.setStyleSheet(f"background: {shell_hex};")
+        self._titlebar.setStyleSheet(f"background: {shell_hex};")
+        self._tb_title.setStyleSheet(
+            f"color: {fg_css}; font-family: 'Segoe UI'; font-size: 12px; font-weight: 500; background: transparent;"
+        )
+        btn_css = (
+            f"QPushButton {{ background: transparent; color: {fg_css}; border: none; font-size: 12px; }}"
+            f"QPushButton:hover {{ background: {hover_css}; }}"
+        )
+        self._btn_min.setStyleSheet(btn_css)
+        self._btn_max.setStyleSheet(btn_css)
+        self._btn_close.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {fg_css}; border: none; font-size: 12px; }}"
+            "QPushButton:hover { background: #E81123; color: #FFFFFF; }"
+        )
         self.splitter.setStyleSheet(f"QSplitter::handle {{ background: {handle_css}; }}")
         self.view.page().setBackgroundColor(QColor(shell_hex))
-        if self._page_ready:
-            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+        self._legacy_js(f"applyUiStyle({json.dumps(self._ui_style)})")
 
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"
         self.setWindowTitle(f"{self._agent_name} Workspace")
-        if self._page_ready:
-            self.view.page().runJavaScript(f"setAgentName({json.dumps(self._agent_name)})")
+        self._tb_title.setText(self._agent_name)
+        self._legacy_js(f"setAgentName({json.dumps(self._agent_name)})")
 
     def set_busy(self, busy: bool, status_text: str = "") -> None:
         self._busy = bool(busy)
-        if self._page_ready:
-            self.view.page().runJavaScript(f"setBusy({json.dumps(self._busy)}, {json.dumps(status_text)})")
+        self._legacy_js(f"setBusy({json.dumps(self._busy)}, {json.dumps(status_text)})")
 
     def _on_new_chat(self) -> None:
         self.new_chat_requested.emit()
@@ -667,42 +784,38 @@ class DashboardDialog(QWidget):
         self.plugins_changed.emit()
 
     def refresh_plugins(self) -> None:
-        if not self._page_ready:
-            return
         data = [asdict(p) for p in self.plugin_store.list_plugins()]
-        self.view.page().runJavaScript(f"setPlugins({json.dumps(data)}, [])")
+        self._legacy_js(f"setPlugins({json.dumps(data)}, [])")
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        set_capture_excluded(int(self.winId()), self._stealth)
+        hwnd = int(self.winId())
+        self._apply_win11_snap_styles(hwnd)
+        set_capture_excluded(hwnd, self._stealth)
         if not self._page_ready:
             return
         self.refresh()
         if getattr(self, "_ui_style", None):
             self.set_ui_style(self._ui_style)
         self.set_agent_name(self._agent_name)
-        self.view.page().runJavaScript(
+        self._legacy_js(
             f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
         )
         self.refresh_plugins()
 
     def set_voice_state(self, mic_on: bool, sound_on: bool) -> None:
-        if self._page_ready:
-            self.view.page().runJavaScript(f"setVoiceState({json.dumps(bool(mic_on))}, {json.dumps(bool(sound_on))})")
+        self._legacy_js(f"setVoiceState({json.dumps(bool(mic_on))}, {json.dumps(bool(sound_on))})")
 
     def set_stealth(self, enabled: bool) -> bool:
         self._stealth = bool(enabled)
-        if self._page_ready:
-            self.view.page().runJavaScript(f"setStealthState({json.dumps(self._stealth)})")
+        self._legacy_js(f"setStealthState({json.dumps(self._stealth)})")
         if self.isVisible():
             return set_capture_excluded(int(self.winId()), self._stealth)
         return True
 
     def refresh(self) -> None:
-        if not self._page_ready:
-            return
         data = [asdict(e) for e in self._store.list_entries()]
-        self.view.page().runJavaScript(f"render({json.dumps(data)})")
+        self._legacy_js(f"render({json.dumps(data)})")
 
     def _clear(self) -> None:
         self._store.clear()
@@ -737,10 +850,9 @@ class DashboardDialog(QWidget):
     def set_workspace_state(self, workspace_dir: str, recent_workspaces: list[str] | None = None) -> None:
         self._workspace_dir = (workspace_dir or "").strip()
         self._recent_workspaces = list(recent_workspaces or [])
-        if self._page_ready:
-            self.view.page().runJavaScript(
-                f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
-            )
+        self._legacy_js(
+            f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
+        )
 
     def _emit_window_resized(self) -> None:
         if not self.isMaximized():
@@ -756,42 +868,65 @@ class DashboardDialog(QWidget):
                 return
             self._resize_save_timer.start()
 
+    def _hit_test_point(self, x: int, y: int) -> int:
+        """Pure coordinate hit-tester for Win11 Snap Layouts & Aero Snap (unit-testable)."""
+        w, h = self.width(), self.height()
+        if not self.isMaximized():
+            b = 8
+            left = x < b
+            right = x >= w - b
+            top = y < b
+            bottom = y >= h - b
+            if top and left:
+                return 13  # HTTOPLEFT
+            if top and right:
+                return 14  # HTTOPRIGHT
+            if bottom and left:
+                return 16  # HTBOTTOMLEFT
+            if bottom and right:
+                return 17  # HTBOTTOMRIGHT
+            if left:
+                return 10  # HTLEFT
+            if right:
+                return 11  # HTRIGHT
+            if top:
+                return 12  # HTTOP
+            if bottom:
+                return 15  # HTBOTTOM
+
+        if 0 <= y < self._titlebar.height():
+            max_geo = self._btn_max.geometry()
+            if max_geo.contains(x, y):
+                return 9  # HTMAXBUTTON -> triggers Windows 11 Snap Layouts popup on hover!
+            if self._btn_min.geometry().contains(x, y) or self._btn_close.geometry().contains(x, y):
+                return 1  # HTCLIENT (let Qt buttons handle click)
+            return 2  # HTCAPTION (native drag / Aero Snap / dblclick maximize)
+        return 1  # HTCLIENT
+
     def nativeEvent(self, event_type, message):  # noqa: N802
-        if event_type in (b"windows_generic_MSG", "windows_generic_MSG") and not self.isMaximized():
+        if event_type in (b"windows_generic_MSG", "windows_generic_MSG"):
             try:
                 msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0083 and msg.wParam:  # WM_NCCALCSIZE: remove OS titlebar strip, keep DWM corners
+                    return True, 0
                 if msg.message == 0x0084:  # WM_NCHITTEST
                     lp = int(msg.lParam)
                     gx = ctypes.c_short(lp & 0xFFFF).value
                     gy = ctypes.c_short((lp >> 16) & 0xFFFF).value
-                    pt = self.mapFromGlobal(self.cursor().pos())
-                    x, y = pt.x(), pt.y()
-                    w, h = self.width(), self.height()
-                    b = 7
-                    left = x < b
-                    right = x >= w - b
-                    top = y < b
-                    bottom = y >= h - b
-                    if top and left:
-                        return True, 13
-                    if top and right:
-                        return True, 14
-                    if bottom and left:
-                        return True, 16
-                    if bottom and right:
-                        return True, 17
-                    if left:
-                        return True, 10
-                    if right:
-                        return True, 11
-                    if top:
-                        return True, 12
-                    if bottom:
-                        return True, 15
+                    from PySide6.QtCore import QPoint
+
+                    pt = self.mapFromGlobal(QPoint(gx, gy))
+                    ht = self._hit_test_point(pt.x(), pt.y())
+                    if ht != 1:
+                        return True, ht
+                if msg.message == 0x00A1 and int(msg.wParam) == 9:  # WM_NCLBUTTONDOWN on HTMAXBUTTON
+                    return True, 0
+                if msg.message == 0x00A2 and int(msg.wParam) == 9:  # WM_NCLBUTTONUP on HTMAXBUTTON
+                    self.toggle_maximize()
+                    return True, 0
             except Exception:
                 pass
         return super().nativeEvent(event_type, message)
 
     def focus_composer(self) -> None:
-        if self._page_ready:
-            self.view.page().runJavaScript("focusComposer()")
+        self._legacy_js("focusComposer()")

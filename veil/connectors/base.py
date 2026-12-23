@@ -44,12 +44,12 @@ def build_session_context_header(
     agent_name: str = "Veil",
     user_name: str = "",
 ) -> str:
-    """Minimal context header sent ONCE per CLI session (user name + personal context + natural execution)."""
+    """Minimal context header sent ONCE per CLI session (user name + personal context + zero meta-narration)."""
     who = (agent_name or "Veil").strip()
     mode_label = "OFF (display tools blocked)" if display_mode == "off" else "HYBRID (call Veil MCP tools only if needed)"
     lines = [
         f"[Veil Context] Assistant: {who}. Display Access: {mode_label}.",
-        "Keep conversation natural: do not narrate internal steps, tool checks, or actions while executing; just perform the task and reply cleanly when done.",
+        "Speak and respond directly with zero meta-narration: never say 'Okay, I am greeting you now', 'To do X, I will...', or announce internal tool checks/steps before acting. Perform the task and reply naturally when done.",
         "Complete every requested step end-to-end and verify the actual post-action state (foreground window / focused element) before finishing.",
     ]
     if user_name.strip():
@@ -57,6 +57,16 @@ def build_session_context_header(
     if profile_text.strip():
         lines.append(profile_text.strip())
     return "\n".join(lines)
+
+
+def build_startup_greeting_prompt(user_name: str = "") -> str:
+    """Direct spoken greeting prompt for live voice startup (zero meta-narration)."""
+    addr = (user_name or "").strip()
+    phrase = f"Hi {addr}, how are you?" if addr else "Hi, how are you?"
+    return (
+        f"[Veil Context] Say ONLY this greeting directly out loud right now, nothing before or after it: \"{phrase}\" "
+        "Do NOT narrate, announce, or preface it (never say 'Okay, I'm greeting you now' or 'To do X, I'll...')."
+    )
 
 
 def build_meet_context_event(active: bool, display_mode: str = "hybrid") -> str:

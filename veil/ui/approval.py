@@ -1,66 +1,78 @@
-"""Stealth-protected safety approval dialog for risky desktop actions."""
+"""Stealth-protected always-on-top safety approval dialog for risky desktop actions."""
 
 from __future__ import annotations
 
+import ctypes
+import sys
+
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from ..win32.stealth import set_capture_excluded
 
+HWND_TOPMOST = ctypes.c_void_p(-1)
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_SHOWWINDOW = 0x0040
+
 
 class ApprovalDialog(QDialog):
-    """Asks the user before Veil performs a sensitive action."""
+    """Foreground-visible always-on-top stealth card asking the user to approve/deny an action."""
 
     def __init__(self, description: str, stealth_enabled: bool = True, parent=None) -> None:
         super().__init__(parent)
         self._stealth = stealth_enabled
         self.setWindowTitle("Veil — Confirm Action")
         self.setWindowFlags(
-            Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.FramelessWindowHint
+            Qt.WindowType.Dialog
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
         )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
         self.setStyleSheet(
             """
             QDialog {
-                background-color: #0F172A;
-                border: 1px solid #334155;
-                border-radius: 12px;
-                color: #F8FAFC;
+                background-color: #111113;
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                border-radius: 14px;
+                color: #FFFFFF;
             }
-            QLabel { color: #E2E8F0; font-family: 'Segoe UI'; font-size: 13px; }
-            QLabel#title { color: #F8FAFC; font-size: 15px; font-weight: 600; }
+            QLabel { color: #D4D4D8; font-family: 'Segoe UI'; font-size: 13px; }
+            QLabel#title { color: #FFFFFF; font-size: 15px; font-weight: 600; }
             QPushButton {
-                padding: 7px 16px;
-                border-radius: 8px;
+                padding: 8px 18px;
+                border-radius: 9px;
                 font-family: 'Segoe UI';
                 font-size: 13px;
                 font-weight: 600;
             }
-            QPushButton#cancel { background: #1E293B; color: #CBD5E1; border: 1px solid #334155; }
-            QPushButton#cancel:hover { background: #334155; }
-            QPushButton#allow { background: #38BDF8; color: #0F172A; border: none; }
-            QPushButton#allow:hover { background: #7DD3FC; }
+            QPushButton#cancel { background: #1F1F24; color: #E4E4E7; border: 1px solid rgba(255,255,255,0.12); }
+            QPushButton#cancel:hover { background: #2A2A32; }
+            QPushButton#allow { background: #FFFFFF; color: #09090B; border: none; }
+            QPushButton#allow:hover { background: #E4E4E7; }
             """
         )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
         title = QLabel("Allow this action?")
         title.setObjectName("title")
         body = QLabel(description)
         body.setWordWrap(True)
-        body.setMaximumWidth(360)
+        body.setMaximumWidth(380)
 
         buttons = QHBoxLayout()
         buttons.addStretch()
-        cancel_btn = QPushButton("Don't Allow")
+        cancel_btn = QPushButton("Deny")
         cancel_btn.setObjectName("cancel")
-        # Default to Don't Allow so an accidental Enter press never approves a risky action.
         cancel_btn.setDefault(True)
         cancel_btn.clicked.connect(self.reject)
 
-        allow_btn = QPushButton("Allow")
+        allow_btn = QPushButton("Approve")
         allow_btn.setObjectName("allow")
         allow_btn.clicked.connect(self.accept)
 
@@ -71,6 +83,15 @@ class ApprovalDialog(QDialog):
         layout.addWidget(body)
         layout.addLayout(buttons)
 
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            self.adjustSize()
+            self.move(
+                area.x() + max(16, (area.width() - self.width()) // 2),
+                area.y() + max(24, area.height() // 5),
+            )
+
     def set_stealth(self, enabled: bool) -> bool:
         self._stealth = bool(enabled)
         if self.isVisible():
@@ -79,4 +100,22 @@ class ApprovalDialog(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        set_capture_excluded(int(self.winId()), self._stealth)
+        hwnd = int(self.winId())
+        set_capture_excluded(hwnd, self._stealth)
+        if sys.platform == "win32" and hwnd:
+            try:
+                u32 = ctypes.windll.user32
+                u32.SetWindowPos(
+                    ctypes.c_void_p(hwnd),
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                )
+                u32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+            except Exception:
+                pass
+        self.raise_()
+        self.activateWindow()

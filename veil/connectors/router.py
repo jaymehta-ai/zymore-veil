@@ -425,6 +425,30 @@ class AgentRouter:
     def _inspect_controls(self, max_ctrl: int = 40, timeout_sec: float = 0.45) -> tuple[str, list[UIAControl]]:
         return self.uia.list_controls(max_controls=max_ctrl, timeout_sec=timeout_sec, preferred_hwnd=self._preferred_hwnd)
 
+    @staticmethod
+    def _is_destructive_action(act: AgentAction) -> bool:
+        """True only for explicitly destructive system operations that warrant gating even in Auto mode."""
+        blob = f"{act.action} {act.target} {act.text} {act.reason}".lower()
+        return any(
+            kw in blob
+            for kw in (
+                "delete",
+                "remove-item",
+                "rm -rf",
+                "rmdir",
+                "format ",
+                "shutdown",
+                "restart-computer",
+                "uninstall",
+                "reg delete",
+                "taskkill",
+                "send message",
+                "send email",
+                "pay ",
+                "purchase",
+            )
+        )
+
     def _needs_confirmation(self, act: AgentAction, *, has_confirm: bool | None = None) -> bool:
         cb_avail = (self.confirm_callback is not None) if has_confirm is None else bool(has_confirm)
         if not cb_avail:
@@ -434,7 +458,9 @@ class AgentRouter:
             return False
         if perm == "review":
             return True
-        return bool(act.risky and self.config.confirm_risky_actions)
+        # Auto mode: execute standard desktop clicks/typing/navigation immediately without blocking behind windows;
+        # gate only explicitly risky destructive system operations when confirm_risky_actions is enabled.
+        return bool(act.risky and self.config.confirm_risky_actions and self._is_destructive_action(act))
 
     def _log_perf(self, perf: dict[str, Any]) -> None:
         try:

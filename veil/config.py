@@ -225,6 +225,7 @@ class VeilConfig:
     antigravity_mode: str = "auto"  # auto | agy_cli | sdk | conversation_service
 
     # Native-first voice (local voice OFF by default)
+    auto_start_voice: bool = True
     local_voice_enabled: bool = False
     voice_backend: str = "auto"  # auto | cli_native | veil_local
     wake_word_enabled: bool = False
@@ -364,6 +365,20 @@ class VeilConfig:
     @property
     def display_user_name(self) -> str:
         """Best display name for greetings and profile header."""
+        return self.resolve_preferred_address()
+
+    def resolve_preferred_address(self, config_dir: Path | None = None) -> str:
+        """Resolve preferred address/name from profile.md first, then config fields."""
+        md = load_profile_md(config_dir)
+        if md:
+            for raw_ln in md.splitlines():
+                ln = raw_ln.strip().lstrip("-*# ").strip()
+                if ":" in ln:
+                    k, v = ln.split(":", 1)
+                    if k.strip().lower() in {"preferred name", "address me as", "call me", "address", "nickname", "name"}:
+                        val = v.strip().strip("\"'")
+                        if val:
+                            return val
         for cand in (self.user_nickname, self.profile_first_name):
             if (cand or "").strip():
                 return cand.strip()

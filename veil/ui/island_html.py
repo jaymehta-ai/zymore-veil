@@ -1050,6 +1050,29 @@ function setSubtitlesEnabled(enabled) {
   }
 }
 
+function setVoiceState(st) {
+  state.voice_state = st || "idle";
+  const who = (state.agent_name || "Veil").trim() || "Veil";
+  const dotMic = document.getElementById("dotMic");
+  const btnMic = document.getElementById("btnMic");
+  if (st === "connecting") {
+    islandTitle.textContent = "Connecting…";
+    if (dotMic) { dotMic.classList.remove("on"); dotMic.classList.add("standby"); }
+    if (btnMic) { btnMic.classList.add("active-blue"); btnMic.querySelector("span:last-child").textContent = "Wait"; }
+  } else if (st === "listening" || st === "speaking") {
+    islandTitle.textContent = st === "speaking" ? `${who} speaking` : liveTitleText(who);
+    if (dotMic) { dotMic.classList.add("on"); dotMic.classList.remove("standby"); }
+    if (btnMic) { btnMic.classList.add("active-blue"); btnMic.querySelector("span:last-child").textContent = "Live"; }
+  } else if (st === "dictating") {
+    islandTitle.textContent = "Dictating…";
+    if (dotMic) { dotMic.classList.remove("on"); dotMic.classList.add("standby"); }
+  } else {
+    islandTitle.textContent = who;
+    if (dotMic) { dotMic.classList.remove("on"); dotMic.classList.remove("standby"); }
+    if (btnMic) { btnMic.classList.remove("active-blue"); btnMic.querySelector("span:last-child").textContent = "Mic"; }
+  }
+}
+
 function setSpeakingSubtitle(speaking, text) {
   const pill = document.getElementById("subtitlePill");
   const txt = document.getElementById("subtitleText");

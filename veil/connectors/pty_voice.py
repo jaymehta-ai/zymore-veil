@@ -210,11 +210,13 @@ class HiddenConPTYVoice:
         on_approval: Callable[[str], bool] | None = None,
         on_transcript: Callable[[str, str], None] | None = None,
         on_turn_event: Callable[[dict[str, Any]], None] | None = None,
+        on_voice_state: Callable[[str], None] | None = None,
     ) -> None:
         self.on_status = on_status
         self.on_approval = on_approval
         self.on_transcript = on_transcript
         self.on_turn_event = on_turn_event
+        self.on_voice_state = on_voice_state
         self._pty: Any = None
         self._pid: int = 0
         self._lock = threading.RLock()
@@ -292,6 +294,13 @@ class HiddenConPTYVoice:
         if self.on_status and msg:
             try:
                 self.on_status(msg)
+            except Exception:
+                pass
+
+    def _emit_voice_state(self, state: str) -> None:
+        if self.on_voice_state and state:
+            try:
+                self.on_voice_state(state)
             except Exception:
                 pass
 
@@ -505,10 +514,13 @@ class HiddenConPTYVoice:
                     low = cleaned_row.lower()
                     if "speaking" in low:
                         self._emit_status("Speaking…")
+                        self._emit_voice_state("speaking")
                     elif "listening" in low:
                         self._emit_status("Listening…")
+                        self._emit_voice_state("listening")
                     else:
                         self._emit_status("Live voice connected.")
+                        self._emit_voice_state("listening")
                 if self.on_approval and not self._approval_pending and _APPROVAL_RE.search(cleaned_row):
                     self._approval_pending = True
                     threading.Thread(target=self._resolve_approval, args=(cleaned_row,), daemon=True).start()
@@ -708,12 +720,15 @@ class HiddenConPTYVoice:
         *,
         user_name: str = "",
         voice: str = "",
+        greet_prompt: str = "",
         ready_timeout: float = 10.0,
         handshake_timeout: float = 8.0,
     ) -> dict[str, Any]:
-        """Switch the warm hidden ConPTY into live voice mode."""
+        """Switch the warm hidden ConPTY into live voice mode (optionally sending a direct zero-meta greeting)."""
         t0 = time.monotonic()
+        self._emit_voice_state("connecting")
         if not self.prewarm(provider, argv, cwd=cwd):
+            self._emit_voice_state("idle")
             return {"ok": False, "error": self._voice_error or "Could not start hidden ConPTY."}
 
         self._emit_status("Connecting live voice…")
@@ -742,6 +757,7 @@ class HiddenConPTYVoice:
             self._write("/voice\r")
         else:
             self._live_active = False
+            self._emit_voice_state("idle")
             return {"ok": False, "error": f"Provider '{provider}' has no native ConPTY voice mode."}
 
         connected = self._voice_connected_evt.wait(timeout=max(1.0, float(handshake_timeout)))
@@ -749,6 +765,7 @@ class HiddenConPTYVoice:
 
         if self._voice_error:
             self._live_active = False
+            self._emit_voice_state("idle")
             return {
                 "ok": False,
                 "error": self._voice_error,
@@ -756,7 +773,15 @@ class HiddenConPTYVoice:
                 "recent": self.recent_lines(8),
             }
 
+        # Direct startup greeting without creating a junk conversation entry before the user speaks
+        clean_greet = (greet_prompt or "").strip()
+        if clean_greet:
+            self._turn_is_bootstrap = True
+            time.sleep(0.25)
+            self._write(clean_greet + "\r")
+
         self._emit_status("Listening…")
+        self._emit_voice_state("listening")
         return {
             "ok": True,
             "connected_signal": connected,
@@ -780,6 +805,7 @@ class HiddenConPTYVoice:
         self._voice_connected_evt.clear()
         if close_process:
             self.close()
+        self._emit_voice_state("idle")
         self._emit_status("Voice stopped.")
 
     def reconfigure(self, provider: str, argv: list[str], cwd: str = "") -> None:

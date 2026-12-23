@@ -12,6 +12,8 @@ datas = [
     (str(ROOT / "veil" / "assets"), "veil/assets"),
     (str(ROOT / "veil" / "voice" / "models.json"), "veil/voice"),
 ]
+if (ROOT / "frontend" / "dist").is_dir():
+    datas.append((str(ROOT / "frontend" / "dist"), "frontend/dist"))
 binaries = []
 hiddenimports = [
     "PySide6.QtWebEngineWidgets",

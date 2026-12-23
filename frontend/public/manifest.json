@@ -1,0 +1,17 @@
+{
+  "name": "Veil Companion",
+  "short_name": "Veil",
+  "description": "Shared desktop & mobile workspace for Veil AI companion",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111113",
+  "theme_color": "#111113",
+  "icons": [
+    {
+      "src": "/veil-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

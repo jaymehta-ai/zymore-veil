@@ -133,6 +133,12 @@ class LocalUnifiedServer:
             return
         self.broadcast({"type": "turn_event", **evt})
 
+    def broadcast_voice_state(self, status: str) -> None:
+        self.broadcast({"type": "voice_state", "status": str(status or "idle")})
+
+    def broadcast_dictation_text(self, text: str, *, final: bool = True) -> None:
+        self.broadcast({"type": "dictation_text", "text": str(text or ""), "final": bool(final)})
+
     def _serve_http_request(self, connection: Any, request: Any):
         """Handle non-WebSocket HTTP requests (`/api/health`, `/api/state`, static `frontend/dist`)."""
         from websockets.datastructures import Headers

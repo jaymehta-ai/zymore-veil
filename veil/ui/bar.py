@@ -427,6 +427,39 @@ class FloatingBar(QWidget):
             self._listening = False
         self._sync_flags()
 
+    def set_voice_state(self, status: str) -> None:
+        """Sync companion orb & pill strictly with real backend voice state: idle|connecting|listening|speaking|dictating."""
+        st = (status or "idle").strip().lower()
+        self._voice_state = st
+        if st == "listening":
+            self._mic_on = True
+            self._dictation = False
+            self._speaking = False
+            self.set_listening(True)
+        elif st == "speaking":
+            self._mic_on = True
+            self._dictation = False
+            self._speaking = True
+            self.set_listening(True)
+        elif st == "connecting":
+            self._mic_on = True
+            self._dictation = False
+            self._speaking = False
+            self._listening = False
+            self.set_thinking(True, "Connecting…")
+        elif st == "dictating":
+            self._mic_on = False
+            self._dictation = True
+            self._speaking = False
+            self._listening = False
+            self.set_thinking(False, "")
+        else:
+            self._mic_on = False
+            self._dictation = False
+            self._speaking = False
+            self.set_listening(False)
+        self._run_js(f"if (typeof setVoiceState === 'function') setVoiceState({json.dumps(st)})")
+
     def open_popover(self) -> None:
         self._card_opened_by_user = True
         self._mode = "popover"
