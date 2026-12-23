@@ -75,6 +75,8 @@ class CodexConnector:
         self.extra_env = dict(extra_env or {})
         self.timeout_sec = max(15.0, float(timeout_sec))
         self.on_progress: Callable[[str], None] | None = None
+        self.on_turn_event: Callable[[dict[str, Any]], None] | None = None
+        self._active_turn_id: str = ""
         self._proc: subprocess.Popen[str] | None = None
         self._primed = False
         self.last_session_id: str = ""
@@ -122,10 +124,29 @@ class CodexConnector:
     def is_primed(self) -> bool:
         return self._primed
 
-    def send_message(self, prompt: str, *, resume_id: str = "", timeout: float | None = None) -> str:
+    def send_message(
+        self,
+        prompt: str,
+        *,
+        resume_id: str = "",
+        timeout: float | None = None,
+        turn_id: str = "",
+        on_turn_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> str:
         sid = (resume_id or self.last_session_id).strip()
         cmd = self._build_cmd(prompt, resume_id=sid)
         cwd_arg = self.workspace_dir if (self.workspace_dir and os.path.isdir(self.workspace_dir)) else None
+        eff_turn_id = turn_id or self._active_turn_id
+        eff_turn_cb = on_turn_event or self.on_turn_event
+
+        def _emit_te(evt: dict[str, Any]) -> None:
+            if eff_turn_cb is None:
+                return
+            try:
+                eff_turn_cb(evt)
+            except Exception:
+                pass
+
         t0 = time.monotonic()
         proc = subprocess.Popen(
             cmd,
@@ -154,6 +175,7 @@ class CodexConnector:
             raise RuntimeError(f"Codex CLI exited with {proc.returncode}: {(err or out).strip()[:300]}")
 
         replies: list[str] = []
+        thinking_parts: list[str] = []
         for line in (out or "").splitlines():
             s = line.strip()
             if not s:
@@ -162,15 +184,43 @@ class CodexConnector:
                 ev = json.loads(s)
             except json.JSONDecodeError:
                 replies.append(s)
+                _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": s + "\n"})
                 continue
             if isinstance(ev, dict):
                 if ev.get("thread_id"):
                     self.last_session_id = str(ev["thread_id"])
                 item = ev.get("item")
-                if isinstance(item, dict) and item.get("type") == "agent_message" and item.get("text"):
-                    replies.append(str(item["text"]))
+                if isinstance(item, dict):
+                    itype = str(item.get("type") or "").lower()
+                    if itype == "reasoning" and item.get("text"):
+                        tchunk = str(item["text"])
+                        thinking_parts.append(tchunk)
+                        _emit_te({"event": "thinking_delta", "turn_id": eff_turn_id, "text": tchunk})
+                    elif itype == "agent_message" and item.get("text"):
+                        chunk = str(item["text"])
+                        prefix = "\n" if replies else ""
+                        replies.append(chunk)
+                        _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": prefix + chunk})
                 elif isinstance(ev.get("message"), str) and ev.get("type") == "result":
-                    replies.append(ev["message"])
+                    chunk = ev["message"]
+                    prefix = "\n" if replies else ""
+                    replies.append(chunk)
+                    _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": prefix + chunk})
+
+        thinking_text = "\n".join(thinking_parts).strip()
+        if thinking_text:
+            _emit_te(
+                {
+                    "event": "thinking_done",
+                    "turn_id": eff_turn_id,
+                    "duration_ms": 0.0,
+                    "tokens": len(thinking_text.split()),
+                }
+            )
+
+        final_reply = "\n".join(replies).strip() or (out or "").strip()
+        if final_reply and not replies:
+            _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": final_reply})
 
         self._primed = True
         self.last_timing = {
@@ -179,8 +229,12 @@ class CodexConnector:
             "tool_call_ms": 0.0,
             "total_ms": total_ms,
             "conversation_id": self.last_session_id,
+            "thinking_text": thinking_text,
+            "thinking_ms": 0.0,
+            "steps": [],
+            "file_changes": [],
         }
-        return "\n".join(replies).strip() or (out or "").strip()
+        return final_reply
 
     def interrupt(self) -> None:
         p = self._proc

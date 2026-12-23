@@ -107,6 +107,7 @@ class AgentRouter:
         plugin_store: PluginStore | None = None,
         internal_browser: Any | None = None,
         step_callback: Callable[[dict[str, Any]], None] | None = None,
+        turn_event_callback: Callable[[dict[str, Any]], None] | None = None,
         cdp_client: CDPClient | None = None,
         conversation_store: ConversationStore | None = None,
     ) -> None:
@@ -120,6 +121,7 @@ class AgentRouter:
         self.plugin_store = plugin_store
         self.internal_browser = internal_browser
         self.step_callback = step_callback
+        self.turn_event_callback = turn_event_callback
         self.cdp = cdp_client or CDPClient(port=getattr(config, "cdp_port", 9222))
         self.conversations = conversation_store or ConversationStore(workspace_dir=getattr(config, "workspace_dir", ""))
         self.callveil: Any = None
@@ -182,7 +184,10 @@ class AgentRouter:
                     "text": str(r.get("text") or ""),
                     "provider": str(r.get("provider") or ""),
                     "model": str(r.get("model") or ""),
+                    "thinking_text": str(r.get("thinking_text") or ""),
+                    "thinking_ms": float(r.get("thinking_ms") or 0.0),
                     "steps": list(r.get("steps") or []),
+                    "file_changes": list(r.get("file_changes") or []),
                     "duration_ms": r.get("duration_ms"),
                     "error": str(r.get("error") or ""),
                 }
@@ -421,6 +426,14 @@ class AgentRouter:
         except Exception:
             pass
 
+    def _emit_turn_event(self, payload: dict[str, Any]) -> None:
+        if self.turn_event_callback is None:
+            return
+        try:
+            self.turn_event_callback(payload)
+        except Exception:
+            pass
+
     def send_meet_context(self, active: bool) -> None:
         """Send one short [Veil Context] event to the active native CLI when Meet Mode toggles ON/OFF."""
         ev = build_meet_context_event(active, display_mode=normalize_display_mode(self.config.execution_mode))
@@ -465,9 +478,22 @@ class AgentRouter:
         """Transparent pass-through to the active CLI's warm session (zero forced screenshots or retry loops)."""
         self._task_seq += 1
         task_id = f"task-{self._task_seq}"
+        turn_id = f"turn-{self._task_seq}"
         started = time.time()
+        turn_ts = time.strftime("%Y-%m-%dT%H:%M:%S")
         title = cmd_text.splitlines()[0][:52]
         self._emit_step(task_id, title, "running", f"Sending to {provider.name}…", started)
+        self._emit_turn_event(
+            {
+                "event": "turn_start",
+                "turn_id": turn_id,
+                "user_text": cmd_text,
+                "provider": provider.id,
+                "model": self.config.model,
+                "source": source,
+                "ts": turn_ts,
+            }
+        )
 
         if not self.active_conversation_id:
             self.active_conversation_id = self.conversations.create_conversation(
@@ -514,22 +540,55 @@ class AgentRouter:
         payload = ("\n\n".join(prefix_parts) + "\n\n" + cmd_text) if prefix_parts else cmd_text
 
         prev_progress = getattr(provider, "on_progress", None)
+        prev_turn_event = getattr(provider, "on_turn_event", None)
+        prev_turn_id = getattr(provider, "_active_turn_id", "")
+        saw_text_delta = False
+
+        def _forward_turn_event(evt: dict[str, Any]) -> None:
+            nonlocal saw_text_delta
+            if not isinstance(evt, dict):
+                return
+            if not evt.get("turn_id"):
+                evt = {**evt, "turn_id": turn_id}
+            if evt.get("event") == "text_delta" and evt.get("text"):
+                saw_text_delta = True
+            self._emit_turn_event(evt)
+
         if self.status_callback is not None and hasattr(provider, "on_progress"):
             provider.on_progress = self.status_callback
+        if hasattr(provider, "on_turn_event"):
+            provider.on_turn_event = _forward_turn_event
+        if hasattr(provider, "_active_turn_id"):
+            provider._active_turn_id = turn_id
 
         self._in_model_turn = True
         self._active_provider_id = provider.id
         try:
             reply = provider.send_message(payload, resume_id=resume_id)
         except Exception as exc:
-            err_text = f"Stopped." if self._cancel_requested else f"Error: {exc}"
+            err_text = "Stopped." if self._cancel_requested else f"Error: {exc}"
+            err_dur = round((time.time() - started) * 1000.0, 1)
+            self._emit_turn_event(
+                {
+                    "event": "turn_done",
+                    "turn_id": turn_id,
+                    "full_text": err_text,
+                    "thinking_text": "",
+                    "thinking_ms": 0.0,
+                    "steps": [],
+                    "file_changes": [],
+                    "duration_ms": err_dur,
+                    "aborted": bool(self._cancel_requested),
+                    "error": str(exc),
+                }
+            )
             self.conversations.append_turn(
                 conv_id,
                 "assistant",
                 err_text,
                 provider=provider.id,
                 model=self.config.model,
-                duration_ms=round((time.time() - started) * 1000.0, 1),
+                duration_ms=err_dur,
                 error=str(exc),
                 redact=self.config.redact_pii_in_history,
             )
@@ -540,6 +599,10 @@ class AgentRouter:
             self._active_provider_id = ""
             if hasattr(provider, "on_progress"):
                 provider.on_progress = prev_progress
+            if hasattr(provider, "on_turn_event"):
+                provider.on_turn_event = prev_turn_event
+            if hasattr(provider, "_active_turn_id"):
+                provider._active_turn_id = prev_turn_id
 
         if getattr(provider, "last_session_id", ""):
             self.conversations.set_native_session(conv_id, provider.id, provider.last_session_id)
@@ -547,6 +610,28 @@ class AgentRouter:
         timing = dict(getattr(provider, "last_timing", {}) or {})
         total_ms = float(timing.get("total_ms") or round((time.time() - started) * 1000.0, 1))
         steps = list(timing.get("steps") or [])
+        thinking_text = str(timing.get("thinking_text") or "")
+        thinking_ms = float(timing.get("thinking_ms") or 0.0)
+        file_changes = list(timing.get("file_changes") or [])
+
+        if reply and not saw_text_delta:
+            self._emit_turn_event({"event": "text_delta", "turn_id": turn_id, "text": reply})
+
+        self._emit_turn_event(
+            {
+                "event": "turn_done",
+                "turn_id": turn_id,
+                "full_text": reply,
+                "thinking_text": thinking_text,
+                "thinking_ms": thinking_ms,
+                "steps": steps,
+                "file_changes": file_changes,
+                "duration_ms": total_ms,
+                "aborted": False,
+                "error": "",
+            }
+        )
+
         perf = {
             "provider": provider.id,
             "spawn_ms": timing.get("spawn_ms", 0.0),
@@ -565,7 +650,10 @@ class AgentRouter:
             model=self.config.model,
             effort=self.config.thinking_effort,
             permission_mode=self.config.permission_mode,
+            thinking_text=thinking_text,
+            thinking_ms=thinking_ms,
             steps=steps,
+            file_changes=file_changes,
             duration_ms=total_ms,
             redact=self.config.redact_pii_in_history,
         )
@@ -576,7 +664,10 @@ class AgentRouter:
                 "text": reply,
                 "provider": provider.id,
                 "model": self.config.model,
+                "thinking_text": thinking_text,
+                "thinking_ms": thinking_ms,
                 "steps": steps,
+                "file_changes": file_changes,
                 "duration_ms": total_ms,
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
             }
@@ -597,7 +688,20 @@ class AgentRouter:
 
     def _run_rest_provider(self, provider: OpenAICompatConnector, cmd_text: str, *, source: str) -> ExecutionResult:
         """Minimal JSON action loop strictly for stateless REST providers (gemini, openai, openrouter, ollama)."""
+        self._task_seq += 1
+        turn_id = f"turn-{self._task_seq}"
         started = time.time()
+        self._emit_turn_event(
+            {
+                "event": "turn_start",
+                "turn_id": turn_id,
+                "user_text": cmd_text,
+                "provider": provider.id,
+                "model": self.config.model,
+                "source": source,
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+        )
         if not self.active_conversation_id:
             self.active_conversation_id = self.conversations.create_conversation(provider=provider.id, title=cmd_text[:52])
         conv_id = self.active_conversation_id
@@ -661,6 +765,21 @@ class AgentRouter:
         self._log_perf(perf)
 
         final_reply = last_reply or "Done."
+        self._emit_turn_event({"event": "text_delta", "turn_id": turn_id, "text": final_reply})
+        self._emit_turn_event(
+            {
+                "event": "turn_done",
+                "turn_id": turn_id,
+                "full_text": final_reply,
+                "thinking_text": "",
+                "thinking_ms": 0.0,
+                "steps": [],
+                "file_changes": [],
+                "duration_ms": total_ms,
+                "aborted": False,
+                "error": "",
+            }
+        )
         self.conversations.append_turn(conv_id, "user", cmd_text, provider=provider.id, redact=self.config.redact_pii_in_history)
         self.conversations.append_turn(conv_id, "assistant", final_reply, provider=provider.id, redact=self.config.redact_pii_in_history)
         self.history.append({"role": "user", "content": cmd_text})

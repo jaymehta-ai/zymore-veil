@@ -461,20 +461,12 @@ class DashboardDialog(QWidget):
             )
         if getattr(self, "_ui_style", None):
             self.set_ui_style(self._ui_style)
-        self.set_agent_name(self._agent_name)
+        self.view.page().runJavaScript(f"setStealthState({json.dumps(self._stealth)})")
         self.view.page().runJavaScript(
             f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
         )
         if getattr(self, "_discovered_models", None):
             self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)})")
-        if getattr(self, "_threads_payload", None):
-            self.view.page().runJavaScript(
-                f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(self._active_tid)})"
-            )
-        if getattr(self, "_thread_messages_payload", None):
-            self.view.page().runJavaScript(
-                f"setThreadMessages({json.dumps(self._thread_messages_payload)}, {json.dumps(self._active_tid)})"
-            )
         self.refresh_plugins()
         self.refresh()
 
@@ -556,6 +548,10 @@ class DashboardDialog(QWidget):
         if self._page_ready:
             self.view.page().runJavaScript(f"onStepEvent({json.dumps(evt)})")
 
+    def on_turn_event(self, evt: dict[str, Any]) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript(f"onTurnEvent({json.dumps(evt)})")
+
     def clear_running_tasks(self) -> None:
         if self._page_ready:
             self.view.page().runJavaScript("clearRunningTasks()")
@@ -569,6 +565,8 @@ class DashboardDialog(QWidget):
             "personal_context": getattr(config, "personal_context", ""),
             "speech_mode": getattr(config, "speech_mode", "all"),
             "user_nickname": getattr(config, "user_nickname", ""),
+            "conversation_steps_mode": getattr(config, "conversation_steps_mode", "default"),
+            "stealth_capture": bool(getattr(config, "stealth_capture", True)),
             "telemetry_enabled": bool(getattr(config, "telemetry_enabled", True)),
             "terms_accepted": bool(getattr(config, "terms_accepted", False)),
         }
@@ -691,6 +689,8 @@ class DashboardDialog(QWidget):
 
     def set_stealth(self, enabled: bool) -> bool:
         self._stealth = bool(enabled)
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setStealthState({json.dumps(self._stealth)})")
         if self.isVisible():
             return set_capture_excluded(int(self.winId()), self._stealth)
         return True

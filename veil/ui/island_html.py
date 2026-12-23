@@ -1153,7 +1153,27 @@ function stopSiriBarLoop() {
 }
 
 // ── Event Wiring ──────────────────────────────────────────────────────────
-islandPill.addEventListener("click", () => bridge && bridge.on_toggle_voice());
+let _pillClickTimer = null;
+islandPill.addEventListener("click", () => {
+  if (window._suppressNextPillClick) return;
+  if (_pillClickTimer) clearTimeout(_pillClickTimer);
+  _pillClickTimer = setTimeout(() => {
+    _pillClickTimer = null;
+    if (bridge && bridge.on_toggle_voice) bridge.on_toggle_voice();
+  }, 220);
+});
+islandPill.addEventListener("dblclick", (e) => {
+  if (_pillClickTimer) {
+    clearTimeout(_pillClickTimer);
+    _pillClickTimer = null;
+  }
+  if (window._suppressNextPillClick) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
+  if (bridge && bridge.on_open_new_chat) bridge.on_open_new_chat();
+});
 document.getElementById("menuTrigger").addEventListener("click", () => {
   if (currentMode === "popover" || currentMode === "reply") {
     bridge && bridge.on_collapse ? bridge.on_collapse() : setMode("island");
@@ -1306,6 +1326,20 @@ islandPillEl.addEventListener("mousedown", (e) => {
 
 islandPillEl.addEventListener("click", (e) => {
   if (window._suppressNextPillClick) {
+    if (_pillClickTimer) {
+      clearTimeout(_pillClickTimer);
+      _pillClickTimer = null;
+    }
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  }
+}, true);
+islandPillEl.addEventListener("dblclick", (e) => {
+  if (window._suppressNextPillClick) {
+    if (_pillClickTimer) {
+      clearTimeout(_pillClickTimer);
+      _pillClickTimer = null;
+    }
     e.stopImmediatePropagation();
     e.preventDefault();
   }

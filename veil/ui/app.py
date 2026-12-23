@@ -90,6 +90,7 @@ class _Bridge(QObject):
     update_progress = Signal(int, str)
     update_downloaded = Signal(object, str)
     step_event = Signal(object)
+    turn_event = Signal(object)
     models_loaded = Signal(object)
     pty_transcript = Signal(str, str)
     callveil_control_action = Signal(str)
@@ -188,11 +189,16 @@ class VeilApplication:
         self.tts: Any = None
         self.mic: Any = None
         self.loopback: Any = None
-        self.pty_voice = HiddenConPTYVoice(
-            on_status=lambda msg: self._safe_emit(self.bridge.status_text, msg),
-            on_approval=self._confirm_from_worker,
-            on_transcript=lambda role, text: self._safe_emit(self.bridge.pty_transcript, role, text),
-        )
+        import inspect
+
+        pty_kwargs: dict[str, Any] = {
+            "on_status": lambda msg: self._safe_emit(self.bridge.status_text, msg),
+            "on_approval": self._confirm_from_worker,
+            "on_transcript": lambda role, text: self._safe_emit(self.bridge.pty_transcript, role, text),
+        }
+        if "on_turn_event" in inspect.signature(HiddenConPTYVoice.__init__).parameters:
+            pty_kwargs["on_turn_event"] = lambda evt: self._safe_emit(self.bridge.turn_event, evt)
+        self.pty_voice = HiddenConPTYVoice(**pty_kwargs)
         self._meeting_transcribing = False
         self._meet_answering = False
 
@@ -234,15 +240,18 @@ class VeilApplication:
         self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not self.config.sound_enabled))
         self.bar.place_at(self.config.bar_x, self.config.bar_y, monitor_index=self.config.target_monitor)
 
-        self.router = AgentRouter(
-            config=self.config,
-            confirm_callback=self._confirm_from_worker,
-            status_callback=lambda msg: self._safe_emit(self.bridge.thinking_changed, True, msg),
-            activity_store=self.activity_store,
-            plugin_store=self.plugin_store,
-            internal_browser=self.dashboard.browser_pane,
-            step_callback=lambda evt: self._safe_emit(self.bridge.step_event, evt),
-        )
+        router_kwargs: dict[str, Any] = {
+            "config": self.config,
+            "confirm_callback": self._confirm_from_worker,
+            "status_callback": lambda msg: self._safe_emit(self.bridge.thinking_changed, True, msg),
+            "activity_store": self.activity_store,
+            "plugin_store": self.plugin_store,
+            "internal_browser": self.dashboard.browser_pane,
+            "step_callback": lambda evt: self._safe_emit(self.bridge.step_event, evt),
+        }
+        if "turn_event_callback" in inspect.signature(AgentRouter.__init__).parameters:
+            router_kwargs["turn_event_callback"] = lambda evt: self._safe_emit(self.bridge.turn_event, evt)
+        self.router = AgentRouter(**router_kwargs)
 
         self._hotkey_registered = False
         self._hotkey_filter = _WinHotkeyFilter(self.toggle_bar_visibility)
@@ -250,10 +259,10 @@ class VeilApplication:
 
         self._connect_signals()
         self._sync_display_access_ui()
-        # Auto-restore most recent conversation on startup so passive chat retention works immediately
-        recent_convs = self.router.conversations.list_conversations(limit=1)
-        if recent_convs:
-            self._on_conversation_selected(str(recent_convs[0].get("id") or ""))
+        # Fresh New Conversation on every launch: keep retained conversations loaded in the sidebar
+        # without auto-selecting an old thread or creating an empty folder on disk until first message.
+        self.router.active_conversation_id = ""
+        self.router.history = []
         self._sync_workspace_ui()
         self._setup_tray()
         for win in (self.bar, self.dashboard, self.settings_win, self.meet_win):
@@ -495,6 +504,7 @@ class VeilApplication:
         self.bar.model_changed.connect(self._on_workspace_model_changed)
         self.bar.effort_changed.connect(self._on_workspace_effort_changed)
         self.bar.open_dashboard.connect(self.open_dashboard)
+        self.bar.open_new_chat.connect(self._open_new_chat_workspace)
         self.bar.open_settings.connect(self.open_settings)
         self.bar.hide_to_background.connect(self.hide_bar)
         self.bar.cancel_task.connect(self.cancel_active_task)
@@ -560,6 +570,7 @@ class VeilApplication:
         self.bridge.update_progress.connect(self._on_update_progress)
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
         self.bridge.step_event.connect(self.dashboard.on_step_event)
+        self.bridge.turn_event.connect(self._on_turn_event)
         self.bridge.models_loaded.connect(self._on_models_loaded)
         self.bridge.pty_transcript.connect(self._on_pty_transcript)
         self.bridge.callveil_control_action.connect(self._handle_callveil_control_on_main_thread)
@@ -639,6 +650,7 @@ class VeilApplication:
             self.annotate_overlay.clear()
         self._sync_display_access_ui()
         self._sync_workspace_ui()
+        self._push_callveil_state()
         self.bar.show_reply("Display Access ON (Hybrid)." if new_mode == "hybrid" else "Display Access OFF (Hard Blocked).")
 
     def _sync_display_access_ui(self) -> None:
@@ -752,7 +764,24 @@ class VeilApplication:
     def open_dashboard(self) -> None:
         self.dashboard.show()
         self.dashboard.raise_()
+        self.dashboard.activateWindow()
         self._refresh_workspace_models()
+
+    def _open_new_chat_workspace(self) -> None:
+        """Double-clicking the companion orb opens/focuses Workspace on a fresh New Chat."""
+        self._on_new_task()
+        self.open_dashboard()
+        self.dashboard.focus_composer()
+
+    def _on_turn_event(self, evt: Any) -> None:
+        if not isinstance(evt, dict):
+            return
+        self.dashboard.on_turn_event(evt)
+        if evt.get("event") == "turn_done":
+            self.dashboard.set_threads(
+                self.router.conversations.list_conversations(),
+                self.router.active_conversation_id,
+            )
 
     def _refresh_workspace_models(self) -> None:
         def _bg():
@@ -1161,6 +1190,7 @@ class VeilApplication:
         self.router.update_config(self.config)
         self._sync_workspace_ui()
         self._sync_pty_voice_config()
+        self._push_callveil_state()
 
     def _on_workspace_effort_changed(self, effort: str) -> None:
         self.config.thinking_effort = (effort or "low").strip().lower()
@@ -1176,6 +1206,7 @@ class VeilApplication:
         self.router.update_config(self.config)
         self._sync_workspace_ui()
         self._sync_pty_voice_config()
+        self._push_callveil_state()
 
     def _on_workspace_style_cycled(self) -> None:
         order = ("obsidian", "paper", "midnight", "contrast")
@@ -1265,6 +1296,8 @@ class VeilApplication:
         if new_cv != prev_cv:
             self.callveil.config = self.config
             self.callveil.reconnect()
+        else:
+            self._push_callveil_state()
         if self.config.local_voice_enabled:
             self._ensure_local_voice()
 
@@ -1312,34 +1345,56 @@ class VeilApplication:
         reply = (res.reply or "").strip()
         mp3 = synthesize_mp3_bytes(reply, voice=self.config.tts_voice or "en-US-AndrewNeural") if reply else b""
         self._safe_emit(self.bridge.status_text, f"CallVeil: {reply[:80]}" if reply else "CallVeil turn complete.")
+        self._safe_emit(self.bridge.callveil_control_action, "sync_ui")
         return user_text, reply, mp3
 
     def _on_callveil_text(self, text: str) -> tuple[str, bytes]:
         res = self.router.run_command(text, source="CallVeil")
         reply = (res.reply or "").strip()
         mp3 = synthesize_mp3_bytes(reply, voice=self.config.tts_voice or "en-US-AndrewNeural") if reply else b""
+        self._safe_emit(self.bridge.status_text, f"CallVeil: {reply[:80]}" if reply else "CallVeil turn complete.")
+        self._safe_emit(self.bridge.callveil_control_action, "sync_ui")
         return reply, mp3
+
+    def _push_callveil_state(self) -> None:
+        try:
+            if getattr(self, "callveil", None) is not None:
+                self.callveil.send_pc_state(self._callveil_pc_state())
+        except Exception:
+            pass
 
     def _on_callveil_control(self, msg: dict[str, Any]) -> dict[str, Any]:
         action = str(msg.get("action") or "").strip()
         if action in {"cancel_task", "reset_session"}:
             self._safe_emit(self.bridge.callveil_control_action, action)
+        ui_dirty = False
         if "exec_mode" in msg or "share_screen" in msg:
             em = str(msg.get("exec_mode") or "").strip().lower()
-            if em == "offline" or msg.get("share_screen") is False:
+            if em in {"off", "offline"} or msg.get("share_screen") is False:
                 self.config.execution_mode = "off"
+                self.router.cancel_active()
             else:
-                self.config.execution_mode = "hybrid"
+                self.config.execution_mode = normalize_display_mode(em or "hybrid")
             self.config.save()
+            ui_dirty = True
         if "permission_mode" in msg:
             self.config.permission_mode = normalize_permission_mode(str(msg.get("permission_mode") or "auto"))
             self.config.confirm_risky_actions = self.config.permission_mode != "bypass"
             self.config.save()
             self.router.update_config(self.config)
+            ui_dirty = True
         if "provider" in msg and str(msg.get("provider") or "").strip():
             self.config.provider = str(msg.get("provider") or "auto").strip()
             self.config.save()
             self.router.update_config(self.config)
+            ui_dirty = True
+        if "model" in msg and isinstance(msg.get("model"), str):
+            self.config.model = str(msg.get("model") or "").strip()
+            self.config.save()
+            self.router.update_config(self.config)
+            ui_dirty = True
+        if ui_dirty:
+            self._safe_emit(self.bridge.callveil_control_action, "sync_ui")
         return self._callveil_pc_state()
 
     def _handle_callveil_control_on_main_thread(self, action: str) -> None:
@@ -1347,12 +1402,17 @@ class VeilApplication:
             self.cancel_active_task()
         elif action == "reset_session":
             self._on_new_task()
+        elif action == "sync_ui":
+            self._sync_display_access_ui()
+            self._sync_workspace_ui()
+            self._sync_pty_voice_config()
 
     def _callveil_pc_state(self) -> dict[str, Any]:
         return {
             "share_screen": self.config.display_access_enabled,
-            "exec_mode": "hybrid" if self.config.display_access_enabled else "offline",
+            "exec_mode": "hybrid" if self.config.display_access_enabled else "off",
             "provider": self.config.provider,
+            "model": self.config.model,
             "permission_mode": self.config.permission_mode,
             "busy": self._busy,
         }

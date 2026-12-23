@@ -302,6 +302,7 @@ class VeilConfig:
     recent_workspaces: list[str] = field(default_factory=list)
     ui_style: str = "obsidian"
     bar_style: str = "pet"
+    conversation_steps_mode: str = "default"  # default | verbose
     show_subtitles: bool = False  # Optional live subtitle pill above companion (off when idle)
     one_way_subtitles: bool = False  # Speak -> show replies only as subtitles above companion (no spoken TTS)
     permission_mode: str = "auto"  # auto | review | bypass
@@ -341,6 +342,8 @@ class VeilConfig:
             cfg = cls(**filtered)
             cfg.execution_mode = normalize_display_mode(cfg.execution_mode)
             cfg.permission_mode = normalize_permission_mode(cfg.permission_mode)
+            csm = str(getattr(cfg, "conversation_steps_mode", "default") or "default").strip().lower()
+            cfg.conversation_steps_mode = "verbose" if csm == "verbose" else "default"
             if cfg.voice_backend not in {"auto", "cli_native", "veil_local"}:
                 cfg.voice_backend = "auto"
             if raw.get("config_version", 1) < 9:
@@ -394,6 +397,8 @@ class VeilConfig:
             target.parent.mkdir(parents=True, exist_ok=True)
             self.execution_mode = normalize_display_mode(self.execution_mode)
             self.permission_mode = normalize_permission_mode(self.permission_mode)
+            csm = str(getattr(self, "conversation_steps_mode", "default") or "default").strip().lower()
+            self.conversation_steps_mode = "verbose" if csm == "verbose" else "default"
             payload = json.dumps(asdict(self), indent=2)
             if target.exists():
                 try:

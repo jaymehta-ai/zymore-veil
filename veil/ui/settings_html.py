@@ -142,6 +142,19 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
   .btn:hover { background: rgba(255, 255, 255, 0.12); }
   .btn-primary { border: none; background: #FFFFFF; color: #0A0B0E; font-weight: 600; }
   .btn-primary:hover { opacity: 0.9; }
+  .seg-ctrl {
+    display: inline-flex; padding: 3px; border-radius: 9px;
+    border: 1px solid var(--line-strong); background: rgba(255, 255, 255, 0.04);
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none; background: transparent; color: var(--sub);
+    font-family: inherit; font-size: 12px; font-weight: 500;
+    padding: 5px 12px; border-radius: 6px; cursor: pointer;
+    transition: background 120ms, color 120ms;
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active { background: var(--active); color: var(--text); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -220,6 +233,20 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
             <label class="switch"><input id="stealth_capture" type="checkbox" /><span class="slider"></span></label>
           </div>
         </div>
+
+        <div class="group-title">Chat</div>
+        <div class="card">
+          <div class="row">
+            <div>
+              <div class="row-label">Conversation steps</div>
+              <div class="row-sub">Default collapses finished thinking &amp; tool steps; Verbose keeps them expanded</div>
+            </div>
+            <div class="seg-ctrl" id="conversation_steps_mode" role="group" aria-label="Conversation steps">
+              <button type="button" class="seg-btn active" data-val="default" onclick="setConversationStepsMode('default')">Default</button>
+              <button type="button" class="seg-btn" data-val="verbose" onclick="setConversationStepsMode('verbose')">Verbose</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Voice & Meet -->
@@ -282,9 +309,23 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
             <input id="callveil_url" type="text" placeholder="https://callveil.zymore.tech" />
           </div>
           <div class="row">
+            <div><div class="row-label">Pairing ID</div><div class="row-sub">Enter this ID in CallVeil PWA if pairing manually</div></div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input id="cvDeviceId" type="text" readonly style="width:168px; font-family:Consolas,monospace; font-size:11.5px;" />
+              <button class="btn" id="btnCopyPairId" type="button">Copy ID</button>
+            </div>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Pair Key</div><div class="row-sub">Secret key paired with your Pairing ID</div></div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input id="cvPairKey" type="text" readonly style="width:168px; font-family:Consolas,monospace; font-size:11.5px;" />
+              <button class="btn" id="btnCopyPairKey" type="button">Copy Key</button>
+            </div>
+          </div>
+          <div class="row">
             <div><div class="row-label">Pair Phone &amp; Test Ring</div><div class="row-sub" id="cvDeviceHint" style="font-family:Consolas,monospace;">Generating…</div></div>
             <div style="display:flex; gap:6px; align-items:center;">
-              <button class="btn" id="btnCopyPairLink" type="button">Copy Pair Link</button>
+              <button class="btn" id="btnCopyPairLink" type="button">Copy Link</button>
               <button class="btn" id="btnTestCallVeil" type="button">Ring</button>
               <button class="btn" id="btnRegenCallVeil" type="button">New Keys</button>
             </div>
@@ -433,6 +474,15 @@ function escHtml(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+window._conversationStepsMode = "default";
+function setConversationStepsMode(mode) {
+  const clean = String(mode || "default").toLowerCase() === "verbose" ? "verbose" : "default";
+  window._conversationStepsMode = clean;
+  document.querySelectorAll("#conversation_steps_mode .seg-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.val === clean);
+  });
+}
+
 function selectSection(id, title, sub) {
   document.querySelectorAll(".rail-item").forEach(b => b.classList.toggle("active", b.dataset.sec === id));
   document.querySelectorAll(".sec-panel").forEach(p => p.classList.toggle("active", p.id === `sec-${id}`));
@@ -535,6 +585,11 @@ function hydrate(payload) {
 
   window._cvDevice = c.callveil_device_id || "";
   window._cvSecret = c.callveil_secret || "";
+  setConversationStepsMode(c.conversation_steps_mode || "default");
+  const cvIdInput = document.getElementById("cvDeviceId");
+  if (cvIdInput) cvIdInput.value = window._cvDevice || "";
+  const cvKeyInput = document.getElementById("cvPairKey");
+  if (cvKeyInput) cvKeyInput.value = window._cvSecret || "";
   const cvDevEl = document.getElementById("cvDeviceHint");
   if (cvDevEl) cvDevEl.textContent = window._cvDevice ? `ID: ${window._cvDevice}` : "Not generated yet";
 
@@ -574,6 +629,7 @@ function collect() {
   }
   data.callveil_device_id = window._cvDevice || "";
   data.callveil_secret = window._cvSecret || "";
+  data.conversation_steps_mode = window._conversationStepsMode || "default";
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 1000);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
   for (const id of ["sound_enabled","show_subtitles","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
@@ -606,6 +662,16 @@ document.getElementById("btnCopyPairLink")?.addEventListener("click", () => {
   const h = document.getElementById("callveilHint");
   if (h) h.textContent = "Copied pair link! Open on your phone browser to pair & install.";
 });
+document.getElementById("btnCopyPairId")?.addEventListener("click", () => {
+  if (bridge && bridge.on_copy_text) bridge.on_copy_text(window._cvDevice || "");
+  const h = document.getElementById("callveilHint");
+  if (h) h.textContent = "Copied Pairing ID! Paste it into CallVeil PWA.";
+});
+document.getElementById("btnCopyPairKey")?.addEventListener("click", () => {
+  if (bridge && bridge.on_copy_text) bridge.on_copy_text(window._cvSecret || "");
+  const h = document.getElementById("callveilHint");
+  if (h) h.textContent = "Copied Pair Key! Paste it into CallVeil PWA.";
+});
 document.getElementById("btnTestCallVeil")?.addEventListener("click", () => {
   if (bridge && bridge.on_test_callveil) bridge.on_test_callveil("Test ring from Veil Settings");
   const h = document.getElementById("callveilHint");
@@ -616,6 +682,10 @@ document.getElementById("btnRegenCallVeil")?.addEventListener("click", () => {
   const b64u = (n) => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   window._cvDevice = "veil-" + hex(12);
   window._cvSecret = b64u(24);
+  const cvIdInput = document.getElementById("cvDeviceId");
+  if (cvIdInput) cvIdInput.value = window._cvDevice;
+  const cvKeyInput = document.getElementById("cvPairKey");
+  if (cvKeyInput) cvKeyInput.value = window._cvSecret;
   const cvDevEl = document.getElementById("cvDeviceHint");
   if (cvDevEl) cvDevEl.textContent = `ID: ${window._cvDevice} (click Save)`;
 });

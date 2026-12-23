@@ -57,6 +57,8 @@ class ClaudeCLIConnector:
         self.extra_env = dict(extra_env or {})
         self.timeout_sec = max(15.0, float(timeout_sec))
         self.on_progress: Callable[[str], None] | None = None
+        self.on_turn_event: Callable[[dict[str, Any]], None] | None = None
+        self._active_turn_id: str = ""
         self._proc: subprocess.Popen[str] | None = None
         self._primed = False
         self.last_session_id: str = ""
@@ -72,10 +74,29 @@ class ClaudeCLIConnector:
     def is_primed(self) -> bool:
         return self._primed
 
-    def send_message(self, prompt: str, *, resume_id: str = "", timeout: float | None = None) -> str:
+    def send_message(
+        self,
+        prompt: str,
+        *,
+        resume_id: str = "",
+        timeout: float | None = None,
+        turn_id: str = "",
+        on_turn_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> str:
         cli = find_claude_cli()
         if not cli:
             raise RuntimeError("Claude CLI is not installed on PATH.")
+        eff_turn_id = turn_id or self._active_turn_id
+        eff_turn_cb = on_turn_event or self.on_turn_event
+
+        def _emit_te(evt: dict[str, Any]) -> None:
+            if eff_turn_cb is None:
+                return
+            try:
+                eff_turn_cb(evt)
+            except Exception:
+                pass
+
         perm_flags = resolve_cli_permission_flags("claude_cli", self.permission_mode)
         args = [cli, "-p", prompt, "--output-format", "json", *perm_flags]
         if self.model:
@@ -127,6 +148,9 @@ class ClaudeCLIConnector:
         except json.JSONDecodeError:
             pass
 
+        if reply:
+            _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": reply})
+
         self._primed = True
         self.last_timing = {
             "spawn_ms": spawn_ms,
@@ -134,6 +158,10 @@ class ClaudeCLIConnector:
             "tool_call_ms": 0.0,
             "total_ms": total_ms,
             "conversation_id": self.last_session_id,
+            "thinking_text": "",
+            "thinking_ms": 0.0,
+            "steps": [],
+            "file_changes": [],
         }
         return reply
 

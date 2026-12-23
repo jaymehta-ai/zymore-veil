@@ -426,6 +426,8 @@ class SettingsDialog(QWidget):
         cfg.ui_style = us if us in {"obsidian", "paper", "midnight", "contrast"} else "obsidian"
         bs = str(d.get("bar_style") or "pet").strip().lower()
         cfg.bar_style = bs if bs in {"island", "pet"} else "pet"
+        csm = str(d.get("conversation_steps_mode") or "default").strip().lower()
+        cfg.conversation_steps_mode = "verbose" if csm == "verbose" else "default"
         cfg.redact_pii_in_history = bool(d.get("redact_pii_in_history", True))
         cfg.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", False))
         cfg.update_manifest_url = str(d.get("update_manifest_url") or "").strip()

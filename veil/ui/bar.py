@@ -32,6 +32,7 @@ class _JsBridge(QObject):
     pin_reference_requested = Signal()
     toggle_agent_requested = Signal()
     open_dashboard = Signal()
+    open_new_chat = Signal()
     open_settings = Signal()
     hide_requested = Signal()
     collapse_requested = Signal()
@@ -104,6 +105,10 @@ class _JsBridge(QObject):
         self.open_dashboard.emit()
 
     @Slot()
+    def on_open_new_chat(self) -> None:
+        self.open_new_chat.emit()
+
+    @Slot()
     def on_hide(self) -> None:
         self.hide_requested.emit()
 
@@ -156,6 +161,7 @@ class FloatingBar(QWidget):
     pin_reference_requested = Signal()
     toggle_agent_requested = Signal()
     open_dashboard = Signal()
+    open_new_chat = Signal()
     open_settings = Signal()
     hide_to_background = Signal()
     cancel_task = Signal()
@@ -244,6 +250,7 @@ class FloatingBar(QWidget):
         self._bridge.pin_reference_requested.connect(self.pin_reference_requested.emit)
         self._bridge.toggle_agent_requested.connect(self.toggle_agent_requested.emit)
         self._bridge.open_dashboard.connect(self.open_dashboard.emit)
+        self._bridge.open_new_chat.connect(self.open_new_chat.emit)
         self._bridge.open_settings.connect(self.open_settings.emit)
         self._bridge.hide_requested.connect(self.hide_to_background.emit)
         self._bridge.collapse_requested.connect(self.collapse_to_island)

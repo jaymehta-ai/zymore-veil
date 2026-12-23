@@ -22,6 +22,67 @@ from .model_catalog import fetch_agy_catalog, resolve_agy_model_and_effort
 _AGY_MODELS_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
 _EFFORT_SUFFIX_RE = re.compile(r"-(?:none|low|medium|high|xhigh|max)$", flags=re.IGNORECASE)
 
+_THOUGHT_STEP_TOKENS = ("thought", "thinking", "reason")
+_TOOL_STEP_TOKENS = (
+    "tool",
+    "mcp",
+    "command",
+    "shell",
+    "exec",
+    "run",
+    "edit",
+    "patch",
+    "create",
+    "write",
+    "read",
+    "view",
+    "search",
+    "grep",
+    "find",
+    "glob",
+    "browser",
+    "action",
+    "file",
+)
+
+
+def _classify_step_kind(stype: str, label: str) -> str:
+    """Map an agy step_type / tool_name to one of the 7 UI step kinds."""
+    lbl = (label or "").lower()
+    hay = f"{stype} {label}".lower()
+    if any(k in hay for k in ("browser", "cdp", "navigate", "open_url")):
+        return "browser"
+    if any(k in lbl for k in ("create", "write_to_file", "write_file", "new_file")):
+        return "create"
+    if any(k in lbl for k in ("edit", "replace", "patch", "diff", "modify")):
+        return "edit"
+    if any(k in hay for k in ("mcp", "veil_")):
+        return "mcp"
+    if any(k in hay for k in ("search", "grep", "find", "glob", "web")):
+        return "search"
+    if any(k in hay for k in ("create", "write_to_file", "write_file", "new_file")):
+        return "create"
+    if any(k in hay for k in ("edit", "replace", "patch", "diff", "modify")):
+        return "edit"
+    if any(k in hay for k in ("run", "exec", "shell", "command", "terminal", "bash", "powershell")):
+        return "run"
+    return "analyze"
+
+
+def _normalize_file_change(item: dict[str, Any], default_status: str = "modified") -> dict[str, Any] | None:
+    path = str(item.get("path") or item.get("file_path") or item.get("target_file") or "").strip()
+    if not path:
+        return None
+    status = str(item.get("status") or default_status).strip().lower() or default_status
+    if status not in {"modified", "added", "deleted", "renamed"}:
+        status = "added" if "create" in status or "new" in status else "deleted" if "del" in status or "rem" in status else "modified"
+    return {
+        "path": path,
+        "added": int(item.get("added") or item.get("lines_added") or item.get("insertions") or 0),
+        "removed": int(item.get("removed") or item.get("lines_removed") or item.get("deletions") or 0),
+        "status": status,
+    }
+
 
 def find_agy_cli() -> str | None:
     for name in ("agy", "agy.exe", "agy.cmd"):
@@ -162,6 +223,8 @@ class _PersistentAgySession:
         *,
         timeout: float = 95.0,
         on_event: Callable[[str], None] | None = None,
+        on_turn_event: Callable[[dict[str, Any]], None] | None = None,
+        turn_id: str = "",
     ) -> tuple[str, dict[str, Any]]:
         """Send one user turn over stdin and wait cleanly for its `result` event."""
         with self._lock:
@@ -170,7 +233,6 @@ class _PersistentAgySession:
             t0 = time.monotonic()
             first_token_ms: float | None = None
             tool_call_ms = 0.0
-            active_tool_started: float | None = None
 
             payload = json.dumps(
                 {"event": "user", "message": {"role": "user", "content": prompt_text}},
@@ -186,7 +248,60 @@ class _PersistentAgySession:
 
             deadline = time.monotonic() + max(0.05, float(timeout))
             text_chunks: list[str] = []
+            thinking_chunks: list[str] = []
+            thinking_started_at: float | None = None
+            thinking_ms = 0.0
+            thinking_tokens = 0
+            thinking_done_emitted = False
+
             tool_steps: list[dict[str, Any]] = []
+            active_steps: dict[str, tuple[dict[str, Any], float]] = {}
+            step_seq = 0
+            file_changes_map: dict[str, dict[str, Any]] = {}
+
+            def _emit_te(evt: dict[str, Any]) -> None:
+                if on_turn_event is None:
+                    return
+                try:
+                    on_turn_event(evt)
+                except Exception:
+                    pass
+
+            def _close_thinking() -> None:
+                nonlocal thinking_ms, thinking_done_emitted
+                if thinking_started_at is not None and not thinking_done_emitted:
+                    thinking_ms = round((time.monotonic() - thinking_started_at) * 1000.0, 1)
+                    thinking_done_emitted = True
+                    toks = thinking_tokens or len("".join(thinking_chunks).split())
+                    _emit_te(
+                        {
+                            "event": "thinking_done",
+                            "turn_id": turn_id,
+                            "duration_ms": thinking_ms,
+                            "tokens": int(toks),
+                        }
+                    )
+
+            def _record_file_changes(raw_items: list[dict[str, Any]], default_status: str = "modified") -> None:
+                changed = False
+                for raw_item in raw_items:
+                    if not isinstance(raw_item, dict):
+                        continue
+                    norm = _normalize_file_change(raw_item, default_status=default_status)
+                    if norm is None:
+                        continue
+                    prev = file_changes_map.get(norm["path"])
+                    if prev != norm:
+                        file_changes_map[norm["path"]] = norm
+                        changed = True
+                if changed and file_changes_map:
+                    _emit_te(
+                        {
+                            "event": "file_changes",
+                            "turn_id": turn_id,
+                            "files": list(file_changes_map.values()),
+                        }
+                    )
 
             while True:
                 remaining = deadline - time.monotonic()
@@ -239,28 +354,172 @@ class _PersistentAgySession:
                         self._got_init = True
                     continue
 
+                if ev_name in {"thinking_delta", "thought_delta"}:
+                    chunk = str(ev.get("text") or ev.get("thought_delta") or ev.get("delta") or "")
+                    if chunk:
+                        if thinking_started_at is None:
+                            thinking_started_at = time.monotonic()
+                        thinking_done_emitted = False
+                        thinking_chunks.append(chunk)
+                        _emit_te({"event": "thinking_delta", "turn_id": turn_id, "text": chunk})
+                    continue
+
+                if ev_name == "file_changes":
+                    raw_files = ev.get("files") or ev.get("file_changes") or []
+                    if isinstance(raw_files, list):
+                        _record_file_changes(raw_files)
+                    continue
+
                 if ev_name == "step_update":
-                    upd = ev.get("step_update") or {}
-                    stype = str(upd.get("step_type") or "").lower()
-                    state = str(upd.get("state") or "").upper()
+                    upd = ev.get("step_update")
+                    if not isinstance(upd, dict):
+                        upd = ev
+                    stype = str(upd.get("step_type") or ev.get("step_type") or "").lower()
+                    state = str(upd.get("state") or ev.get("state") or "").upper()
+                    thought_delta = str(
+                        upd.get("thought_delta") or upd.get("thinking_delta") or ev.get("thought_delta") or ""
+                    )
                     delta = str(upd.get("text_delta") or "")
-                    if "tool" in stype or "mcp" in stype:
-                        if state == "ACTIVE" and active_tool_started is None:
-                            active_tool_started = time.monotonic()
-                            t_label = str(upd.get("tool_name") or upd.get("name") or stype).strip()
-                            tool_steps.append({"type": stype, "label": t_label})
-                            if on_event:
-                                on_event(f"Antigravity: running {t_label}…")
-                        elif state == "DONE" and active_tool_started is not None:
-                            elapsed_step = round((time.monotonic() - active_tool_started) * 1000.0, 1)
+                    is_thought = any(tok in stype for tok in _THOUGHT_STEP_TOKENS)
+                    is_tool = any(tok in stype for tok in _TOOL_STEP_TOKENS)
+
+                    # 1. Thought / reasoning blocks -> strictly thinking_delta / thinking_done
+                    if thought_delta or is_thought:
+                        chunk = thought_delta or delta
+                        if chunk:
+                            if thinking_started_at is None:
+                                thinking_started_at = time.monotonic()
+                            thinking_done_emitted = False
+                            thinking_chunks.append(chunk)
+                            _emit_te({"event": "thinking_delta", "turn_id": turn_id, "text": chunk})
+                        if upd.get("tokens") or upd.get("thinking_tokens"):
+                            try:
+                                thinking_tokens = int(upd.get("tokens") or upd.get("thinking_tokens") or 0)
+                            except (TypeError, ValueError):
+                                pass
+                        if state in {"DONE", "COMPLETED", "FINISHED"} and thinking_started_at is not None:
+                            _close_thinking()
+                        if is_thought:
+                            continue
+
+                    # 2. Tool / MCP / file action steps -> strictly step_start / step_update / step_done
+                    if is_tool:
+                        _close_thinking()
+                        raw_sid = str(upd.get("step_id") or upd.get("id") or upd.get("call_id") or "").strip()
+                        t_label = str(upd.get("tool_name") or upd.get("name") or upd.get("label") or stype).strip()
+                        kind = _classify_step_kind(stype, t_label)
+                        detail = str(
+                            upd.get("detail")
+                            or upd.get("command")
+                            or upd.get("path")
+                            or upd.get("file_path")
+                            or upd.get("summary")
+                            or delta
+                            or ""
+                        ).strip()[:300]
+
+                        if state in {"DONE", "COMPLETED", "ERROR", "FAILED"}:
+                            sid = raw_sid
+                            if not sid or sid not in active_steps:
+                                sid = next(reversed(active_steps), "")
+                            if sid and sid in active_steps:
+                                rec, started_at = active_steps.pop(sid)
+                                elapsed_step = round((time.monotonic() - started_at) * 1000.0, 1)
+                            else:
+                                step_seq += 1
+                                sid = raw_sid or f"step-{step_seq}"
+                                rec = {
+                                    "step_id": sid,
+                                    "type": stype,
+                                    "kind": kind,
+                                    "label": t_label,
+                                    "detail": detail,
+                                    "status": "running",
+                                    "duration_ms": 0.0,
+                                }
+                                tool_steps.append(rec)
+                                elapsed_step = 0.0
                             tool_call_ms += elapsed_step
-                            if tool_steps:
-                                tool_steps[-1]["duration_ms"] = elapsed_step
-                            active_tool_started = None
+                            status_val = "error" if state in {"ERROR", "FAILED"} else "done"
+                            rec["status"] = status_val
+                            rec["duration_ms"] = elapsed_step
+                            if detail:
+                                rec["detail"] = detail
+                            _emit_te(
+                                {
+                                    "event": "step_done",
+                                    "turn_id": turn_id,
+                                    "step_id": rec["step_id"],
+                                    "kind": rec["kind"],
+                                    "label": rec["label"],
+                                    "detail": rec["detail"],
+                                    "status": status_val,
+                                    "duration_ms": elapsed_step,
+                                }
+                            )
+                            # Check for file change metadata on completed edit/create/file steps
+                            if isinstance(upd.get("file_changes"), list):
+                                _record_file_changes(upd["file_changes"])
+                            elif (upd.get("path") or upd.get("file_path") or upd.get("target_file")) and (
+                                kind in {"edit", "create"}
+                                or any(k in upd for k in ("added", "removed", "lines_added", "lines_removed", "status"))
+                            ):
+                                _record_file_changes([upd], default_status="added" if kind == "create" else "modified")
+                        else:
+                            if raw_sid and raw_sid in active_steps:
+                                rec, started_at = active_steps[raw_sid]
+                                if detail:
+                                    rec["detail"] = detail
+                                elapsed_step = round((time.monotonic() - started_at) * 1000.0, 1)
+                                _emit_te(
+                                    {
+                                        "event": "step_update",
+                                        "turn_id": turn_id,
+                                        "step_id": rec["step_id"],
+                                        "kind": rec["kind"],
+                                        "label": rec["label"],
+                                        "detail": rec["detail"],
+                                        "status": "running",
+                                        "duration_ms": elapsed_step,
+                                    }
+                                )
+                            else:
+                                step_seq += 1
+                                sid = raw_sid or f"step-{step_seq}"
+                                rec = {
+                                    "step_id": sid,
+                                    "type": stype,
+                                    "kind": kind,
+                                    "label": t_label,
+                                    "detail": detail,
+                                    "status": "running",
+                                    "duration_ms": 0.0,
+                                }
+                                active_steps[sid] = (rec, time.monotonic())
+                                tool_steps.append(rec)
+                                _emit_te(
+                                    {
+                                        "event": "step_start",
+                                        "turn_id": turn_id,
+                                        "step_id": sid,
+                                        "kind": kind,
+                                        "label": t_label,
+                                        "detail": detail,
+                                        "status": "running",
+                                        "duration_ms": 0.0,
+                                    }
+                                )
+                                if on_event:
+                                    on_event(f"Antigravity: running {t_label}…")
+                        continue
+
+                    # 3. Assistant prose -> strictly text_delta
                     if delta:
+                        _close_thinking()
                         if first_token_ms is None:
                             first_token_ms = round((time.monotonic() - t0) * 1000.0, 1)
                         text_chunks.append(delta)
+                        _emit_te({"event": "text_delta", "turn_id": turn_id, "text": delta})
                         if on_event:
                             first_ln = delta.strip().splitlines()[0][:80] if delta.strip() else ""
                             if first_ln:
@@ -268,13 +527,32 @@ class _PersistentAgySession:
                     continue
 
                 if ev_name == "result":
-                    if active_tool_started is not None:
-                        tool_call_ms += (time.monotonic() - active_tool_started) * 1000.0
-                        active_tool_started = None
+                    _close_thinking()
+                    for sid, (rec, started_at) in list(active_steps.items()):
+                        elapsed_step = round((time.monotonic() - started_at) * 1000.0, 1)
+                        tool_call_ms += elapsed_step
+                        rec["status"] = "done"
+                        rec["duration_ms"] = elapsed_step
+                        _emit_te(
+                            {
+                                "event": "step_done",
+                                "turn_id": turn_id,
+                                "step_id": rec["step_id"],
+                                "kind": rec["kind"],
+                                "label": rec["label"],
+                                "detail": rec["detail"],
+                                "status": "done",
+                                "duration_ms": elapsed_step,
+                            }
+                        )
+                    active_steps.clear()
+
                     res = ev.get("result") or {}
                     cid = str(res.get("conversation_id") or ev.get("conversation_id") or "").strip()
                     if cid:
                         self.conversation_id = cid
+                    if isinstance(res.get("file_changes"), list):
+                        _record_file_changes(res["file_changes"])
                     status = str(res.get("status") or "").upper()
                     if status == "ERROR" or res.get("error"):
                         err_msg = str(res.get("error") or "agy returned ERROR")
@@ -286,11 +564,16 @@ class _PersistentAgySession:
                         reply = accumulated
                     elif not accumulated:
                         reply = final_resp
+                        _emit_te({"event": "text_delta", "turn_id": turn_id, "text": final_resp})
                     elif final_resp in accumulated and len(accumulated) > len(final_resp):
                         reply = accumulated
                     elif accumulated in final_resp:
+                        suffix = final_resp[len(accumulated) :]
+                        if suffix.strip():
+                            _emit_te({"event": "text_delta", "turn_id": turn_id, "text": suffix})
                         reply = final_resp
                     else:
+                        _emit_te({"event": "text_delta", "turn_id": turn_id, "text": f"\n\n{final_resp}"})
                         reply = f"{accumulated}\n\n{final_resp}"
                     total_ms = round((time.monotonic() - t0) * 1000.0, 1)
                     if first_token_ms is None:
@@ -303,8 +586,12 @@ class _PersistentAgySession:
                         "total_ms": total_ms,
                         "conversation_id": self.conversation_id,
                         "steps": tool_steps,
+                        "thinking_text": "".join(thinking_chunks).strip(),
+                        "thinking_ms": round(thinking_ms, 1),
+                        "file_changes": list(file_changes_map.values()),
                     }
 
+            _close_thinking()
             total_ms = round((time.monotonic() - t0) * 1000.0, 1)
             return "".join(text_chunks).strip(), {
                 "spawn_ms": spawn_ms,
@@ -313,6 +600,9 @@ class _PersistentAgySession:
                 "total_ms": total_ms,
                 "conversation_id": self.conversation_id,
                 "steps": tool_steps,
+                "thinking_text": "".join(thinking_chunks).strip(),
+                "thinking_ms": round(thinking_ms, 1),
+                "file_changes": list(file_changes_map.values()),
             }
 
     def close(self) -> None:
@@ -359,6 +649,8 @@ class AntigravityConnector:
         self._stream_session: _PersistentAgySession | None = None
         self._auto_mode_rejected = False
         self.on_progress: Callable[[str], None] | None = None
+        self.on_turn_event: Callable[[dict[str, Any]], None] | None = None
+        self._active_turn_id: str = ""
         self.last_notice: str = ""
         self.last_flags: list[str] = []
         self.last_timing: dict[str, Any] = {}
@@ -407,13 +699,23 @@ class AntigravityConnector:
         except Exception:
             pass
 
-    def send_message(self, prompt: str, *, resume_id: str = "", timeout: float | None = None) -> str:
+    def send_message(
+        self,
+        prompt: str,
+        *,
+        resume_id: str = "",
+        timeout: float | None = None,
+        turn_id: str = "",
+        on_turn_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> str:
         """Transparent pass-through to the warm persistent `agy` stream-json session."""
         cli = find_agy_cli()
         if not cli:
             raise RuntimeError("agy CLI is not installed on PATH.")
 
         eff_timeout = float(timeout or self.timeout_sec)
+        eff_turn_id = turn_id or self._active_turn_id
+        eff_turn_cb = on_turn_event or self.on_turn_event
         for attempt in range(2):
             flags = self._build_flags(force_accept_edits=(attempt == 1))
             self.last_flags = list(flags)
@@ -441,6 +743,8 @@ class AntigravityConnector:
                     prompt,
                     timeout=eff_timeout,
                     on_event=self.on_progress,
+                    on_turn_event=eff_turn_cb,
+                    turn_id=eff_turn_id,
                 )
                 self.last_timing = timing
                 self.last_session_id = str(timing.get("conversation_id") or self._stream_session.conversation_id)

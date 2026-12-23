@@ -269,7 +269,10 @@ class ConversationStore:
         model: str = "",
         effort: str = "",
         permission_mode: str = "",
+        thinking_text: str = "",
+        thinking_ms: float | None = None,
         steps: list[dict[str, Any]] | None = None,
+        file_changes: list[dict[str, Any]] | None = None,
         duration_ms: float | None = None,
         error: str = "",
         redact: bool = True,
@@ -288,6 +291,7 @@ class ConversationStore:
             cdir.mkdir(parents=True, exist_ok=True)
             # Never truncate stored message text!
             stored_text = redact_pii(text) if redact else text
+            stored_thinking = (redact_pii(thinking_text) if redact else thinking_text) if thinking_text else ""
             entry: dict[str, Any] = {
                 "id": f"msg-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}",
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -296,8 +300,14 @@ class ConversationStore:
                 "model": model,
                 "text": stored_text,
             }
+            if stored_thinking:
+                entry["thinking_text"] = stored_thinking
+            if thinking_ms is not None and float(thinking_ms) > 0:
+                entry["thinking_ms"] = round(float(thinking_ms), 1)
             if steps:
                 entry["steps"] = steps
+            if file_changes:
+                entry["file_changes"] = file_changes
             if duration_ms is not None:
                 entry["duration_ms"] = round(float(duration_ms), 1)
             if error:
