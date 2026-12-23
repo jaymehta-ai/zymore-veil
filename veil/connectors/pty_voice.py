@@ -690,6 +690,11 @@ class HiddenConPTYVoice:
 
         if stopped_seen:
             self.finalize_turn()
+            if self._live_active:
+                self._live_active = False
+                self._voice_connected_evt.clear()
+                self._emit_voice_state("idle")
+                self._emit_status("Voice stopped.")
 
     def prewarm(self, provider: str, argv: list[str], cwd: str = "") -> bool:
         """Spawn the CLI silently in a hidden ConPTY and park at the prompt (zero hot mic)."""

@@ -276,5 +276,31 @@ def test_startup_skips_greeting_and_wake_word_standby_hands_off(tmp_path, monkey
         assert store.status("Nova")["trained"] is True
         assert store.status("Nova")["samples"] == 5
         assert store.matches_audio("Nova", sample_wav) is True
+
+        # 6. Closing live voice (pty_voice.is_live clearing asynchronously) MUST re-arm wake standby
+        veil_app.config.wake_word_enabled = True
+        veil_app._wake_standby = False
+        veil_app._voice_state = "listening"
+        fake_mic.is_running = False
+        fake_mic.start.reset_mock()
+        live_flag = {"on": True}
+
+        def _fake_stop():
+            time.sleep(0.05)
+            live_flag["on"] = False
+
+        monkeypatch.setattr(type(veil_app.pty_voice), "is_live", property(lambda _s: live_flag["on"]))
+        veil_app.pty_voice.stop_live_voice = _fake_stop
+        veil_app.toggle_voice()
+        # Wait for async stop + sync_wake signal
+        t0 = time.monotonic()
+        while live_flag["on"] and time.monotonic() - t0 < 2.0:
+            veil_app.qt_app.processEvents()
+            time.sleep(0.01)
+        for _ in range(10):
+            veil_app.qt_app.processEvents()
+            time.sleep(0.01)
+        assert veil_app._wake_standby is True
+        fake_mic.start.assert_called()
     finally:
         veil_app.cleanup()

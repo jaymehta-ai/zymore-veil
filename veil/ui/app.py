@@ -939,6 +939,13 @@ class VeilApplication:
         self.bar.show_reply(self._wake_training_status)
         self._broadcast_local_state()
 
+    def _stop_live_voice_and_rearm(self) -> None:
+        """Stop live ConPTY voice on a worker thread, then re-sync wake-word standby after is_live clears."""
+        try:
+            self.pty_voice.stop_live_voice()
+        finally:
+            self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
+
     def _stop_wake_standby(self) -> None:
         if not self._wake_standby:
             return
@@ -1012,7 +1019,7 @@ class VeilApplication:
             return
 
         if self.pty_voice.is_live:
-            threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
+            threading.Thread(target=self._stop_live_voice_and_rearm, daemon=True, name="veil-voice-stop").start()
         self._stop_wake_standby()
 
         ok, msg = self._ensure_one_way_mic()
@@ -1033,7 +1040,7 @@ class VeilApplication:
         if not self.config.sound_enabled and self.pty_voice.is_live:
             self.bar.set_mic_active(False)
             self.bar.set_listening(False)
-            threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
+            threading.Thread(target=self._stop_live_voice_and_rearm, daemon=True, name="veil-voice-stop").start()
         elif self.config.sound_enabled and self.mic is not None and self.mic.is_running:
             self.mic.stop()
             self.bar.set_mic_active(False)
@@ -1185,7 +1192,7 @@ class VeilApplication:
         if self.pty_voice.is_live:
             self._set_voice_state("idle")
             self.bar.clear_subtitle()
-            threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
+            threading.Thread(target=self._stop_live_voice_and_rearm, daemon=True, name="veil-voice-stop").start()
             return
         if self._voice_state == "connecting":
             return
@@ -1345,6 +1352,7 @@ class VeilApplication:
         self.config.listen_meeting_audio = not self.config.listen_meeting_audio
         self.config.save()
         if self.config.listen_meeting_audio:
+            self._stop_wake_standby()
             self._start_meet_mode()
             self.bar.show_reply("Meet Mode ON (stealth HUD active).")
         else:
@@ -1353,6 +1361,7 @@ class VeilApplication:
             self.meet_win.hide()
             threading.Thread(target=self.router.send_meet_context, args=(False,), daemon=True).start()
             self.bar.show_reply("Meet Mode OFF.")
+            self._sync_wake_standby()
 
     def _run_meet_question(self, text: str) -> None:
         q = (text or "").strip()
