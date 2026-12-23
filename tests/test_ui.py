@@ -272,6 +272,10 @@ def test_startup_skips_greeting_and_wake_word_standby_hands_off(tmp_path, monkey
         veil_app.stt = None
         for _ in range(5):
             veil_app._on_utterance_ready(sample_wav)
+        t0 = time.monotonic()
+        while not store.status("Nova")["trained"] and time.monotonic() - t0 < 2.0:
+            veil_app.qt_app.processEvents()
+            time.sleep(0.01)
         assert veil_app._wake_training is False
         assert store.status("Nova")["trained"] is True
         assert store.status("Nova")["samples"] == 5
@@ -283,6 +287,8 @@ def test_startup_skips_greeting_and_wake_word_standby_hands_off(tmp_path, monkey
         veil_app._voice_state = "listening"
         fake_mic.is_running = False
         fake_mic.start.reset_mock()
+        fake_mic.start.side_effect = lambda: setattr(fake_mic, "is_running", True)
+        fake_mic.stop.side_effect = lambda: setattr(fake_mic, "is_running", False)
         live_flag = {"on": True}
 
         def _fake_stop():
@@ -302,5 +308,25 @@ def test_startup_skips_greeting_and_wake_word_standby_hands_off(tmp_path, monkey
             time.sleep(0.01)
         assert veil_app._wake_standby is True
         fake_mic.start.assert_called()
+
+        # 7. _build_local_server_state() MUST succeed with an active conversation (read_transcript, not load_messages)
+        cid = veil_app.router.conversations.create_conversation(provider="antigravity", title="Test")
+        veil_app.router.conversations.append_turn(cid, "user", "Hello", provider="antigravity")
+        veil_app.router.active_conversation_id = cid
+        state = veil_app._build_local_server_state()
+        assert state["active_conversation"]["id"] == cid
+        assert len(state["active_conversation"]["messages"]) == 1
+
+        # 8. Second wake utterance fires again cleanly after re-arm!
+        events.clear()
+        fake_stt.transcribe.return_value = "Hey Nova"
+        veil_app.stt = fake_stt
+        veil_app._on_utterance_ready(b"wav")
+        t0 = time.monotonic()
+        while veil_app._wake_checking and time.monotonic() - t0 < 2.0:
+            time.sleep(0.01)
+        veil_app.qt_app.processEvents()
+        assert any(k == "wake_triggered" for k, _ in events)
+        assert veil_app._wake_standby is False
     finally:
         veil_app.cleanup()

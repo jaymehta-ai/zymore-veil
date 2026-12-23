@@ -282,6 +282,8 @@ class VeilApplication:
         self._dictating: bool = False
         self._wake_standby: bool = False
         self._wake_checking: bool = False
+        self._wake_retry_pending: bool = False
+        self._wake_stt_warmed: bool = False
         self._wake_store: Any = None
         self._wake_training: bool = False
         self._wake_training_samples: list[bytes] = []
@@ -947,6 +949,7 @@ class VeilApplication:
             self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
 
     def _stop_wake_standby(self) -> None:
+        self._wake_retry_pending = False
         if not self._wake_standby:
             return
         self._wake_standby = False
@@ -980,6 +983,21 @@ class VeilApplication:
             return
         self._wake_standby = True
         self.mic.start()
+        if not self.mic.is_running:
+            self._wake_standby = False
+            if not self._wake_retry_pending:
+                self._wake_retry_pending = True
+
+                def _retry() -> None:
+                    self._wake_retry_pending = False
+                    self._sync_wake_standby()
+
+                QTimer.singleShot(800, _retry)
+            return
+        self._wake_retry_pending = False
+        if self.stt is not None and not self._wake_stt_warmed:
+            self._wake_stt_warmed = True
+            threading.Thread(target=self.stt.warmup, daemon=True, name="veil-wake-stt-warmup").start()
 
     def _on_dictation_text_ready(self, text: str) -> None:
         clean = (text or "").strip()
@@ -1071,6 +1089,9 @@ class VeilApplication:
                 agent_name=self.config.effective_wake_word,
                 custom_vocabulary=self.config.custom_vocabulary,
             )
+        else:
+            self.stt.agent_name = self.config.effective_wake_word
+            self.stt.custom_vocabulary = self.config.custom_vocabulary
         if self.mic is None:
             from ..voice.audio import MicRecorder
 
@@ -1418,13 +1439,6 @@ class VeilApplication:
             target = self.config.effective_wake_word
             self._wake_training_samples.append(wav_bytes)
             idx = len(self._wake_training_samples)
-            if self.stt is not None:
-                try:
-                    heard = (self.stt.transcribe(wav_bytes) or "").strip()
-                    if heard:
-                        self._wake_training_transcripts.append(heard)
-                except Exception:
-                    pass
             if idx < self._wake_target_samples:
                 self._wake_training_status = (
                     f"Sample {idx + 1}/{self._wake_target_samples} — say 'Hey {target}' again…"
@@ -1435,20 +1449,35 @@ class VeilApplication:
             if self.mic is not None and self.mic.is_running:
                 self.mic.stop()
             samples = list(self._wake_training_samples)
-            transcripts = list(self._wake_training_transcripts)
             self._wake_training = False
             self._wake_training_samples = []
             self._wake_training_transcripts = []
-            res = self._get_wake_store().enroll_samples(target, samples, transcripts)
-            n = int(res.get("samples") or 0)
-            self._wake_training_status = (
-                f"Trained {n} audio sample{'s' if n != 1 else ''} for '{target}'."
-                if n > 0
-                else f"Could not extract voiceprint for '{target}' — try speaking closer to the mic."
-            )
+            self._wake_training_status = f"Processing {len(samples)} samples for '{target}'…"
             self._safe_emit(self.bridge.status_text, self._wake_training_status)
             self._broadcast_local_state()
-            self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
+
+            def _enroll_bg() -> None:
+                transcripts: list[str] = []
+                if self.stt is not None:
+                    for sample in samples:
+                        try:
+                            heard = (self.stt.transcribe(sample) or "").strip()
+                            if heard:
+                                transcripts.append(heard)
+                        except Exception:
+                            pass
+                res = self._get_wake_store().enroll_samples(target, samples, transcripts)
+                n = int(res.get("samples") or 0)
+                self._wake_training_status = (
+                    f"Trained {n} audio sample{'s' if n != 1 else ''} for '{target}'."
+                    if n > 0
+                    else f"Could not extract voiceprint for '{target}' — try speaking closer to the mic."
+                )
+                self._safe_emit(self.bridge.status_text, self._wake_training_status)
+                self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
+                self._broadcast_local_state()
+
+            threading.Thread(target=_enroll_bg, daemon=True, name="veil-wake-enroll").start()
             return
         if self.stt is None:
             return
@@ -1952,7 +1981,7 @@ class VeilApplication:
             active_conv = {
                 "id": active_id,
                 "meta": self.router.conversations.get_meta(active_id),
-                "messages": self.router.conversations.load_messages(active_id),
+                "messages": self.router.conversations.read_transcript(active_id),
             }
         try:
             displays = [{"index": d.index, "name": d.name, "is_primary": d.is_primary} for d in ScreenCapture.list_displays()]
@@ -2361,6 +2390,9 @@ class VeilApplication:
             self.meet_win.set_agent_name(self.config.agent_name)
             self.bar.set_bar_style(self.config.bar_style)
             self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not self.config.sound_enabled))
+            if self.stt is not None:
+                self.stt.agent_name = self.config.effective_wake_word
+                self.stt.custom_vocabulary = self.config.custom_vocabulary
             self._sync_display_access_ui()
             self._sync_workspace_ui()
             self._sync_wake_standby()
