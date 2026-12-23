@@ -13,8 +13,19 @@ from typing import Any
 from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QSizeGrip, QSplitter, QVBoxLayout, QWidget
+
+
+class _LoggingWebEnginePage(QWebEnginePage):
+    """QWebEnginePage subclass that logs JS errors/warnings cleanly to stderr so crashes are never silent."""
+
+    def javaScriptConsoleMessage(self, level, message, lineNumber, sourceID):  # noqa: N802
+        lvl_name = getattr(level, "name", str(level))
+        if "Error" in lvl_name or "Warning" in lvl_name:
+            print(f"[veil-js:{lvl_name}] {message} ({sourceID}:{lineNumber})", file=sys.stderr, flush=True)
+        super().javaScriptConsoleMessage(level, message, lineNumber, sourceID)
 
 from ..history import ActivityStore
 from ..plugins import PluginStore, inspect_install_spec
@@ -319,6 +330,7 @@ class DashboardDialog(QWidget):
         self._agent_name = (agent_name or "").strip() or "Veil"
         self._page_ready = False
         self._using_react_ui = False
+        self._frontend_url: str = ""
         self._win11_styles_applied = False
         self._busy = False
         self._chat_dictating = False
@@ -405,7 +417,10 @@ class DashboardDialog(QWidget):
         self.splitter.setStyleSheet("QSplitter::handle { background: rgba(255,255,255,0.08); }")
 
         self.view = QWebEngineView(self.splitter)
-        self.view.page().setBackgroundColor(QColor("#111113"))
+        self._web_page = _LoggingWebEnginePage(self.view)
+        self.view.setPage(self._web_page)
+        self._web_page.setBackgroundColor(QColor("#111113"))
+        self._web_page.renderProcessTerminated.connect(self._on_render_process_terminated)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
 
         self.browser_pane = VeilBrowserPane(allow_control=allow_browser_control, parent=self.splitter)
@@ -488,9 +503,24 @@ class DashboardDialog(QWidget):
         clean = (url or "").strip()
         if not clean:
             return
+        self._frontend_url = clean
         self._using_react_ui = True
         self._page_ready = True
         self.view.load(QUrl(clean))
+
+    def _on_render_process_terminated(self, status, exit_code: int) -> None:
+        """Log WebEngine renderer termination and auto-reload after 300ms (no permanent blank black screen)."""
+        status_name = getattr(status, "name", str(status))
+        print(
+            f"[veil-webengine] renderProcessTerminated status={status_name} exit_code={exit_code}; reloading in 300ms",
+            file=sys.stderr,
+            flush=True,
+        )
+        if self._frontend_url:
+            url = self._frontend_url
+            QTimer.singleShot(300, lambda u=url: self.view.load(QUrl(u)))
+        elif not self._using_react_ui:
+            QTimer.singleShot(300, lambda: self.view.setHtml(inject_webchannel(DASHBOARD_HTML)))
 
     def _apply_win11_snap_styles(self, hwnd: int) -> None:
         """Enable native Win32 frame flags + DWM rounded corners/shadow for Win11 Snap Layouts & Aero Snap."""

@@ -108,10 +108,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const folderName = state.workspace_dir
     ? state.workspace_dir.split(/[\\/]/).filter(Boolean).pop() || state.workspace_dir
     : "No folder";
-  const curModelObj = state.models.find(
-    (m) => m.provider === state.provider && (m.model === state.model || m.family === state.model)
+  const safeModels = Array.isArray(state.models) ? state.models : [];
+  const safeProvider = state.provider || "antigravity";
+  const curModelObj = safeModels.find(
+    (m) => m.provider === safeProvider && (m.model === state.model || m.family === state.model)
   );
-  const modelLabel = curModelObj?.title || state.model || state.provider.replace("_cli", "");
+  const modelLabel = curModelObj?.title || state.model || safeProvider.replace("_cli", "");
   const efforts = curModelObj?.supported_efforts?.length
     ? curModelObj.supported_efforts
     : ["low", "medium", "high", "xhigh"];

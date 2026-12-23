@@ -437,3 +437,27 @@ def test_acp_mode_update_strings_never_create_assistant_messages():
     conn._on_acp_update({"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "Hello!"}}})
     assert [e["text"] for e in events if e["event"] == "text_delta"] == ["Hello!"]
 
+
+def test_dashboard_render_process_terminated_auto_reloads():
+    from unittest.mock import patch
+    from PySide6.QtWebEngineCore import QWebEnginePage
+    from PySide6.QtWidgets import QApplication
+    from veil.history import ActivityStore
+    from veil.ui.dashboard import DashboardDialog, _LoggingWebEnginePage
+
+    _app = QApplication.instance() or QApplication([])
+    dash = DashboardDialog(ActivityStore(), stealth_enabled=False)
+    try:
+        assert isinstance(dash.view.page(), _LoggingWebEnginePage)
+        dash._frontend_url = "http://127.0.0.1:12345/"
+        dash._using_react_ui = True
+        scheduled: list[tuple[int, object]] = []
+        with patch("veil.ui.dashboard.QTimer.singleShot", side_effect=lambda ms, fn: scheduled.append((ms, fn))):
+            dash.view.page().renderProcessTerminated.emit(
+                QWebEnginePage.RenderProcessTerminationStatus.CrashedTerminationStatus, 1
+            )
+        assert len(scheduled) == 1
+        assert scheduled[0][0] == 300
+    finally:
+        dash.close()
+

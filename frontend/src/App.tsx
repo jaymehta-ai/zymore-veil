@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { VeilWSClient, type IncomingMessage } from "./lib/ws";
+import { normalizeAppState, normalizeTurnEvent } from "./lib/normalize";
 import type { AppState, ChatMessage, PermissionMode, PermissionPrompt, TurnEvent } from "./types";
 import { Composer } from "./components/Composer";
 import { PluginsModal } from "./components/PluginsModal";
@@ -209,12 +210,13 @@ export default function App() {
     const offStatus = client.onStatus(setConnected);
     const offMsg = client.onMessage((msg: IncomingMessage) => {
       if (msg.type === "state_snapshot") {
-        setState(msg.state);
-        if (!msg.state.busy) {
-          setMessages(msg.state.active_conversation?.messages || []);
+        const nextState = normalizeAppState(msg.state, EMPTY_STATE);
+        setState(nextState);
+        if (!nextState.busy) {
+          setMessages(nextState.active_conversation?.messages || []);
         }
       } else if (msg.type === "turn_event") {
-        applyTurnEvent(msg);
+        applyTurnEvent(normalizeTurnEvent(msg));
       } else if (msg.type === "voice_state") {
         setState((prev) => ({
           ...prev,
@@ -261,7 +263,8 @@ export default function App() {
   }, [messages.length, state.busy]);
 
   const activeTitle = useMemo(() => {
-    const hit = state.conversations.find((c) => c.id === state.active_conversation_id);
+    const convs = Array.isArray(state.conversations) ? state.conversations : [];
+    const hit = convs.find((c) => c.id === state.active_conversation_id);
     return hit?.title || "New Conversation";
   }, [state.conversations, state.active_conversation_id]);
 
