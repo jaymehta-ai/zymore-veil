@@ -1007,7 +1007,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                     <span id="permLabel">🛡 Auto</span>
                     <span style="opacity:0.6;">▾</span>
                   </button>
-                  <button class="mic-circle" id="dictateBtn" title="Call / Live Voice (Native CLI First)" onclick="dashBridge.on_toggle_chat_dictation()">🎙</button>
+                  <button class="mic-circle" id="dictateBtn" title="Mic ON/OFF (Sound ON = Two-Way Live; Sound OFF = 1s Auto-Submit Subtitles)" onclick="dashBridge.on_toggle_chat_dictation()">🎙</button>
+                  <button class="mic-circle" id="soundBtn" title="Sound ON (Two-Way Voice) / OFF (Subtitles Only)" onclick="dashBridge.on_toggle_sound()">🔊</button>
                   <button class="send-circle" id="sendBtn" onclick="submitChat()" title="Send">→</button>
                 </div>
               </div>
@@ -1515,6 +1516,20 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     const wsPop = document.getElementById('wsPopover');
     if (wsPop) wsPop.classList.remove('open');
   });
+
+  function setVoiceState(micOn, soundOn) {
+    const mb = document.getElementById('dictateBtn');
+    const sb = document.getElementById('soundBtn');
+    if (mb) {
+      mb.classList.toggle('active', !!micOn);
+      mb.style.boxShadow = micOn ? '0 0 0 2px rgba(56,189,248,0.65)' : '';
+    }
+    if (sb) {
+      sb.classList.toggle('active', !!soundOn);
+      sb.textContent = soundOn ? '🔊' : '🔇';
+      sb.title = soundOn ? 'Sound ON (Two-Way Live Voice)' : 'Sound OFF (One-Way Subtitles Only)';
+    }
+  }
 
   function setWorkspaceState(wsDir, recents) {
     const clean = (wsDir || '').trim();

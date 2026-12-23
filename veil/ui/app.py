@@ -80,7 +80,7 @@ class _Bridge(QObject):
     task_finished = Signal(object, str)
     statuses_loaded = Signal(object, object, object)
     request_approval = Signal(str, object, object)
-    request_annotate = Signal(str, object, int, int, object, object)
+    request_annotate = Signal(str, object, int, int, str, object, object)
     meet_heard = Signal(str)
     meet_status = Signal(str, bool)
     meet_answer_ready = Signal(str, str)
@@ -224,14 +224,14 @@ class VeilApplication:
         self.settings_win = SettingsDialog(self.config, [])
         self.bar = FloatingBar(
             stealth_enabled=self.config.stealth_capture,
-            tts_enabled=bool(self.config.local_voice_enabled and self.config.tts_enabled),
+            tts_enabled=bool(self.config.sound_enabled),
             meeting_audio_enabled=self.config.listen_meeting_audio,
             dictation_enabled=False,
             conversation_enabled=self.config.conversation_mode,
             agent_name=self.config.agent_name,
         )
         self.bar.set_bar_style(self.config.bar_style)
-        self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or self.config.one_way_subtitles))
+        self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not self.config.sound_enabled))
         self.bar.place_at(self.config.bar_x, self.config.bar_y, monitor_index=self.config.target_monitor)
 
         self.router = AgentRouter(
@@ -446,9 +446,10 @@ class VeilApplication:
             shapes = params.get("shapes") or []
             ttl_ms = int(params.get("ttl_ms") if params.get("ttl_ms") is not None else DEFAULT_TTL_MS)
             mon = int(params.get("monitor") or self.config.target_monitor or 1)
+            cspace = str(params.get("coord_space") or "pixel").strip().lower()
             evt = threading.Event()
             box: list[dict[str, Any]] = [{}]
-            self._safe_emit(self.bridge.request_annotate, op, shapes, ttl_ms, mon, evt, box)
+            self._safe_emit(self.bridge.request_annotate, op, shapes, ttl_ms, mon, cspace, evt, box)
             evt.wait(timeout=5.0)
             return box[0] or {"ok": False, "error": "Annotation overlay timed out."}
 
@@ -482,6 +483,7 @@ class VeilApplication:
     def _connect_signals(self) -> None:
         self.bar.submit_command.connect(self._run_text_command)
         self.bar.toggle_voice.connect(self.toggle_voice)
+        self.bar.toggle_tts.connect(self.toggle_sound)
         self.bar.toggle_meeting_audio.connect(self.toggle_meeting_audio)
         self.bar.toggle_stealth.connect(self.toggle_stealth)
         self.bar.toggle_display_access.connect(self.toggle_display_access)
@@ -501,6 +503,7 @@ class VeilApplication:
         self.dashboard.browser_control_changed.connect(self._on_browser_control_changed)
         self.dashboard.browser_pane_changed.connect(self._on_browser_pane_changed)
         self.dashboard.chat_dictation_toggled.connect(self.toggle_voice)
+        self.dashboard.sound_toggled.connect(self.toggle_sound)
         self.dashboard.open_settings_requested.connect(self.open_settings)
         self.dashboard.model_changed.connect(self._on_workspace_model_changed)
         self.dashboard.effort_changed.connect(self._on_workspace_effort_changed)
@@ -524,6 +527,7 @@ class VeilApplication:
 
         self.settings_win.saved.connect(self._apply_saved_settings)
         self.settings_win.open_debug_terminal.connect(self.open_debug_terminal)
+        self.settings_win.refresh_models.connect(self._refresh_workspace_models)
         self.settings_win.test_callveil.connect(self._test_callveil)
         self.settings_win.login_codex.connect(self._login_codex_profile)
         self.settings_win.check_updates.connect(lambda url: self.check_updates(manifest_url=url, silent_auto=False))
@@ -589,11 +593,10 @@ class VeilApplication:
             self._hotkey_registered = False
 
     def toggle_bar_visibility(self) -> None:
-        if self.bar.isVisible():
+        if self.bar.isVisible() and not self.bar.isMinimized():
             self.bar.hide()
         else:
-            self.bar.show()
-            self.bar.raise_()
+            self.bar.recover_visible()
 
     def hide_bar(self) -> None:
         self.bar.hide()
@@ -651,6 +654,68 @@ class VeilApplication:
         self.dashboard.set_threads(self.router.conversations.list_conversations(), self.router.active_conversation_id)
         self.dashboard.set_thread_messages(list(self.router.history), self.router.active_conversation_id)
         self.bar.set_model_state(self.config.provider, self.config.model, self.config.thinking_effort)
+        self._sync_voice_ui()
+
+    def _sync_voice_ui(self) -> None:
+        mic_live = bool(self.pty_voice.is_live or (self.mic is not None and self.mic.is_running))
+        sound_on = bool(self.config.sound_enabled)
+        self.bar.set_tts_state(sound_on)
+        self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not sound_on))
+        self.dashboard.set_voice_state(mic_live, sound_on)
+
+    def toggle_sound(self) -> None:
+        """Toggle Sound ON (two-way live voice) vs OFF (one-way 1s-silence auto-submit subtitles only)."""
+        self.config.sound_enabled = not bool(self.config.sound_enabled)
+        self.config.one_way_subtitles = not self.config.sound_enabled
+        self.config.save()
+        if not self.config.sound_enabled and self.pty_voice.is_live:
+            self.bar.set_mic_active(False)
+            self.bar.set_listening(False)
+            threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
+        elif self.config.sound_enabled and self.mic is not None and self.mic.is_running:
+            self.mic.stop()
+            self.bar.set_mic_active(False)
+            self.bar.set_listening(False)
+            self.bar.clear_subtitle()
+        self._sync_voice_ui()
+        self.bar.show_reply(
+            "Sound ON (Two-Way Live Voice)." if self.config.sound_enabled else "Sound OFF (One-Way Subtitles Only)."
+        )
+
+    def _ensure_one_way_mic(self) -> tuple[bool, str]:
+        """Lazy-load local Silero VAD + faster-whisper for Mic ON + Sound OFF (zero startup imports, zero TTS)."""
+        stt_ok, stt_msg = self._check_stt_available()
+        if not stt_ok:
+            return False, stt_msg
+        if self.stt is None:
+            import importlib.util
+            from ..voice.stt import SpeechToText
+
+            eff_engine = (self.config.stt_engine or "faster-whisper").strip().lower()
+            if eff_engine == "faster-whisper" and importlib.util.find_spec("faster_whisper") is None:
+                eff_engine = "openai" if self.config.resolve_api_key("openai") else "gemini"
+            self.stt = SpeechToText(
+                engine=eff_engine,
+                model_size=self.config.whisper_model,
+                device=self.config.whisper_device,
+                api_key=self.config.resolve_api_key(eff_engine),
+                agent_name=self.config.effective_wake_word,
+                custom_vocabulary=self.config.custom_vocabulary,
+            )
+        if self.mic is None:
+            from ..voice.audio import MicRecorder
+
+            self.mic = MicRecorder(
+                on_utterance=lambda data: self._safe_emit(self.bridge.utterance_ready, data),
+                on_level=lambda lvl: self._safe_emit(self.bridge.audio_level, lvl),
+                on_error=lambda err: self._safe_emit(self.bridge.mic_error, err),
+                rms_threshold=self.config.vad_rms_threshold,
+                silence_ms=int(self.config.vad_silence_ms or 1000),
+                use_silero=(self.config.vad_engine == "silero"),
+            )
+        else:
+            self.mic.set_vad_options(silence_ms=int(self.config.vad_silence_ms or 1000))
+        return True, ""
 
     def _on_pty_transcript(self, role: str, text: str) -> None:
         clean = (text or "").strip()
@@ -692,36 +757,37 @@ class VeilApplication:
         threading.Thread(target=_bg, daemon=True).start()
 
     def toggle_voice(self) -> None:
-        """Toggle live voice ON/OFF inside the hidden ConPTY (zero visible terminal windows)."""
+        """Unified Mic toggle: Mic ON + Sound ON = Two-Way Live Voice; Mic ON + Sound OFF = 1s-Silence Auto-Submit Subtitles."""
         if self.pty_voice.is_live:
             self.bar.set_mic_active(False)
             self.bar.set_listening(False)
+            self.bar.clear_subtitle()
+            self._sync_voice_ui()
             threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
             return
         if self.mic is not None and self.mic.is_running:
             self.mic.stop()
             self.bar.set_mic_active(False)
             self.bar.set_listening(False)
-            self.bar.show_reply("Local mic stopped.")
+            self.bar.clear_subtitle()
+            self._sync_voice_ui()
             return
 
-        if self.config.one_way_subtitles:
-            if not self.config.local_voice_enabled:
-                self.bar.show_reply("One-way subtitle mode needs Local Voice enabled in Settings (STT only, no TTS).")
+        # Mic ON + Sound OFF -> One-Way Voice (local VAD + STT, 1.0s silence auto-submit, subtitles only, zero TTS)
+        if not self.config.sound_enabled:
+            ok, msg = self._ensure_one_way_mic()
+            if not ok or self.mic is None:
+                self.bar.show_reply(msg or "Could not start local microphone.")
                 return
-            stt_ok, stt_msg = self._check_stt_available()
-            if not stt_ok:
-                self.bar.show_reply(stt_msg)
-                return
-            if self._ensure_local_voice() and self.mic is not None:
-                self.mic.start()
-                self.bar.set_mic_active(True)
-                self.bar.set_listening(True)
-                self.bar.show_subtitle("One-way subtitle mode listening…", speaking=False, auto_hide_ms=3500)
-                return
-            self.bar.show_reply("Could not start local microphone for one-way subtitle mode.")
+            self.mic.start()
+            self.bar.set_mic_active(True)
+            self.bar.set_listening(True)
+            self.bar.set_subtitles_enabled(True)
+            self._sync_voice_ui()
+            self.bar.show_subtitle("Listening… (auto-submits after 1s silence)", speaking=False, auto_hide_ms=3000)
             return
 
+        # Mic ON + Sound ON -> Two-Way Conversation (native CLI live voice first)
         try:
             prov_id = self.router.select_provider().id
         except Exception:
@@ -733,6 +799,7 @@ class VeilApplication:
             if argv:
                 self.bar.set_mic_active(True)
                 self.bar.set_listening(True)
+                self._sync_voice_ui()
                 self.bar.show_reply("Connecting live voice…")
 
                 def _start_conpty():
@@ -745,10 +812,11 @@ class VeilApplication:
                     if not res.get("ok"):
                         self._safe_emit(
                             self.bridge.status_text,
-                            f"{res.get('error', 'Live voice failed')}. Opt into Local Voice in Settings if needed.",
+                            f"{res.get('error', 'Live voice failed')}.",
                         )
                         self.bar.set_mic_active(False)
                         self.bar.set_listening(False)
+                        self._sync_voice_ui()
 
                 threading.Thread(target=_start_conpty, daemon=True, name="veil-voice-start").start()
                 return
@@ -756,7 +824,7 @@ class VeilApplication:
                 mode = "veil_local"
                 notice = "Native CLI voice unavailable; switching to Veil local voice."
             else:
-                self.bar.show_reply("Native CLI voice unavailable. Enable Local Voice in Settings to use fallback.")
+                self.bar.show_reply("Native CLI voice unavailable. Turn Sound OFF for local one-way subtitles or enable Local Voice in Settings.")
                 return
 
         if mode == "veil_local":
@@ -764,13 +832,14 @@ class VeilApplication:
                 self.mic.start()
                 self.bar.set_mic_active(True)
                 self.bar.set_listening(True)
-                self.bar.show_reply(notice or "Listening via Veil local voice. Click pill again to stop.")
+                self._sync_voice_ui()
+                self.bar.show_reply(notice or "Listening via Veil local voice. Click Mic again to stop.")
             return
 
         self.bar.show_reply(notice)
 
     def _check_stt_available(self) -> tuple[bool, str]:
-        """Check whether either local faster-whisper or a configured cloud STT API key is available."""
+        """Check whether either local faster-whisper (with cached/downloadable models) or cloud STT key is available."""
         import importlib.util
 
         eng = (self.config.stt_engine or "faster-whisper").strip().lower()
@@ -778,13 +847,12 @@ class VeilApplication:
             return True, ""
         if importlib.util.find_spec("faster_whisper") is not None:
             return True, ""
-        # Check cloud fallback keys even if stt_engine defaulted to faster-whisper
         for cloud in ("openai", "gemini"):
             if self.config.resolve_api_key(cloud):
                 return True, ""
         return (
             False,
-            "No STT engine available. Install faster-whisper (pip install faster-whisper) or add an OpenAI/Gemini API key in Settings for live transcription.",
+            "No STT engine available. Install faster-whisper (pip install faster-whisper) or add an OpenAI/Gemini API key in Settings.",
         )
 
     def _ensure_meet_audio(self) -> str:
@@ -914,6 +982,12 @@ class VeilApplication:
     def _on_utterance_ready(self, wav_bytes: bytes) -> None:
         if self.stt is None or self._busy:
             return
+        # In Mic ON + Sound OFF mode, auto-stop recording immediately once 1.0s silence fires
+        if not self.config.sound_enabled and self.mic is not None and self.mic.is_running:
+            self.mic.stop()
+            self.bar.set_mic_active(False)
+            self.bar.set_listening(False)
+            self._sync_voice_ui()
 
         def _bg():
             try:
@@ -923,9 +997,9 @@ class VeilApplication:
                 if self.config.listen_meeting_audio:
                     self._run_meet_question(transcript)
                 else:
-                    self._run_text_command(f"[USER] {transcript}" if self.config.listen_meeting_audio else transcript)
-            except Exception:
-                pass
+                    self._run_text_command(transcript)
+            except Exception as exc:
+                self._safe_emit(self.bridge.status_text, f"STT error: {exc}")
 
         threading.Thread(target=_bg, daemon=True).start()
 
@@ -986,7 +1060,8 @@ class VeilApplication:
 
         if result.reply:
             self.bar.show_reply(result.reply)
-            if self.config.one_way_subtitles:
+            if not self.config.sound_enabled or self.config.one_way_subtitles:
+                self.bar.set_subtitles_enabled(True)
                 self.bar.show_subtitle(result.reply, speaking=False, auto_hide_ms=9000)
             else:
                 if self.config.show_subtitles:
@@ -1099,8 +1174,11 @@ class VeilApplication:
         self.settings_win.raise_()
 
         def _bg():
+            from ..win32.screen import ScreenCapture
+
             statuses = self.router.all_provider_statuses()
-            self._safe_emit(self.bridge.statuses_loaded, statuses, [], [])
+            displays = [{"index": d.index, "name": d.name} for d in ScreenCapture.list_displays()]
+            self._safe_emit(self.bridge.statuses_loaded, statuses, displays, [])
 
         threading.Thread(target=_bg, daemon=True).start()
 
@@ -1164,14 +1242,16 @@ class VeilApplication:
             self._pending_approval_events.discard(evt)
 
     def _handle_annotate_on_main_thread(
-        self, op: str, shapes: Any, ttl_ms: int, mon: int, evt: threading.Event, box: list[dict[str, Any]]
+        self, op: str, shapes: Any, ttl_ms: int, mon: int, cspace: str, evt: threading.Event, box: list[dict[str, Any]]
     ) -> None:
         try:
             if op == "clear":
                 self.annotate_overlay.clear()
                 box[0] = {"ok": True, "cleared": True}
             else:
-                box[0] = self.annotate_overlay.draw_annotations(shapes, ttl_ms=ttl_ms, monitor_index=mon)
+                box[0] = self.annotate_overlay.draw_annotations(
+                    shapes, ttl_ms=ttl_ms, monitor_index=mon, coord_space=cspace
+                )
         except Exception as exc:
             box[0] = {"ok": False, "error": str(exc)}
         finally:

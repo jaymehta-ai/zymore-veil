@@ -107,6 +107,9 @@ class AnnotateOverlay(QWidget):
         self._target_monitor = max(1, int(monitor_index or 1))
         self._origin_phys_x = 0
         self._origin_phys_y = 0
+        self._phys_width = 1920
+        self._phys_height = 1080
+        self._coord_space = "pixel"
         self._dpr = 1.0
         self._shapes: list[dict[str, Any]] = []
         self._opacity = 1.0
@@ -138,8 +141,13 @@ class AnnotateOverlay(QWidget):
         if disp is not None:
             self._origin_phys_x = disp.left
             self._origin_phys_y = disp.top
+            self._phys_width = max(1, int(disp.width))
+            self._phys_height = max(1, int(disp.height))
 
     def _to_local(self, px: float, py: float) -> tuple[float, float]:
+        if self._coord_space == "norm":
+            px = self._origin_phys_x + (float(px) / 1000.0) * float(self._phys_width)
+            py = self._origin_phys_y + (float(py) / 1000.0) * float(self._phys_height)
         lx, ly = physical_point_to_logical(
             int(round(px)), int(round(py)), self._origin_phys_x, self._origin_phys_y, self._dpr
         )
@@ -157,9 +165,11 @@ class AnnotateOverlay(QWidget):
         *,
         ttl_ms: int = DEFAULT_TTL_MS,
         monitor_index: int | None = None,
+        coord_space: str = "pixel",
     ) -> dict[str, Any]:
         validated = validate_annotations(shapes)
         self._shapes = validated
+        self._coord_space = "norm" if str(coord_space or "pixel").strip().lower() == "norm" else "pixel"
         self._ttl_timer.stop()
         if not validated:
             self.hide()

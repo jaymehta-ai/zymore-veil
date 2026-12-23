@@ -107,10 +107,27 @@ def test_veil_app_display_access_toggle_and_zero_local_voice_on_start(tmp_path, 
         assert veil_app.config.stealth_capture is True
         assert is_capture_excluded(int(veil_app.bar.winId())) is True
 
-        # Issue 3: missing STT notice when neither faster-whisper nor cloud STT key is configured
+        # Issue 3: STT detection with installed faster-whisper (zero eager import on startup)
         stt_ok, stt_msg = veil_app._check_stt_available()
-        if not stt_ok:
-            assert "faster-whisper" in stt_msg
+        assert stt_ok is True
+        assert stt_msg == ""
+
+        # Unified Mic + Sound toggle UX + 1s silence default
+        assert veil_app.config.vad_silence_ms == 1000
+        assert veil_app.config.sound_enabled is True
+        veil_app.toggle_sound()
+        assert veil_app.config.sound_enabled is False
+        assert veil_app.config.one_way_subtitles is True
+        veil_app.toggle_sound()
+        assert veil_app.config.sound_enabled is True
+
+        # Ctrl+Space companion recovery from off-screen coordinates
+        veil_app.bar.move(-9999, -9999)
+        veil_app.bar.hide()
+        veil_app.toggle_bar_visibility()
+        veil_app.qt_app.processEvents()
+        assert veil_app.bar.isVisible() is True
+        assert veil_app.bar.x() > -5000 and veil_app.bar.y() > -5000
     finally:
         veil_app.cleanup()
 
@@ -132,10 +149,15 @@ def test_dashboard_html_has_no_stale_surreal_or_macros():
     assert ".subtitle-pill {" in ISLAND_HTML
     assert "display: none;" in ISLAND_HTML
     assert "function setSubtitlesEnabled(" in ISLAND_HTML
-    # Issue 2, 3 & 5: zero leftover settingsBridge. calls, .btn styling, plus subtitle & meet device controls
+    # Pruned Settings: zero leftover settingsBridge., zero legacy bloat, active controls present
     assert "settingsBridge." not in SETTINGS_HTML
     assert 'class="btn" id="btnOpenDebugTerminal"' in SETTINGS_HTML
     assert "bridge.on_open_debug_terminal()" in SETTINGS_HTML
+    assert 'id="sound_enabled"' in SETTINGS_HTML
     assert 'id="show_subtitles"' in SETTINGS_HTML
-    assert 'id="one_way_subtitles"' in SETTINGS_HTML
     assert 'id="meet_audio_device"' in SETTINGS_HTML
+    assert 'id="vad_silence_ms"' in SETTINGS_HTML
+    assert "screenshot_quality" not in SETTINGS_HTML
+    assert "continuous_screen_stream" not in SETTINGS_HTML
+    assert "telemetry_enabled" not in SETTINGS_HTML
+    assert "wake_word_enabled" not in SETTINGS_HTML

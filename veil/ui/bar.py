@@ -362,6 +362,29 @@ class FloatingBar(QWidget):
                     return
         self._place_default()
 
+    def ensure_on_screen(self) -> None:
+        """Clamp companion coordinates inside visible monitor geometry if it ever drifted off-screen."""
+        cx = self.x() + self.width() // 2
+        cy = self.y() + self.height() // 2
+        for scr in QGuiApplication.screens():
+            area = scr.availableGeometry()
+            if area.contains(cx, cy):
+                nx = max(area.x(), min(area.right() - self.width() + 1, self.x()))
+                ny = max(area.y(), min(area.bottom() - self.height() + 1, self.y()))
+                if nx != self.x() or ny != self.y():
+                    self.move(nx, ny)
+                return
+        self._place_default()
+
+    def recover_visible(self) -> None:
+        """Reliably bring the companion back on-screen, on-top, and capture-excluded (Ctrl+Space / tray)."""
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        self.ensure_on_screen()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        set_capture_excluded(int(self.winId()), self._stealth)
+
     @property
     def current_mode(self) -> str:
         return self._mode

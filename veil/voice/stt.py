@@ -144,6 +144,41 @@ def wav_bytes_to_float32(wav_bytes: bytes, target_rate: int = 16000) -> np.ndarr
     return np.ascontiguousarray(pcm, dtype=np.float32)
 
 
+def list_cached_whisper_models() -> list[str]:
+    """Return locally cached faster-whisper model names without importing faster_whisper."""
+    found: list[str] = []
+    seen: set[str] = set()
+    roots: list[Path] = []
+    hf_home = os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")
+    if hf_home:
+        roots.append(Path(hf_home))
+    roots.append(Path.home() / ".cache" / "huggingface" / "hub")
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        roots.append(Path(appdata) / "Veil" / "models")
+
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            for entry in root.iterdir():
+                if not entry.is_dir():
+                    continue
+                low = entry.name.lower()
+                if "faster-whisper-" in low:
+                    slug = low.split("faster-whisper-", 1)[1].strip()
+                elif "faster-distil-whisper-" in low:
+                    slug = "distil-" + low.split("faster-distil-whisper-", 1)[1].strip()
+                else:
+                    continue
+                if slug and slug not in seen:
+                    seen.add(slug)
+                    found.append(slug)
+        except OSError:
+            continue
+    return sorted(found)
+
+
 class SpeechToText:
     """Lazy-loading local Whisper STT with automatic CUDA->CPU fallback and connection-pooled cloud options."""
 
@@ -210,9 +245,23 @@ class SpeechToText:
             else:
                 attempts = [("cuda", "int8_float16"), ("cuda", "float16"), ("cpu", "int8")]
 
+            cached_models = set(list_cached_whisper_models())
+            prefer_local = self.model_size.strip().lower() in cached_models
             last_err: Exception | None = None
             for dev, compute in attempts:
                 try:
+                    if prefer_local:
+                        try:
+                            self._model = WhisperModel(
+                                self.model_size,
+                                device=dev,
+                                compute_type=compute,
+                                local_files_only=True,
+                            )
+                            self._loaded_device = dev
+                            return self._model
+                        except Exception:
+                            pass
                     self._model = WhisperModel(self.model_size, device=dev, compute_type=compute)
                     self._loaded_device = dev
                     return self._model

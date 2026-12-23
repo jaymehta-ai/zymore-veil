@@ -37,6 +37,7 @@ class _SettingsBridge(QObject):
     test_callveil_req = Signal(str)
     login_codex_req = Signal(str)
     open_debug_terminal_req = Signal()
+    refresh_models_req = Signal()
     check_updates_req = Signal(str)
     install_update_req = Signal()
     cancel_req = Signal()
@@ -88,6 +89,10 @@ class _SettingsBridge(QObject):
     def on_open_debug_terminal(self) -> None:
         self.open_debug_terminal_req.emit()
 
+    @Slot()
+    def on_refresh_models(self) -> None:
+        self.refresh_models_req.emit()
+
     @Slot(str)
     def on_check_updates(self, manifest_url: str) -> None:
         self.check_updates_req.emit(manifest_url)
@@ -116,6 +121,7 @@ class SettingsDialog(QWidget):
     test_callveil = Signal(str)
     login_codex = Signal(dict)
     open_debug_terminal = Signal()
+    refresh_models = Signal()
     check_updates = Signal(str)  # emits manifest_url
     install_update = Signal()
 
@@ -167,6 +173,7 @@ class SettingsDialog(QWidget):
         self._bridge.test_callveil_req.connect(self.test_callveil.emit)
         self._bridge.login_codex_req.connect(self._on_login_codex)
         self._bridge.open_debug_terminal_req.connect(self.open_debug_terminal.emit)
+        self._bridge.refresh_models_req.connect(self.refresh_models.emit)
         self._bridge.check_updates_req.connect(self.check_updates.emit)
         self._bridge.install_update_req.connect(self.install_update.emit)
         self._bridge.cancel_req.connect(self.hide)
@@ -238,10 +245,16 @@ class SettingsDialog(QWidget):
             loopback_devices = list_loopback_devices()
         except Exception:
             loopback_devices = []
+        try:
+            from ..voice.stt import list_cached_whisper_models
+            cached_whisper = list_cached_whisper_models()
+        except Exception:
+            cached_whisper = []
         payload = {
             "app_version": __version__,
             "config": cfg_dict,
             "loopback_devices": loopback_devices,
+            "cached_whisper_models": cached_whisper,
             "permission_preview": format_cli_command_preview(
                 self._config.provider,
                 self._config.model,
@@ -363,34 +376,20 @@ class SettingsDialog(QWidget):
         cfg.use_som_overlay = bool(d.get("use_som_overlay", True))
         cfg.execution_mode = normalize_display_mode(str(d.get("execution_mode") or "hybrid"))
 
-        # Native-first voice (local voice OFF by default)
-        cfg.local_voice_enabled = bool(d.get("local_voice_enabled", False))
+        # Voice, Meet Audio & Subtitles
+        cfg.sound_enabled = bool(d.get("sound_enabled", True))
+        cfg.one_way_subtitles = not cfg.sound_enabled
         cfg.show_subtitles = bool(d.get("show_subtitles", False))
-        cfg.one_way_subtitles = bool(d.get("one_way_subtitles", False))
-        vb = str(d.get("voice_backend") or "auto").strip().lower()
-        cfg.voice_backend = vb if vb in {"auto", "cli_native", "veil_local"} else "auto"
-        cfg.stt_engine = str(d.get("stt_engine") or "faster-whisper")
         cfg.whisper_model = str(d.get("whisper_model") or "base")
         cfg.whisper_device = str(d.get("whisper_device") or "auto")
-        ve = str(d.get("vad_engine") or "silero").lower()
-        cfg.vad_engine = ve if ve in {"silero", "rms"} else "silero"
         try:
-            cfg.vad_silence_ms = max(300, min(5000, int(d.get("vad_silence_ms") or 750)))
+            cfg.vad_silence_ms = max(300, min(5000, int(d.get("vad_silence_ms") or 1000)))
         except (TypeError, ValueError):
-            cfg.vad_silence_ms = 750
-        cfg.barge_in_enabled = bool(d.get("barge_in_enabled", True))
+            cfg.vad_silence_ms = 1000
         try:
             cfg.target_monitor = max(1, int(d.get("target_monitor") or 1))
         except (TypeError, ValueError):
             cfg.target_monitor = 1
-        cfg.tts_enabled = bool(d.get("tts_enabled", False)) and cfg.local_voice_enabled
-        cfg.tts_stream_live = bool(d.get("tts_stream_live", True))
-        sm = str(d.get("speech_mode") or "all").strip().lower()
-        cfg.speech_mode = sm if sm in {"all", "questions_only", "silent"} else "all"
-        cfg.tts_preset = str(d.get("tts_preset") or "jarvis")
-        cfg.tts_engine = str(d.get("tts_engine") or "edge")
-        cfg.tts_voice = str(d.get("tts_voice") or "en-GB-RyanNeural").strip()
-        cfg.kokoro_voice = str(d.get("kokoro_voice") or "bm_george").strip()
 
         # CallVeil phone remote
         cfg.callveil_enabled = bool(d.get("callveil_enabled", True))

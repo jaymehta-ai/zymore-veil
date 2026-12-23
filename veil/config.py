@@ -207,7 +207,8 @@ class VeilConfig:
     clipboard_paste_dictation: bool = True
     vad_engine: str = "silero"  # silero | rms
     vad_rms_threshold: float = 0.012
-    vad_silence_ms: int = 750
+    vad_silence_ms: int = 1000  # 1.0s silence auto-submit in Mic ON + Sound OFF mode
+    sound_enabled: bool = True  # Mic ON + Sound ON = Two-Way Live; Sound OFF = One-Way Subtitles Only
     barge_in_enabled: bool = True
     tts_enabled: bool = False
     speech_mode: str = "all"  # all | questions_only | silent

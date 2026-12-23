@@ -783,13 +783,21 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     <div class="reply-body" id="replyBody"></div>
 
     <div class="controls-grid" id="controlsGrid">
-      <button class="pill-toggle" id="btnMic" title="Call / Live Voice (Click to start or stop)">
+      <button class="pill-toggle" id="btnMic" title="Mic ON/OFF (with Sound ON = Two-Way Live; Sound OFF = 1s Silence Auto-Submit Subtitles)">
         <span class="tile-disc">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/>
           </svg>
         </span>
-        <span>Voice</span>
+        <span>Mic</span>
+      </button>
+      <button class="pill-toggle active-blue" id="btnTts" title="Sound ON (Two-Way Voice) / OFF (Subtitles Only, Zero Audio)">
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+        </span>
+        <span id="btnSoundLabel">Sound</span>
       </button>
       <button class="pill-toggle active-emerald" id="btnDisplay" title="Hard Kill Switch: Toggle Display Access (Hybrid ON / Blocked OFF)">
         <span class="tile-disc">
@@ -1008,7 +1016,12 @@ function updateFlags(flags) {
   }
   document.getElementById("btnMeet").classList.toggle("active-indigo", !!state.meeting);
   document.getElementById("btnStealth").classList.toggle("active-emerald", !!state.stealth);
-  document.getElementById("btnTts")?.classList.toggle("active-blue", !!state.tts);
+  const btnTts = document.getElementById("btnTts");
+  if (btnTts) {
+    btnTts.classList.toggle("active-blue", !!state.tts);
+    const sl = document.getElementById("btnSoundLabel");
+    if (sl) sl.textContent = state.tts ? "Sound" : "Muted";
+  }
 
   const btnPinRef = document.getElementById("btnPinRef");
   const refBadge = document.getElementById("refBadge");
@@ -1211,6 +1224,7 @@ document.getElementById("pillEffortSel")?.addEventListener("change", (e) => {
 });
 
 document.getElementById("btnMic")?.addEventListener("click", () => bridge && bridge.on_toggle_voice());
+document.getElementById("btnTts")?.addEventListener("click", () => bridge && bridge.on_toggle_tts());
 document.getElementById("btnMeet")?.addEventListener("click", () => bridge && bridge.on_toggle_meeting());
 document.getElementById("btnDisplay")?.addEventListener("click", () => bridge && bridge.on_toggle_display());
 document.getElementById("btnStealth")?.addEventListener("click", () => bridge && bridge.on_toggle_stealth());

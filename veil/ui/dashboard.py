@@ -35,6 +35,7 @@ class _DashboardBridge(QObject):
     toggle_max_req = Signal()
     toggle_browser_pane_req = Signal()
     toggle_chat_dictation_req = Signal()
+    toggle_sound_req = Signal()
     open_settings_req = Signal()
     select_model_req = Signal(str, str)
     select_effort_req = Signal(str)
@@ -108,6 +109,10 @@ class _DashboardBridge(QObject):
     @Slot()
     def on_toggle_chat_dictation(self) -> None:
         self.toggle_chat_dictation_req.emit()
+
+    @Slot()
+    def on_toggle_sound(self) -> None:
+        self.toggle_sound_req.emit()
 
     @Slot()
     def on_open_settings(self) -> None:
@@ -246,6 +251,7 @@ class DashboardDialog(QWidget):
     browser_control_changed = Signal(bool)
     browser_pane_changed = Signal(bool)
     chat_dictation_toggled = Signal()
+    sound_toggled = Signal()
     plugins_changed = Signal()
     open_settings_requested = Signal()
     model_changed = Signal(str, str)
@@ -364,6 +370,7 @@ class DashboardDialog(QWidget):
         self._bridge.toggle_max_req.connect(self.toggle_maximize)
         self._bridge.toggle_browser_pane_req.connect(self.toggle_browser_pane)
         self._bridge.toggle_chat_dictation_req.connect(self.chat_dictation_toggled.emit)
+        self._bridge.toggle_sound_req.connect(self.sound_toggled.emit)
         self._bridge.open_settings_req.connect(self.open_settings_requested.emit)
         self._bridge.select_model_req.connect(self.model_changed.emit)
         self._bridge.select_effort_req.connect(self.effort_changed.emit)
@@ -650,6 +657,10 @@ class DashboardDialog(QWidget):
             f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
         )
         self.refresh_plugins()
+
+    def set_voice_state(self, mic_on: bool, sound_on: bool) -> None:
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setVoiceState({json.dumps(bool(mic_on))}, {json.dumps(bool(sound_on))})")
 
     def set_stealth(self, enabled: bool) -> bool:
         self._stealth = bool(enabled)
