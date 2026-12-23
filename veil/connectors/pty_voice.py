@@ -558,6 +558,7 @@ class HiddenConPTYVoice:
         stopped_seen = False
 
         # Pass 1: control signals (ready prompt, live voice status, errors, approvals, stop notice)
+        latest_live_state = ""
         for raw_row in raw_rows:
             cleaned_row = _ORPHAN_CSI_RE.sub("", raw_row).strip()
             if not cleaned_row:
@@ -576,18 +577,12 @@ class HiddenConPTYVoice:
                     if not self._voice_connected_evt.is_set():
                         self._voice_connected_evt.set()
                     low = cleaned_row.lower()
-                    if "speaking" in low:
-                        self._emit_status("Speaking…")
-                        self._emit_voice_state("speaking")
-                    elif "listening" in low:
-                        self._emit_status("Listening…")
-                        self._emit_voice_state("listening")
-                    else:
-                        self._emit_status("Live voice connected.")
-                        self._emit_voice_state("listening")
+                    latest_live_state = "speaking" if "speaking" in low else "listening"
                 if self.on_approval and not self._approval_pending and _APPROVAL_RE.search(cleaned_row):
                     self._approval_pending = True
                     threading.Thread(target=self._resolve_approval, args=(cleaned_row,), daemon=True).start()
+        if latest_live_state:
+            self._emit_voice_state(latest_live_state)
 
         for raw_row in raw_rows:
             c = _ORPHAN_CSI_RE.sub("", raw_row).strip()

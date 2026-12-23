@@ -317,8 +317,7 @@ class FloatingBar(QWidget):
         self._run_js(f"updateFlags({payload})")
 
     def _resize_for_mode(self, mode: str, height_hint: int | None = None, recenter: bool = True) -> None:
-        prev_center_x = self.x() + self.width() // 2 if self.isVisible() else None
-        show_sub = bool(self._speaking or getattr(self, "_has_subtitle", False))
+        show_sub = bool(self._subtitles_enabled and getattr(self, "_has_subtitle", False))
         slot_h = 68 if show_sub else 41
         if mode in {"island", "listening", "thinking"} and getattr(self, "_bar_style", "pet") == "pet":
             w, h = (356, 56 + slot_h) if show_sub else (114, 88)
@@ -333,13 +332,31 @@ class FloatingBar(QWidget):
             w = 456
             h = max(192, min(560, height_hint or 212))
 
+        if self.width() == w and self.height() == h:
+            return
+
+        # Keep a stable center anchor when expanding/collapsing near screen edges so clamping never drifts X.
+        if not hasattr(self, "_saved_anchor_x"):
+            self._saved_anchor_x: int | None = None
+        if self.isVisible():
+            if show_sub and self._saved_anchor_x is None:
+                self._saved_anchor_x = self.x() + self.width() // 2
+            elif not show_sub and self._saved_anchor_x is not None:
+                anchor = self._saved_anchor_x
+                self._saved_anchor_x = None
+            else:
+                anchor = self.x() + self.width() // 2
+        else:
+            anchor = None
+
         self.setFixedSize(w, h)
-        if recenter and prev_center_x is not None:
+        if recenter and anchor is not None:
             screen = self._target_screen()
             if screen:
                 area = screen.availableGeometry()
-                nx = max(area.x(), min(area.right() - w, prev_center_x - w // 2))
-                self.move(nx, self.y())
+                nx = max(area.x(), min(area.right() - w, anchor - w // 2))
+                if nx != self.x():
+                    self.move(nx, self.y())
 
     def _target_screen(self):
         displays = ScreenCapture.list_displays()
@@ -430,19 +447,26 @@ class FloatingBar(QWidget):
     def set_voice_state(self, status: str) -> None:
         """Sync companion orb & pill strictly with real backend voice state: idle|connecting|listening|speaking|dictating."""
         st = (status or "idle").strip().lower()
-        if st == getattr(self, "_voice_state", None):
+        prev_st = getattr(self, "_voice_state", None)
+        if st == prev_st:
             return
         self._voice_state = st
         if st == "listening":
             self._mic_on = True
             self._dictation = False
             self._speaking = False
-            self.set_listening(True)
+            if prev_st != "speaking" or not self._listening:
+                self.set_listening(True)
+            else:
+                self._sync_flags()
         elif st == "speaking":
             self._mic_on = True
             self._dictation = False
             self._speaking = True
-            self.set_listening(True)
+            if prev_st != "listening" or not self._listening:
+                self.set_listening(True)
+            else:
+                self._sync_flags()
         elif st == "connecting":
             self._mic_on = True
             self._dictation = False
@@ -645,18 +669,15 @@ class FloatingBar(QWidget):
             self._mode = "reply"
             self._resize_for_mode("reply")
             self._run_js(f"setReply({json.dumps(self._last_reply)}, true)")
-        elif self._last_reply:
-            target_mode = "listening" if self._listening else "island"
-            self._mode = target_mode
-            self._resize_for_mode(target_mode)
-            self._run_js(f"setReply({json.dumps(self._last_reply)}, false)")
-            self._run_js(f"setMode({json.dumps(target_mode)})")
         else:
             target_mode = "listening" if self._listening else "island"
+            mode_changed = self._mode != target_mode
             self._mode = target_mode
-            self._resize_for_mode(target_mode)
-            self._run_js("setReply('', false)")
-            self._run_js(f"setMode({json.dumps(target_mode)})")
+            if mode_changed:
+                self._resize_for_mode(target_mode)
+            self._run_js(f"setReply({json.dumps(self._last_reply)}, false)")
+            if mode_changed:
+                self._run_js(f"setMode({json.dumps(target_mode)})")
         self._sync_flags()
 
     def showEvent(self, event) -> None:  # noqa: N802

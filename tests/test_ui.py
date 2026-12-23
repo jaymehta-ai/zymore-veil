@@ -114,6 +114,18 @@ def test_veil_app_display_access_toggle_and_zero_local_voice_on_start(tmp_path, 
         reloaded = VeilConfig.load(cfg_file)
         assert reloaded.stealth_capture is True
 
+        # Companion must NOT jump/resize horizontally when speaking <-> listening with subtitles OFF
+        veil_app.bar.set_bar_style("pet")
+        veil_app.bar.set_subtitles_enabled(False)
+        veil_app.bar.move(111, 73)
+        veil_app.bar.set_voice_state("listening")
+        veil_app.qt_app.processEvents()
+        pos_before = (veil_app.bar.x(), veil_app.bar.y(), veil_app.bar.width(), veil_app.bar.height())
+        for st in ("speaking", "listening", "speaking", "listening"):
+            veil_app.bar.set_voice_state(st)
+            veil_app.qt_app.processEvents()
+            assert (veil_app.bar.x(), veil_app.bar.y(), veil_app.bar.width(), veil_app.bar.height()) == pos_before
+
         # Issue 3: STT detection with installed faster-whisper (zero eager import on startup)
         stt_ok, stt_msg = veil_app._check_stt_available()
         assert stt_ok is True
