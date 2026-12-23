@@ -98,3 +98,47 @@ def test_seamless_cross_cli_handoff(tmp_path):
     handoff2 = store.build_handoff_context(cid, "antigravity")
     assert "[Cross-CLI Handoff from codex to antigravity]" in handoff2
     assert "Added test_auth.py." in handoff2
+
+
+def test_upsert_assistant_turn_collapses_streaming_prefixes(tmp_path):
+    store = ConversationStore(fallback_root=tmp_path)
+    cid = store.create_conversation(provider="antigravity", title="Voice")
+    store.append_turn(cid, "user", "What are you up to?", provider="antigravity")
+    store.upsert_assistant_turn(cid, "I'm generally keeping busy with organizing", provider="antigravity")
+    store.upsert_assistant_turn(cid, "I'm generally keeping busy with organizing notes, managing", provider="antigravity")
+    store.upsert_assistant_turn(
+        cid,
+        "I'm generally keeping busy with organizing notes, managing schedules, and assisting with various information\nrequests.",
+        provider="antigravity",
+    )
+    # Stale shorter prefix must NOT downgrade or append
+    store.upsert_assistant_turn(cid, "I'm generally keeping busy", provider="antigravity")
+
+    turns = store.read_transcript(cid, limit=0)
+    assert len(turns) == 2
+    assert turns[1]["role"] == "assistant"
+    assert "various information\nrequests." in turns[1]["text"]
+
+
+def test_pty_voice_filters_wrapped_greeting_and_ignores_stale_stopped_banner():
+    from veil.connectors.pty_voice import HiddenConPTYVoice, _is_greeting_fragment
+
+    assert _is_greeting_fragment('are you?" Do NO') is True
+    assert _is_greeting_fragment("Nothing before or after it:") is True
+
+    transcripts: list[tuple[str, str]] = []
+    pv = HiddenConPTYVoice(on_transcript=lambda r, t: transcripts.append((r, t)))
+    pv._live_active = True
+    pv._seen_screen_lines.add("⎿ 🎤 Stopped voice chat")
+    pv.feed_raw("> What are you up to these days, Will?\r\n")
+    pv.feed_raw('are you?" Do NO\r\n')
+    pv.feed_raw("I'm generally keeping busy with organizing\r\n")
+    pv.feed_raw("\x1b[2J\x1b[H> What are you up to these days, Will?\r\n")
+    pv.feed_raw("I'm generally keeping busy with organizing notes, managing\r\n")
+    pv.feed_raw("⎿ 🎤 Stopped voice chat\r\n")
+    pv.finalize_turn()
+
+    assistant_msgs = [t for r, t in transcripts if r == "assistant"]
+    assert len(assistant_msgs) == 1
+    assert 'are you?"' not in assistant_msgs[0]
+    assert "organizing notes, managing" in assistant_msgs[0]

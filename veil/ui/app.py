@@ -790,15 +790,17 @@ class VeilApplication:
             pass
 
     def toggle_stealth(self) -> None:
+        # Session-only toggle: Veil ALWAYS reopens with stealth ON on next launch.
         self.config.stealth_capture = not self.config.stealth_capture
-        self.config.save()
         verified_bar = self.bar.set_stealth(self.config.stealth_capture)
         for win in (self.dashboard, self.settings_win, self.overlay, self.annotate_overlay, self.meet_win):
             win.set_stealth(self.config.stealth_capture)
         if self.bar.isVisible() and not verified_bar:
             self.bar.show_reply("Meeting stealth toggle could not be verified by Windows.")
         else:
-            self.bar.show_reply("Meeting stealth ON." if self.config.stealth_capture else "Meeting stealth OFF.")
+            self.bar.show_reply(
+                "Meeting stealth ON." if self.config.stealth_capture else "Meeting stealth OFF (this session only)."
+            )
         self._broadcast_local_state()
 
     def toggle_display_access(self) -> None:
@@ -962,14 +964,14 @@ class VeilApplication:
         return True, ""
 
     def _on_pty_transcript(self, role: str, text: str) -> None:
-        from ..connectors.pty_voice import _is_partial_or_internal_prompt
+        from ..connectors.pty_voice import _is_greeting_fragment, _is_partial_or_internal_prompt
 
         clean = (text or "").strip()
         if not clean:
             return
-        if role == "user" and _is_partial_or_internal_prompt(clean):
+        if role == "user" and (_is_partial_or_internal_prompt(clean) or _is_greeting_fragment(clean)):
             return
-        if role == "assistant" and ("do not narrate" in clean.lower() or "say only this greeting" in clean.lower()):
+        if role == "assistant" and _is_greeting_fragment(clean):
             return
         if (role, clean) == self._last_pty_msg:
             return
@@ -983,15 +985,33 @@ class VeilApplication:
                 effort=self.config.thinking_effort,
                 permission_mode=self.config.permission_mode,
             )
-        self.router.conversations.append_turn(
-            self.router.active_conversation_id,
-            role,
-            clean,
-            provider=self.config.provider,
-            model=self.config.model,
-            redact=self.config.redact_pii_in_history,
-        )
-        self.router.history.append({"role": role, "content": clean})
+        if role == "assistant":
+            self.router.conversations.upsert_assistant_turn(
+                self.router.active_conversation_id,
+                clean,
+                provider=self.config.provider,
+                model=self.config.model,
+                redact=self.config.redact_pii_in_history,
+            )
+            if self.router.history and self.router.history[-1].get("role") == "assistant":
+                prev_norm = " ".join(str(self.router.history[-1].get("content") or "").split())
+                new_norm = " ".join(clean.split())
+                if new_norm.startswith(prev_norm) or prev_norm.startswith(new_norm):
+                    self.router.history[-1]["content"] = clean if len(new_norm) >= len(prev_norm) else self.router.history[-1]["content"]
+                else:
+                    self.router.history.append({"role": role, "content": clean})
+            else:
+                self.router.history.append({"role": role, "content": clean})
+        else:
+            self.router.conversations.append_turn(
+                self.router.active_conversation_id,
+                role,
+                clean,
+                provider=self.config.provider,
+                model=self.config.model,
+                redact=self.config.redact_pii_in_history,
+            )
+            self.router.history.append({"role": role, "content": clean})
         if role == "assistant" and (self.config.show_subtitles or self.config.one_way_subtitles):
             self.bar.show_subtitle(clean, speaking=not self.config.one_way_subtitles)
         self._sync_workspace_ui()

@@ -96,11 +96,34 @@ _TUI_CHROME_RE = re.compile(
     r"|/voice\s+(?:live|stop)"
     r"|^voice\s+(?:live|stop)$"
     r"|\[veil\s+context\]"
-    r"|do\s+not\s+narrate,\s*announce"
+    r"|do\s+not\s+narrate"
+    r"|nothing\s+before\s+or\s+after\s+it"
+    r"|never\s+say\s+'okay"
+    r"|okay,\s*i'm\s+greeting\s+you\s+now"
     r"|say\s+only\s+this\s+greeting"
+    r'|are\s+you\?"\s*do\s+no'
     r")",
     flags=re.IGNORECASE,
 )
+
+
+def _is_greeting_fragment(text: str) -> bool:
+    """Detect wrapped fragments of Veil's internal startup greeting prompt."""
+    low = (text or "").strip().lower()
+    if not low:
+        return False
+    return any(
+        tok in low
+        for tok in (
+            "[veil context]",
+            "do not narrate",
+            "say only this greeting",
+            "nothing before or after it",
+            'are you?" do no',
+            "okay, i'm greeting you now",
+            "never say 'okay",
+        )
+    )
 
 
 def _is_partial_or_internal_prompt(text: str) -> bool:
@@ -260,6 +283,7 @@ class HiddenConPTYVoice:
         self._last_voice_state: str = ""
         self._last_screen_sig: tuple[str, ...] = ()
         self._approval_pending = False
+        self._greeting_sent = False
         self.last_handshake_ms: float = 0.0
 
         # pyte VT100 screen emulator (120 cols x 40 rows)
@@ -450,9 +474,8 @@ class HiddenConPTYVoice:
         if not clean_body or clean_body.startswith("/"):
             return
         if _is_partial_or_internal_prompt(clean_body):
-            self.finalize_turn()
             self._seen_screen_lines.add(raw_line)
-            if "[veil context]" in clean_body.lower() or "do not narrate" in clean_body.lower() or "say only this greeting" in clean_body.lower():
+            if not self._active_turn_id and _is_greeting_fragment(clean_body):
                 self._turn_is_bootstrap = True
             return
         if clean_body in self._seen_user_lines:
@@ -543,7 +566,9 @@ class HiddenConPTYVoice:
                 self._ready_evt.set()
             if self._live_active or self._connecting:
                 if _VOICE_STOPPED_RE.search(cleaned_row):
-                    stopped_seen = True
+                    if cleaned_row not in self._seen_screen_lines:
+                        self._seen_screen_lines.add(cleaned_row)
+                        stopped_seen = True
                 elif _VOICE_ERROR_RE.search(cleaned_row):
                     self._voice_error = cleaned_row[:160]
                     self._emit_status(f"Voice error: {cleaned_row[:120]}")
@@ -584,7 +609,8 @@ class HiddenConPTYVoice:
             if stripped in self._seen_screen_lines:
                 continue
 
-            if is_tui_chrome(stripped):
+            if is_tui_chrome(stripped) or _is_greeting_fragment(stripped):
+                self._seen_screen_lines.add(stripped)
                 continue
 
             # 1. `> <user prompt>` lines (excluding `> /slash` which is already filtered by is_tui_chrome)
@@ -854,10 +880,28 @@ class HiddenConPTYVoice:
         self._connecting = False
         self._live_active = True
         # Suppress internal startup greeting instruction from visible transcript/Workspace UI
+        # and ensure it is dispatched at most once per app session (never repeated).
         clean_greet = (greet_prompt or "").strip()
-        if clean_greet:
+        if clean_greet and not self._greeting_sent:
+            self._greeting_sent = True
             self._turn_is_bootstrap = True
             self._seen_screen_lines.add(clean_greet)
+            for i in range(0, len(clean_greet), 120):
+                chunk = clean_greet[i : i + 120].strip()
+                if chunk:
+                    self._seen_screen_lines.add(chunk)
+            # Also ignore word-wrapped slices at typical terminal widths
+            words = clean_greet.split()
+            line_buf = ""
+            for w in words:
+                cand = f"{line_buf} {w}".strip()
+                if len(cand) > 116 and line_buf:
+                    self._seen_screen_lines.add(line_buf)
+                    line_buf = w
+                else:
+                    line_buf = cand
+            if line_buf:
+                self._seen_screen_lines.add(line_buf)
             time.sleep(0.25)
             self._write(clean_greet + "\r")
 

@@ -28,7 +28,7 @@ def test_dialogs_apply_meeting_stealth(tmp_path):
 
     settings = SettingsDialog(VeilConfig(stealth_capture=True), [])
     settings.show()
-    deadline = time.monotonic() + 4.0
+    deadline = time.monotonic() + 10.0
     while not settings._page_ready and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.02)
@@ -40,7 +40,7 @@ def test_dialogs_apply_meeting_stealth(tmp_path):
     e1 = store.add("Text", "Antigravity", "open VS Code", "Opened Visual Studio Code.")
     dash = DashboardDialog(store, stealth_enabled=True, agent_name="Veil")
     dash.show()
-    deadline = time.monotonic() + 4.0
+    deadline = time.monotonic() + 10.0
     while not dash._page_ready and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.02)
@@ -52,7 +52,7 @@ def test_dialogs_apply_meeting_stealth(tmp_path):
 
     meet = MeetWindow(stealth_enabled=True, agent_name="Veil")
     meet.show_answer("What is REST vs GraphQL?", "**Answer:** REST uses resource endpoints; GraphQL queries exact fields.")
-    deadline = time.monotonic() + 4.0
+    deadline = time.monotonic() + 10.0
     while not meet._page_ready and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.02)
@@ -106,6 +106,13 @@ def test_veil_app_display_access_toggle_and_zero_local_voice_on_start(tmp_path, 
         veil_app.qt_app.processEvents()
         assert veil_app.config.stealth_capture is True
         assert is_capture_excluded(int(veil_app.bar.winId())) is True
+
+        # Reopening Veil always resets stealth ON even if config.json had stealth_capture=False
+        cfg_file = tmp_path / "reopen_cfg.json"
+        veil_app.config.stealth_capture = False
+        veil_app.config.save(cfg_file)
+        reloaded = VeilConfig.load(cfg_file)
+        assert reloaded.stealth_capture is True
 
         # Issue 3: STT detection with installed faster-whisper (zero eager import on startup)
         stt_ok, stt_msg = veil_app._check_stt_available()

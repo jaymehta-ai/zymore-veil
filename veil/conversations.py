@@ -355,6 +355,60 @@ class ConversationStore:
                 self.update_handoff(conv_id, turns=turns)
             return conv_id
 
+    def upsert_assistant_turn(
+        self,
+        conv_id: str,
+        text: str,
+        provider: str = "",
+        *,
+        model: str = "",
+        redact: bool = True,
+    ) -> str:
+        """Update the last assistant turn in place when `text` is a streaming prefix/extension, else append."""
+        with self._lock:
+            if not conv_id:
+                return self.append_turn(conv_id, "assistant", text, provider=provider, model=model, redact=redact)
+            tp = self._conv_dir(conv_id) / "transcript.jsonl"
+            if not tp.is_file():
+                return self.append_turn(conv_id, "assistant", text, provider=provider, model=model, redact=redact)
+            try:
+                raw_lines = [ln for ln in tp.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            except OSError:
+                return self.append_turn(conv_id, "assistant", text, provider=provider, model=model, redact=redact)
+            if not raw_lines:
+                return self.append_turn(conv_id, "assistant", text, provider=provider, model=model, redact=redact)
+            try:
+                last = json.loads(raw_lines[-1])
+            except json.JSONDecodeError:
+                return self.append_turn(conv_id, "assistant", text, provider=provider, model=model, redact=redact)
+            if not isinstance(last, dict) or last.get("role") != "assistant":
+                return self.append_turn(conv_id, "assistant", text, provider=provider, model=model, redact=redact)
+
+            stored_text = redact_pii(text) if redact else text
+            prev_norm = " ".join(str(last.get("text") or "").split())
+            new_norm = " ".join(stored_text.split())
+            if not prev_norm or not new_norm:
+                return self.append_turn(conv_id, "assistant", text, provider=provider, model=model, redact=redact)
+
+            # Same message, stale shorter prefix, or streaming growth of the previous assistant bubble:
+            if new_norm == prev_norm or prev_norm.startswith(new_norm):
+                return conv_id
+            if new_norm.startswith(prev_norm):
+                last["text"] = stored_text
+                last["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                if provider:
+                    last["provider"] = provider
+                if model:
+                    last["model"] = model
+                raw_lines[-1] = json.dumps(last, ensure_ascii=False)
+                self._atomic_write(tp, "\n".join(raw_lines) + "\n")
+                meta = self.get_meta(conv_id)
+                if meta:
+                    meta["message_count"] = len(raw_lines)
+                    self.save_meta(conv_id, meta)
+                return conv_id
+            return self.append_turn(conv_id, "assistant", text, provider=provider, model=model, redact=redact)
+
     def read_transcript(self, conv_id: str, limit: int = 0) -> list[dict[str, Any]]:
         """Read complete, untruncated transcript turns from transcript.jsonl."""
         tp = self._conv_dir(conv_id) / "transcript.jsonl"

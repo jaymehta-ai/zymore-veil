@@ -341,6 +341,8 @@ class VeilConfig:
             valid_fields = set(cls.__dataclass_fields__)
             filtered = {k: v for k, v in raw.items() if k in valid_fields}
             cfg = cls(**filtered)
+            # Stealth MUST always start ON whenever Veil is reopened (in-session toggle OFF is temporary).
+            cfg.stealth_capture = True
             cfg.execution_mode = normalize_display_mode(cfg.execution_mode)
             cfg.permission_mode = normalize_permission_mode(cfg.permission_mode)
             csm = str(getattr(cfg, "conversation_steps_mode", "default") or "default").strip().lower()
@@ -451,7 +453,10 @@ class VeilConfig:
             self.permission_mode = normalize_permission_mode(self.permission_mode)
             csm = str(getattr(self, "conversation_steps_mode", "default") or "default").strip().lower()
             self.conversation_steps_mode = "verbose" if csm == "verbose" else "default"
-            payload = json.dumps(asdict(self), indent=2)
+            data = asdict(self)
+            # Always persist stealth_capture=True so reopening Veil always starts with meeting stealth ON.
+            data["stealth_capture"] = True
+            payload = json.dumps(data, indent=2)
             if target.exists():
                 try:
                     existing = target.read_text(encoding="utf-8")
