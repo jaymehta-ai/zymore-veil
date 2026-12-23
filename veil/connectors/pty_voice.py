@@ -4,14 +4,17 @@
 - Pre-warms silently at the CLI prompt on startup (no hot mic until the user clicks Live).
 - Feeds raw ConPTY output through `pyte.Screen(120, 40)` + `pyte.Stream(screen)` so cursor
   positioning, `\\r` overwrites, and split ANSI escape sequences resolve cleanly into real screen lines.
-- Strips all TUI chrome (braille spinners, live footer, key hints, rules, banners, stop notices).
-- Routes thoughts strictly to `thinking_delta`/`thinking_done` and clean assistant prose to
-  `text_delta`, deduplicating repaints and emitting ONE finalized assistant turn per reply.
+- Strips Unicode block art, slash-command autocomplete rows, voice hint banners, braille spinners,
+  status bars, and `[Veil Context]` bootstrap lines.
+- Splits `> <prompt>` lines into distinct `role: "user"` turns, collapses `[●○•] Calling/Called ...`
+  tool lines into deduplicated `step_start`/`step_done` events, routes thoughts to `thinking_*`,
+  and emits ONE deduplicated assistant response per turn.
 """
 
 from __future__ import annotations
 
 import collections
+from difflib import SequenceMatcher
 import os
 import re
 import subprocess
@@ -29,16 +32,21 @@ _ANSI_RE = re.compile(
 # Catches orphaned CSI fragments when an escape byte is clipped across ConPTY packets (e.g. "[38;2;122;162;247m")
 _ORPHAN_CSI_RE = re.compile(r"\[(?:\??\d+(?:;\d+)*)[mKHJhlsu]")
 
+# Any Unicode block element U+2580..U+259F (splash art `▀▀▀▀▀▀▀▀`, `▄▀▀ ▀▀▄`, quota bar `▃ 37%(5d)`)
+_BLOCK_ELEMENT_RE = re.compile(r"[\u2580-\u259f]")
 _BRAILLE_SPINNER_RE = re.compile(r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⡿⣟⣯⣷⣾⣽⣻⢿]")
 _RULE_LINE_RE = re.compile(r"^[\s─━═\-┌┐└┘├┤┬┴┼│┃╭╮╰╯•·]+$")
 _PROMPT_ONLY_RE = re.compile(r"^(?:>|›|»|codex>|agy>)\s*$", flags=re.IGNORECASE)
+
+# Slash autocomplete rows (`> /voice   Dictate a prompt...`) and bare typed slash commands (`> /voice live`)
+_SLASH_AUTOCOMPLETE_RE = re.compile(r"^>\s+/[a-zA-Z0-9_-]+(?:\s{2,}.*|\s*.*)$")
 
 _PROMPT_READY_RE = re.compile(
     r"(?:\?\s*for\s*shortcuts|accept-edits|auto\s*mode|plan\s*mode|codex>|>\s*$)",
     flags=re.IGNORECASE,
 )
 _VOICE_CONNECTED_RE = re.compile(
-    r"(?:voice\s+(?:live|mode|session|connected|active|started|ready)|listening|duplex\s+on|connected\s+to\s+voice|●\s*live\b)",
+    r"(?:voice\s+(?:live|mode|session|connected|active|started|ready)|listening|duplex\s+on|connected\s+to\s+voice|talk\s+to\s+the\s+agent|●\s*live\b)",
     flags=re.IGNORECASE,
 )
 _VOICE_STOPPED_RE = re.compile(
@@ -59,8 +67,11 @@ _TUI_CHROME_RE = re.compile(
     r"(?:"
     r"generating(?:\.\.\.|…)"
     r"|●\s*live\b"
-    r"|\bf6\s+mute\b"
+    r"|talk\s+to\s+the\s+agent;\s*typed\s+prompts\s+still\s+work"
+    r"|\bf6\s+mutes?\b"
+    r"|\bf6\s+mutes\s+the\s+microphone"
     r"|\bf7\s+hang\s+up\b"
+    r"|\besc\s+on\s+an\s+empty\s+prompt\s+hangs\s+up"
     r"|\besc\s+hang\s+up\b"
     r"|\besc\s+to\s+(?:cancel|dismiss)\b"
     r"|\bctx\s+\d+%"
@@ -74,13 +85,24 @@ _TUI_CHROME_RE = re.compile(
     r"|accept-edits\s+mode"
     r"|auto\s+mode"
     r"|plan\s+mode"
-    r"|introducing\s+antigravity"
-    r"|welcome\s+to\s+(?:antigravity|codex)"
+    r"|antigravity\s+cli\s+\d"
+    r"|introducing\s+(?:antigravity|gemini)"
+    r"|welcome\s+to\s+(?:the\s+)?(?:antigravity|codex)"
+    r"|you\s+are\s+currently\s+not\s+signed\s+in"
+    r"|signing\s+in(?:\.\.\.|…)"
     r"|type\s+/help"
     r"|/voice\s+(?:live|stop)"
+    r"|\[veil\s+context\]"
     r")",
     flags=re.IGNORECASE,
 )
+
+# Tool/action step bullet lines: `● Calling veil_screenshot (ctrl+o to expand)` / `○ Explored workspace`
+_TOOL_STEP_RE = re.compile(
+    r"^[●○•]\s+(Exploring|Explored|Calling|Called|Running|Ran|Editing|Edited|Reading|Read)\b(.*)$",
+    flags=re.IGNORECASE,
+)
+_CTRL_O_EXPAND_RE = re.compile(r"\s*\(ctrl\+o\s+to\s+expand\)\s*$", flags=re.IGNORECASE)
 
 # Thinking header / indicator lines
 _THOUGHT_FOR_RE = re.compile(
@@ -93,6 +115,25 @@ _THINKING_HDR_RE = re.compile(
 )
 _THOUGHT_PREFIX_RE = re.compile(r"^(?:thought|thinking|reasoning)\s*:\s*(.+)$", flags=re.IGNORECASE)
 _USER_PREFIX_RE = re.compile(r"^(?:You|User)\s*:\s*(.+)$")
+_USER_PROMPT_GT_RE = re.compile(r"^>\s+([^/\s].*)$")
+
+_BOOTSTRAP_ACK_RE = re.compile(
+    r"^(?:understood|acknowledged|got\s+it|ready)[.!,\s]*(?:i(?:'ll|\s+will)\s+(?:keep|address|use|assist).*)?$",
+    flags=re.IGNORECASE,
+)
+
+_VERB_META: dict[str, tuple[str, str, str]] = {
+    "exploring": ("search", "running", "Explored"),
+    "explored": ("search", "done", "Explored"),
+    "calling": ("mcp", "running", "Called"),
+    "called": ("mcp", "done", "Called"),
+    "running": ("run", "running", "Ran"),
+    "ran": ("run", "done", "Ran"),
+    "editing": ("edit", "running", "Edited"),
+    "edited": ("edit", "done", "Edited"),
+    "reading": ("analyze", "running", "Read"),
+    "read": ("analyze", "done", "Read"),
+}
 
 
 def strip_ansi(text: str) -> str:
@@ -104,9 +145,13 @@ def strip_ansi(text: str) -> str:
 
 
 def is_tui_chrome(line: str) -> bool:
-    """Return True if a resolved screen line is TUI chrome (spinner, footer, banner, rule, key hint)."""
+    """Return True if a resolved screen line is TUI chrome (block art, slash menu, spinner, footer, banner)."""
     s = (line or "").strip()
     if not s:
+        return True
+    if _BLOCK_ELEMENT_RE.search(s):
+        return True
+    if _SLASH_AUTOCOMPLETE_RE.match(s):
         return True
     if _RULE_LINE_RE.match(s) or _PROMPT_ONLY_RE.match(s):
         return True
@@ -116,6 +161,16 @@ def is_tui_chrome(line: str) -> bool:
         return True
     if s.startswith(("/", "┌", "└", "├", "┤", "┬", "┴", "╭", "╰", "⎿")):
         return True
+    return False
+
+
+def _is_near_duplicate(a: str, b: str) -> bool:
+    na = " ".join(a.split())
+    nb = " ".join(b.split())
+    if na == nb:
+        return True
+    if min(len(na), len(nb)) >= 24:
+        return SequenceMatcher(None, na.lower(), nb.lower()).ratio() >= 0.92
     return False
 
 
@@ -184,8 +239,12 @@ class HiddenConPTYVoice:
         self._active_turn_id: str = ""
         self._turn_started_at: float = 0.0
         self._turn_user_text: str = ""
+        self._turn_is_bootstrap: bool = False
         self._turn_thinking_lines: list[str] = []
         self._turn_response_lines: list[str] = []
+        self._turn_steps: dict[str, dict[str, Any]] = {}
+        self._turn_steps_order: list[str] = []
+        self._turn_step_started_at: dict[str, float] = {}
         self._thinking_started_at: float | None = None
         self._thinking_ms: float = 0.0
         self._thinking_done_emitted: bool = False
@@ -203,8 +262,12 @@ class HiddenConPTYVoice:
         self._active_turn_id = ""
         self._turn_started_at = 0.0
         self._turn_user_text = ""
+        self._turn_is_bootstrap = False
         self._turn_thinking_lines = []
         self._turn_response_lines = []
+        self._turn_steps = {}
+        self._turn_steps_order = []
+        self._turn_step_started_at = {}
         self._thinking_started_at = None
         self._thinking_ms = 0.0
         self._thinking_done_emitted = False
@@ -233,7 +296,7 @@ class HiddenConPTYVoice:
                 pass
 
     def _emit_turn_event(self, payload: dict[str, Any]) -> None:
-        if self.on_turn_event is None:
+        if self.on_turn_event is None or self._turn_is_bootstrap:
             return
         try:
             self.on_turn_event(payload)
@@ -247,6 +310,7 @@ class HiddenConPTYVoice:
         self._active_turn_id = f"voice-{self._turn_seq}"
         self._turn_started_at = time.monotonic()
         self._turn_user_text = user_text
+        self._turn_is_bootstrap = "[veil context]" in (user_text or "").lower()
         self._emit_turn_event(
             {
                 "event": "turn_start",
@@ -278,34 +342,107 @@ class HiddenConPTYVoice:
             }
         )
 
+    def _record_tool_step(self, verb_raw: str, rest_raw: str) -> None:
+        """Collapse `[●○•] Calling X` -> `Called X` (and `Exploring` -> `Explored`) into ONE deduplicated step."""
+        verb_low = (verb_raw or "").strip().lower()
+        meta = _VERB_META.get(verb_low)
+        if meta is None:
+            return
+        kind, status, past_verb = meta
+        target = _CTRL_O_EXPAND_RE.sub("", rest_raw or "").strip(" :·—-")
+        norm_key = f"{kind}:{re.sub(r'\\s+', ' ', target.lower())}"
+        step_id = f"{self._active_turn_id}-step-{len(self._turn_steps_order) + 1}"
+
+        display_verb = verb_raw.strip().capitalize() if status == "running" else past_verb
+        label = f"{display_verb} {target}".strip() if target else display_verb
+
+        if norm_key not in self._turn_steps:
+            self._turn_steps_order.append(norm_key)
+            self._turn_step_started_at[norm_key] = time.monotonic()
+            step = {
+                "step_id": step_id,
+                "type": kind,
+                "kind": kind,
+                "label": label,
+                "detail": "",
+                "status": status,
+                "duration_ms": 0.0,
+            }
+            self._turn_steps[norm_key] = step
+            self._emit_turn_event({"event": "step_start", "turn_id": self._active_turn_id, **step})
+            if status == "done":
+                self._emit_turn_event({"event": "step_done", "turn_id": self._active_turn_id, **step})
+            return
+
+        step = self._turn_steps[norm_key]
+        if status == "done" and step["status"] != "done":
+            t0 = self._turn_step_started_at.get(norm_key)
+            dur = round((time.monotonic() - t0) * 1000.0, 1) if t0 else 0.0
+            step["status"] = "done"
+            step["label"] = label
+            step["duration_ms"] = dur
+            self._emit_turn_event({"event": "step_done", "turn_id": self._active_turn_id, **step})
+
     def _append_dedup_line(self, bucket: list[str], line: str, event_name: str) -> None:
-        """Append or extend a line in `bucket` without duplicating repainted screen lines."""
+        """Append or extend a line in `bucket` without duplicating near-identical repainted screen lines."""
         clean = line.strip()
         if not clean:
             return
-        # Exact match or already contained as a prefix of a previously emitted line -> repaint noise
-        for existing in bucket:
-            if clean == existing or existing.startswith(clean):
-                return
-        # Streaming growth on the current line (e.g. "Hello" -> "Hello, how can I help?")
-        if bucket and clean.startswith(bucket[-1]):
+        # Streaming growth on the current tail line (e.g. "Hello" -> "Hello, how can I help?")
+        if bucket and clean.startswith(bucket[-1]) and clean != bucket[-1]:
             delta = clean[len(bucket[-1]) :]
             bucket[-1] = clean
             if delta:
                 self._emit_turn_event({"event": event_name, "turn_id": self._active_turn_id, "text": delta})
             return
-        # New distinct line
+        for existing in bucket:
+            if clean == existing or existing.startswith(clean) or _is_near_duplicate(clean, existing):
+                return
         prefix = "\n" if bucket else ""
         bucket.append(clean)
         self._emit_turn_event({"event": event_name, "turn_id": self._active_turn_id, "text": prefix + clean})
 
+    def _start_user_turn(self, body: str, raw_line: str) -> None:
+        clean_body = (body or "").strip()
+        if not clean_body or clean_body.startswith("/"):
+            return
+        if "[veil context]" in clean_body.lower():
+            self.finalize_turn()
+            self._seen_screen_lines.add(raw_line)
+            self._turn_is_bootstrap = True
+            return
+        if clean_body in self._seen_user_lines:
+            return
+        self.finalize_turn()
+        self._seen_user_lines.add(clean_body)
+        self._seen_screen_lines.add(raw_line)
+        self._ensure_turn_started(user_text=clean_body)
+        if self.on_transcript:
+            try:
+                self.on_transcript("user", clean_body)
+            except Exception:
+                pass
+
     def finalize_turn(self, *, aborted: bool = False) -> dict[str, Any] | None:
         """Finalize the active voice turn once, emitting `turn_done` and ONE clean `on_transcript` call."""
         if not self._active_turn_id:
+            self._turn_is_bootstrap = False
             return None
         full_text = "\n".join(self._turn_response_lines).strip()
         thinking_text = "\n".join(self._turn_thinking_lines).strip()
-        if not full_text and not thinking_text:
+        steps = [self._turn_steps[k] for k in self._turn_steps_order if k in self._turn_steps]
+
+        for ln in self._turn_response_lines:
+            self._seen_screen_lines.add(ln)
+        for ln in self._turn_thinking_lines:
+            self._seen_screen_lines.add(ln)
+
+        # Suppress internal [Veil Context] bootstrap turns & one-line bootstrap acks when no user prompt ran
+        if self._turn_is_bootstrap or (not self._turn_user_text and full_text and _BOOTSTRAP_ACK_RE.match(full_text)):
+            self._reset_turn_buffers()
+            return None
+
+        if not full_text and not thinking_text and not steps:
             self._reset_turn_buffers()
             return None
 
@@ -314,19 +451,13 @@ class HiddenConPTYVoice:
         turn_id = self._active_turn_id
         thinking_ms = round(self._thinking_ms, 1)
 
-        # Remember finalized lines so subsequent screen repaints after hangup never re-emit them
-        for ln in self._turn_response_lines:
-            self._seen_screen_lines.add(ln)
-        for ln in self._turn_thinking_lines:
-            self._seen_screen_lines.add(ln)
-
         payload = {
             "event": "turn_done",
             "turn_id": turn_id,
             "full_text": full_text,
             "thinking_text": thinking_text,
             "thinking_ms": thinking_ms,
-            "steps": [],
+            "steps": steps,
             "file_changes": [],
             "duration_ms": dur_ms,
             "aborted": bool(aborted),
@@ -350,7 +481,6 @@ class HiddenConPTYVoice:
         try:
             self._stream.feed(chunk)
         except Exception:
-            # Fallback if a malformed control sequence confuses pyte
             self._stream.feed(strip_ansi(chunk))
 
         raw_rows = [row.rstrip() for row in self._screen.display]
@@ -383,7 +513,6 @@ class HiddenConPTYVoice:
                     self._approval_pending = True
                     threading.Thread(target=self._resolve_approval, args=(cleaned_row,), daemon=True).start()
 
-        # Keep a rolling tail of recent non-empty cleaned lines for diagnostics
         for raw_row in raw_rows:
             c = _ORPHAN_CSI_RE.sub("", raw_row).strip()
             if c and (not self._lines or self._lines[-1] != c):
@@ -392,13 +521,12 @@ class HiddenConPTYVoice:
         if not self._live_active:
             return
 
-        # Pass 2: separate thinking vs clean assistant response with full TUI chrome stripping & deduplication
+        # Pass 2: user prompts (`> ...`), tool steps (`●`/`○`), thinking, and deduplicated assistant prose
         in_thinking = False
         for raw_row in raw_rows:
             no_csi = _ORPHAN_CSI_RE.sub("", raw_row)
             stripped = no_csi.strip()
             if not stripped:
-                # A blank line ends an indented thinking block
                 in_thinking = False
                 continue
 
@@ -408,24 +536,31 @@ class HiddenConPTYVoice:
             if is_tui_chrome(stripped):
                 continue
 
-            # Explicit user transcript line (e.g. "You: What's the weather?")
+            # 1. `> <user prompt>` lines (excluding `> /slash` which is already filtered by is_tui_chrome)
+            gtm = _USER_PROMPT_GT_RE.match(stripped)
+            if gtm:
+                in_thinking = False
+                self._start_user_turn(gtm.group(1), stripped)
+                continue
+
+            # 2. Explicit `You: ...` / `User: ...` lines
             um = _USER_PREFIX_RE.match(stripped)
             if um:
                 in_thinking = False
-                body = um.group(1).strip()
-                if body and not body.startswith("/") and body not in self._seen_user_lines:
-                    self.finalize_turn()
-                    self._seen_user_lines.add(body)
-                    self._seen_screen_lines.add(stripped)
-                    self._ensure_turn_started(user_text=body)
-                    if self.on_transcript:
-                        try:
-                            self.on_transcript("user", body)
-                        except Exception:
-                            pass
+                self._start_user_turn(um.group(1), stripped)
                 continue
 
-            # Thinking header: "▸ Thought for 3s" or "▸ Thought for 2.4s · ..."
+            # 3. Tool/action bullet lines (`● Calling ... (ctrl+o to expand)`, `○ Explored ...`)
+            tsm = _TOOL_STEP_RE.match(stripped)
+            if tsm:
+                in_thinking = False
+                self._ensure_turn_started()
+                self._close_thinking_if_open()
+                self._record_tool_step(tsm.group(1), tsm.group(2))
+                self._seen_screen_lines.add(stripped)
+                continue
+
+            # 4. Thinking header: "▸ Thought for 3s"
             tm = _THOUGHT_FOR_RE.match(stripped)
             if tm:
                 in_thinking = True
@@ -440,7 +575,7 @@ class HiddenConPTYVoice:
                     self._append_dedup_line(self._turn_thinking_lines, trailing, "thinking_delta")
                 continue
 
-            # Active thinking header: "▾ Thinking..."
+            # 5. Active thinking header: "▾ Thinking..."
             thm = _THINKING_HDR_RE.match(stripped)
             if thm:
                 in_thinking = True
@@ -452,7 +587,7 @@ class HiddenConPTYVoice:
                     self._append_dedup_line(self._turn_thinking_lines, trailing, "thinking_delta")
                 continue
 
-            # Explicit "Thought: ..." / "Reasoning: ..." line
+            # 6. Explicit "Thought: ..." / "Reasoning: ..." line
             pm = _THOUGHT_PREFIX_RE.match(stripped)
             if pm:
                 in_thinking = True
@@ -462,7 +597,7 @@ class HiddenConPTYVoice:
                 self._append_dedup_line(self._turn_thinking_lines, pm.group(1).strip(), "thinking_delta")
                 continue
 
-            # Indented continuation of a thinking block
+            # 7. Indented continuation of a thinking block
             is_indented = no_csi.startswith(("  ", "\t", "│ ", "▎ "))
             if in_thinking and is_indented:
                 self._ensure_turn_started()
@@ -471,8 +606,10 @@ class HiddenConPTYVoice:
                     self._append_dedup_line(self._turn_thinking_lines, clean_thought, "thinking_delta")
                 continue
 
-            # Otherwise, this is clean assistant response prose (never re-emit a known thought line as prose)
+            # 8. Clean assistant response prose
             if stripped in self._turn_thinking_lines:
+                continue
+            if any(_is_near_duplicate(stripped, seen) for seen in self._seen_screen_lines):
                 continue
             in_thinking = False
             self._ensure_turn_started()
@@ -583,7 +720,6 @@ class HiddenConPTYVoice:
         if not self._ready_evt.is_set():
             self._ready_evt.wait(timeout=max(1.0, float(ready_timeout)))
 
-        # Snapshot pre-live banner lines so they never get treated as live assistant responses
         for row in self._screen.display:
             s = _ORPHAN_CSI_RE.sub("", row).strip()
             if s:
@@ -629,7 +765,7 @@ class HiddenConPTYVoice:
         }
 
     def stop_live_voice(self, *, close_process: bool = False) -> None:
-        """Stop live voice cleanly (`/voice stop`) and re-park or terminate with zero orphans."""
+        """Stop live voice cleanly (`/voice stop`) and finalize any open voice turn with zero orphans."""
         if self.is_running and self._live_active:
             try:
                 if self._provider == "antigravity":

@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
+import os
+import secrets
 import subprocess
 import sys
 import threading
@@ -20,8 +23,14 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .. import __version__
-from ..call_agent import CallVeilClient, decode_audio_to_wav16k, ensure_callveil_credentials, synthesize_mp3_bytes
-from ..config import VeilConfig, normalize_display_mode, normalize_permission_mode, save_profile_md
+from ..call_agent import (
+    CallVeilClient,
+    decode_audio_to_wav16k,
+    ensure_callveil_credentials,
+    get_pairing_info,
+    synthesize_mp3_bytes,
+)
+from ..config import VeilConfig, default_config_dir, normalize_display_mode, normalize_permission_mode, save_profile_md
 from ..connectors.antigravity import find_agy_cli
 from ..connectors.claude_cli import find_claude_cli
 from ..connectors.cli_setup import launch_cli_install_and_login
@@ -31,6 +40,7 @@ from ..connectors.router import AgentRouter, ExecutionResult
 from ..history import ActivityStore
 from ..plugins import PluginStore
 from ..resources import find_brand_icon
+from ..server import LocalUnifiedServer
 from ..updater import (
     DEFAULT_UPDATE_MANIFEST_URL,
     can_use_patch,
@@ -94,6 +104,76 @@ class _Bridge(QObject):
     models_loaded = Signal(object)
     pty_transcript = Signal(str, str)
     callveil_control_action = Signal(str)
+    local_ws_ui_action = Signal(str, object)
+
+
+def resolve_annotate_target_shapes(
+    params: dict[str, Any],
+    *,
+    monitor_index: int,
+    locate_fn,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+    """Resolve top-level or per-shape `target_text` into exact physical pixel shapes (`<=3px` OCR+UIA)."""
+    top_text = str(params.get("target_text") or "").strip()
+    raw_shapes = [dict(s) for s in (params.get("shapes") or []) if isinstance(s, dict)]
+    if top_text and not raw_shapes:
+        raw_shapes = [
+            {
+                "type": str(params.get("type") or params.get("shape") or "circle").strip().lower() or "circle",
+                "target_text": top_text,
+                "label": str(params.get("label") or "").strip(),
+                "color": str(params.get("color") or "#38BDF8"),
+                "width": int(params.get("width") or 3),
+            }
+        ]
+    elif top_text:
+        for s in raw_shapes:
+            if not s.get("target_text") and "x" not in s and "x1" not in s:
+                s["target_text"] = top_text
+
+    resolved: list[dict[str, Any]] = []
+    matched: list[dict[str, Any]] = []
+    cache: dict[str, dict[str, Any] | None] = {}
+
+    for s in raw_shapes:
+        stxt = str(s.get("target_text") or "").strip()
+        if not stxt:
+            resolved.append(s)
+            continue
+        if stxt not in cache:
+            cache[stxt] = locate_fn(stxt, monitor_index=monitor_index)
+        hit = cache[stxt]
+        if hit is None:
+            return [], matched, f"Could not locate text {stxt!r} on Display {monitor_index}."
+        matched.append(hit)
+        x = float(hit["x"])
+        y = float(hit["y"])
+        w = float(hit["w"])
+        h = float(hit["h"])
+        cx = float(hit["cx"])
+        cy = float(hit["cy"])
+        kind = str(s.get("type") or s.get("shape") or "circle").strip().lower()
+        item = dict(s)
+        item["type"] = kind
+        item["coord_space"] = "pixel"
+        if kind == "rect":
+            item["x"] = x - 4.0
+            item["y"] = y - 4.0
+            item["w"] = max(8.0, w + 8.0)
+            item["h"] = max(8.0, h + 8.0)
+        elif kind == "arrow":
+            item["x2"] = cx
+            item["y2"] = cy
+            item["x1"] = float(s["x1"]) if "x1" in s else cx - 72.0
+            item["y1"] = float(s["y1"]) if "y1" in s else max(12.0, y - 56.0)
+        else:
+            item["x"] = cx
+            item["y"] = cy
+            if "r" not in s and "radius" not in s and kind not in {"dot", "pointer"}:
+                item["r"] = round(max(18.0, math.hypot(w, h) * 0.55), 1)
+        resolved.append(item)
+
+    return resolved, matched, None
 
 
 def _create_tray_icon() -> QIcon:
@@ -286,9 +366,14 @@ class VeilApplication:
             get_pc_state=self._callveil_pc_state,
         )
         self.router.callveil = self.callveil
+        self.local_server = LocalUnifiedServer(
+            get_state=self._build_local_server_state,
+            handle_action=self._handle_local_server_action,
+        )
 
         if warmup:
             self._start_mcp_bridge()
+            self._start_local_server()
             self.callveil.start()
             if self.config.local_voice_enabled:
                 self._ensure_local_voice()
@@ -457,15 +542,30 @@ class VeilApplication:
 
         if method == "annotate":
             op = str(params.get("operation") or "draw").strip().lower()
-            shapes = params.get("shapes") or []
             ttl_ms = int(params.get("ttl_ms") if params.get("ttl_ms") is not None else DEFAULT_TTL_MS)
             mon = int(params.get("monitor") or self.config.target_monitor or 1)
-            cspace = str(params.get("coord_space") or "pixel").strip().lower()
+            cspace = str(params.get("coord_space") or "norm").strip().lower()
+            shapes = params.get("shapes") or []
+            matched_bboxes: list[dict[str, Any]] = []
+            if op != "clear" and (params.get("target_text") or any(isinstance(s, dict) and s.get("target_text") for s in shapes)):
+                shapes, matched_bboxes, err = resolve_annotate_target_shapes(
+                    params,
+                    monitor_index=mon,
+                    locate_fn=lambda q, monitor_index=mon: self.router.screen.locate_text_on_monitor(
+                        q, monitor_index=monitor_index, uia=self.router.uia
+                    ),
+                )
+                if err:
+                    return {"ok": False, "error": err}
             evt = threading.Event()
             box: list[dict[str, Any]] = [{}]
             self._safe_emit(self.bridge.request_annotate, op, shapes, ttl_ms, mon, cspace, evt, box)
             evt.wait(timeout=5.0)
-            return box[0] or {"ok": False, "error": "Annotation overlay timed out."}
+            res = dict(box[0] or {"ok": False, "error": "Annotation overlay timed out."})
+            if matched_bboxes:
+                res["matched_bbox"] = matched_bboxes[0]
+                res["matched_bboxes"] = matched_bboxes
+            return res
 
         if method == "cdp_eval":
             act = str(params.get("action") or "dom").lower()
@@ -574,6 +674,7 @@ class VeilApplication:
         self.bridge.models_loaded.connect(self._on_models_loaded)
         self.bridge.pty_transcript.connect(self._on_pty_transcript)
         self.bridge.callveil_control_action.connect(self._handle_callveil_control_on_main_thread)
+        self.bridge.local_ws_ui_action.connect(self._handle_local_ws_ui_action)
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(self._app_icon, self.qt_app)
@@ -638,6 +739,7 @@ class VeilApplication:
             self.bar.show_reply("Meeting stealth toggle could not be verified by Windows.")
         else:
             self.bar.show_reply("Meeting stealth ON." if self.config.stealth_capture else "Meeting stealth OFF.")
+        self._broadcast_local_state()
 
     def toggle_display_access(self) -> None:
         """Hard kill switch between Hybrid (on-demand display tools) and Off (hard-blocked in MCP bridge)."""
@@ -675,6 +777,7 @@ class VeilApplication:
         self.dashboard.set_thread_messages(list(self.router.history), self.router.active_conversation_id)
         self.bar.set_model_state(self.config.provider, self.config.model, self.config.thinking_effort)
         self._sync_voice_ui()
+        self._broadcast_local_state()
 
     def _sync_voice_ui(self) -> None:
         mic_live = bool(self.pty_voice.is_live or (self.mic is not None and self.mic.is_running))
@@ -682,6 +785,7 @@ class VeilApplication:
         self.bar.set_tts_state(sound_on)
         self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not sound_on))
         self.dashboard.set_voice_state(mic_live, sound_on)
+        self._broadcast_local_state()
 
     def toggle_sound(self) -> None:
         """Toggle Sound ON (two-way live voice) vs OFF (one-way 1s-silence auto-submit subtitles only)."""
@@ -743,13 +847,19 @@ class VeilApplication:
             return
         if not self.router.active_conversation_id:
             self.router.active_conversation_id = self.router.conversations.create_conversation(
-                provider=self.config.provider, title=clean[:52]
+                provider=self.config.provider,
+                title="",
+                workspace_path=self.config.workspace_dir,
+                model=self.config.model,
+                effort=self.config.thinking_effort,
+                permission_mode=self.config.permission_mode,
             )
         self.router.conversations.append_turn(
             self.router.active_conversation_id,
             role,
             clean,
             provider=self.config.provider,
+            model=self.config.model,
             redact=self.config.redact_pii_in_history,
         )
         self.router.history.append({"role": role, "content": clean})
@@ -777,11 +887,14 @@ class VeilApplication:
         if not isinstance(evt, dict):
             return
         self.dashboard.on_turn_event(evt)
+        if getattr(self, "local_server", None) is not None and self.local_server.is_running:
+            self.local_server.broadcast_turn_event(evt)
         if evt.get("event") == "turn_done":
             self.dashboard.set_threads(
                 self.router.conversations.list_conversations(),
                 self.router.active_conversation_id,
             )
+            self._broadcast_local_state()
 
     def _refresh_workspace_models(self) -> None:
         def _bg():
@@ -1417,6 +1530,280 @@ class VeilApplication:
             "busy": self._busy,
         }
 
+    def _start_local_server(self) -> None:
+        try:
+            port = self.local_server.start()
+            if port > 0:
+                info_path = default_config_dir() / "local_server.json"
+                info_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = info_path.with_suffix(f".{os.getpid()}.tmp")
+                tmp.write_text(
+                    json.dumps(
+                        {
+                            "host": self.local_server.host,
+                            "port": port,
+                            "url": self.local_server.http_url,
+                            "ws_url": self.local_server.ws_url,
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                os.replace(tmp, info_path)
+        except Exception:
+            pass
+
+    def _broadcast_local_state(self) -> None:
+        srv = getattr(self, "local_server", None)
+        if srv is not None and srv.is_running:
+            srv.broadcast_state()
+
+    def _build_local_server_state(self) -> dict[str, Any]:
+        active_id = self.router.active_conversation_id
+        active_conv = None
+        if active_id:
+            active_conv = {
+                "id": active_id,
+                "meta": self.router.conversations.get_meta(active_id),
+                "messages": self.router.conversations.load_messages(active_id),
+            }
+        return {
+            "conversations": self.router.conversations.list_conversations(),
+            "active_conversation_id": active_id,
+            "active_conversation": active_conv,
+            "provider": self.config.provider,
+            "model": self.config.model,
+            "effort": self.config.thinking_effort,
+            "permission_mode": self.config.permission_mode,
+            "display_mode": "hybrid" if self.config.display_access_enabled else "off",
+            "display_access_enabled": self.config.display_access_enabled,
+            "stealth": bool(self.config.stealth_capture),
+            "agent_name": self.config.agent_name,
+            "workspace_dir": self.config.workspace_dir,
+            "busy": bool(self._busy),
+            "voice_state": {
+                "mic_active": bool(self.pty_voice.is_live or (self.mic is not None and self.mic.is_running)),
+                "pty_live": bool(self.pty_voice.is_live),
+                "sound_enabled": bool(self.config.sound_enabled),
+                "cli_voice": self.config.cli_voice,
+                "meet_active": bool(self.config.listen_meeting_audio),
+            },
+            "pairing_info": get_pairing_info(self.config),
+        }
+
+    def _handle_local_server_action(self, action: str, msg: dict[str, Any]) -> dict[str, Any]:
+        act = (action or "").strip()
+        if act == "send_message":
+            text = str(msg.get("text") or msg.get("message") or "").strip()
+            if not text:
+                raise ValueError("Message text cannot be empty.")
+            if self._busy:
+                raise RuntimeError("Veil is currently busy running a turn.")
+            self._safe_emit(self.bridge.local_ws_ui_action, "send_message", {"text": text})
+            return {"accepted": True}
+
+        if act == "new_chat":
+            self.router.reset_session()
+            self._safe_emit(self.bridge.local_ws_ui_action, "new_chat_ui", {})
+            self._broadcast_local_state()
+            return {"active_conversation_id": ""}
+
+        if act == "select_chat":
+            cid = str(msg.get("conversation_id") or msg.get("id") or "").strip()
+            if not cid:
+                raise ValueError("Missing conversation_id.")
+            meta = self.router.conversations.get_meta(cid)
+            if meta:
+                ws = str(meta.get("workspace_path") or meta.get("workspace_dir") or "").strip()
+                if ws:
+                    self.config.workspace_dir = ws
+                if meta.get("provider"):
+                    self.config.provider = str(meta["provider"])
+                if meta.get("model"):
+                    self.config.model = str(meta["model"])
+                if meta.get("effort"):
+                    self.config.thinking_effort = str(meta["effort"])
+                if meta.get("permission_mode"):
+                    self.config.permission_mode = normalize_permission_mode(str(meta["permission_mode"]))
+                self.router.update_config(self.config)
+            msgs = self.router.switch_conversation(cid)
+            self._safe_emit(self.bridge.local_ws_ui_action, "sync_selected_ui", {"cid": cid, "msgs": msgs})
+            self._broadcast_local_state()
+            return {"active_conversation_id": cid, "messages": msgs}
+
+        if act == "rename_chat":
+            cid = str(msg.get("conversation_id") or msg.get("id") or "").strip()
+            title = str(msg.get("title") or "").strip()
+            ok = self.router.conversations.rename_conversation(cid, title)
+            self._safe_emit(self.bridge.local_ws_ui_action, "sync_ui", {})
+            self._broadcast_local_state()
+            return {"renamed": ok}
+
+        if act == "delete_chat":
+            cid = str(msg.get("conversation_id") or msg.get("id") or "").strip()
+            ok = self.router.conversations.delete_conversation(cid)
+            if self.router.active_conversation_id == cid:
+                self.router.reset_session()
+            self._safe_emit(self.bridge.local_ws_ui_action, "sync_ui", {})
+            self._broadcast_local_state()
+            return {"deleted": ok}
+
+        if act == "stop_turn":
+            self.router.cancel_active()
+            self._busy = False
+            self._safe_emit(self.bridge.local_ws_ui_action, "stop_turn_ui", {})
+            self._broadcast_local_state()
+            return {"stopped": True}
+
+        if act == "set_provider":
+            if "provider" in msg and str(msg.get("provider") or "").strip():
+                self.config.provider = str(msg["provider"]).strip()
+            if "model" in msg and isinstance(msg.get("model"), str):
+                self.config.model = msg["model"].strip()
+            if "effort" in msg and str(msg.get("effort") or "").strip():
+                self.config.thinking_effort = str(msg["effort"]).strip().lower()
+            self.config.save()
+            self.router.update_config(self.config)
+            self._sync_pty_voice_config()
+            self._push_callveil_state()
+            self._safe_emit(self.bridge.local_ws_ui_action, "sync_ui", {})
+            self._broadcast_local_state()
+            return {
+                "provider": self.config.provider,
+                "model": self.config.model,
+                "effort": self.config.thinking_effort,
+            }
+
+        if act == "set_permission":
+            pm = normalize_permission_mode(str(msg.get("permission_mode") or msg.get("mode") or "auto"))
+            self.config.permission_mode = pm
+            self.config.confirm_risky_actions = pm != "bypass"
+            self.config.save()
+            self.router.update_config(self.config)
+            self._sync_pty_voice_config()
+            self._push_callveil_state()
+            self._safe_emit(self.bridge.local_ws_ui_action, "sync_ui", {})
+            self._broadcast_local_state()
+            return {"permission_mode": pm}
+
+        if act == "set_display_mode":
+            raw_dm = str(msg.get("display_mode") or msg.get("mode") or "").strip().lower()
+            if not raw_dm and "enabled" in msg:
+                raw_dm = "hybrid" if bool(msg.get("enabled")) else "off"
+            dm = normalize_display_mode(raw_dm or "hybrid")
+            self.config.execution_mode = dm
+            self.config.save()
+            if dm == "off":
+                self.router.cancel_active()
+            self._push_callveil_state()
+            self._safe_emit(self.bridge.local_ws_ui_action, "display_ui", {"mode": dm})
+            self._broadcast_local_state()
+            return {"display_mode": dm}
+
+        if act == "toggle_mic":
+            self._safe_emit(self.bridge.local_ws_ui_action, "toggle_mic", {})
+            return {"toggled": True}
+
+        if act == "toggle_sound":
+            self._safe_emit(self.bridge.local_ws_ui_action, "toggle_sound", {})
+            return {"toggled": True}
+
+        if act == "toggle_stealth":
+            self._safe_emit(self.bridge.local_ws_ui_action, "toggle_stealth", {})
+            return {"toggled": True}
+
+        if act == "approve_action":
+            req_id = str(msg.get("approval_id") or msg.get("id") or "")
+            approved = bool(msg.get("approved", False))
+            resolved = self.local_server.resolve_approval(req_id, approved)
+            return {"resolved": resolved}
+
+        if act == "update_settings":
+            patch = msg.get("settings") if isinstance(msg.get("settings"), dict) else msg
+            editable = {
+                "agent_name",
+                "workspace_dir",
+                "provider",
+                "model",
+                "thinking_effort",
+                "permission_mode",
+                "execution_mode",
+                "ui_style",
+                "bar_style",
+                "cli_voice",
+                "sound_enabled",
+                "show_subtitles",
+                "conversation_steps_mode",
+                "personal_context",
+                "profile_first_name",
+                "profile_last_name",
+                "profile_email",
+                "profile_phone",
+            }
+            for k, v in patch.items():
+                if k not in editable or not hasattr(self.config, k):
+                    continue
+                if k == "permission_mode":
+                    self.config.permission_mode = normalize_permission_mode(str(v))
+                    self.config.confirm_risky_actions = self.config.permission_mode != "bypass"
+                elif k == "execution_mode":
+                    self.config.execution_mode = normalize_display_mode(str(v))
+                else:
+                    setattr(self.config, k, v)
+            if "personal_context" in patch:
+                save_profile_md(self.config.personal_context)
+            self.config.save()
+            self.router.update_config(self.config)
+            self._sync_pty_voice_config()
+            self._push_callveil_state()
+            self._safe_emit(self.bridge.local_ws_ui_action, "apply_settings_ui", {})
+            self._broadcast_local_state()
+            return {"updated": True}
+
+        raise ValueError(f"Unsupported local WebSocket action: {act!r}")
+
+    def _handle_local_ws_ui_action(self, kind: str, payload: Any) -> None:
+        data = payload if isinstance(payload, dict) else {}
+        if kind == "send_message":
+            self._run_text_command(str(data.get("text") or ""))
+        elif kind == "new_chat_ui":
+            self._sync_workspace_ui()
+            self.dashboard.set_thread_messages([], "")
+        elif kind == "sync_selected_ui":
+            cid = str(data.get("cid") or "")
+            msgs = data.get("msgs") if isinstance(data.get("msgs"), list) else []
+            self.dashboard.set_threads(self.router.conversations.list_conversations(), cid)
+            self.dashboard.set_thread_messages(msgs, cid)
+        elif kind == "stop_turn_ui":
+            self.annotate_overlay.clear()
+            self.bar.set_thinking(False, "")
+            self.dashboard.set_busy(False, "")
+            self.bar.show_reply("Stopped.")
+        elif kind == "display_ui":
+            if data.get("mode") == "off":
+                self.overlay.hide()
+                self.annotate_overlay.clear()
+            self._sync_display_access_ui()
+            self._sync_workspace_ui()
+        elif kind == "toggle_mic":
+            self.toggle_voice()
+        elif kind == "toggle_sound":
+            self.toggle_sound()
+        elif kind == "toggle_stealth":
+            self.toggle_stealth()
+        elif kind == "apply_settings_ui":
+            self.bar.set_agent_name(self.config.agent_name)
+            self.dashboard.set_agent_name(self.config.agent_name)
+            self.dashboard.set_ui_style(self.config.ui_style)
+            self.meet_win.set_agent_name(self.config.agent_name)
+            self.bar.set_bar_style(self.config.bar_style)
+            self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not self.config.sound_enabled))
+            self._sync_display_access_ui()
+            self._sync_workspace_ui()
+        elif kind == "sync_ui":
+            self._sync_display_access_ui()
+            self._sync_workspace_ui()
+
     def _confirm_from_worker(self, description: str, timeout: float = 120.0) -> bool:
         if getattr(self, "_shutting_down", False):
             return False
@@ -1424,9 +1811,13 @@ class VeilApplication:
         box = [False]
         self._pending_approval_events.add(evt)
         cv_req_id = ""
+        ws_req_id = ""
         try:
             if self.config.away_phone_alerts and self.config.callveil_enabled:
                 cv_req_id = self.callveil.send_approval_request(description, evt, box)
+            if getattr(self, "local_server", None) is not None and self.local_server.is_running:
+                ws_req_id = secrets.token_hex(6)
+                self.local_server.register_approval(ws_req_id, evt, box, description)
             self._safe_emit(self.bridge.request_approval, description, evt, box)
             evt.wait(timeout=max(1.0, float(timeout)))
             evt.set()
@@ -1434,6 +1825,8 @@ class VeilApplication:
         finally:
             if cv_req_id:
                 self.callveil.clear_approval_request(cv_req_id)
+            if ws_req_id and getattr(self, "local_server", None) is not None:
+                self.local_server.clear_approval(ws_req_id)
             self._pending_approval_events.discard(evt)
 
     def _handle_annotate_on_main_thread(
@@ -1531,6 +1924,11 @@ class VeilApplication:
             evt.set()
         if self._mcp_bridge is not None:
             self._mcp_bridge.stop()
+        if getattr(self, "local_server", None) is not None:
+            try:
+                self.local_server.stop()
+            except Exception:
+                pass
         try:
             self.annotate_overlay.clear()
         except Exception:

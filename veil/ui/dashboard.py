@@ -440,7 +440,10 @@ class DashboardDialog(QWidget):
         else:
             self.showMaximized()
         if self._page_ready:
-            self.view.page().runJavaScript(f"setWindowMaximized({json.dumps(self.isMaximized())})")
+            is_max = json.dumps(self.isMaximized())
+            self.view.page().runJavaScript(
+                f"if (typeof window.setWindowMaximized === 'function') window.setWindowMaximized({is_max});"
+            )
 
     def _on_ready(self) -> None:
         self._page_ready = True

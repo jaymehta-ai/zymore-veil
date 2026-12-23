@@ -23,6 +23,7 @@ dependencies = [
     "pywebpush>=2.0.0",
     "dxcam>=0.3.0",
     "websockets>=12.0",
+    "winocr>=0.0.15; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

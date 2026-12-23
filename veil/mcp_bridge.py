@@ -59,7 +59,14 @@ class MCPBridgeServer:
                     return
                 auth = self.headers.get("Authorization", "")
                 if not secrets.compare_digest(auth, f"Bearer {bridge._token}"):
+                    try:
+                        rem = min(int(self.headers.get("Content-Length", "0") or 0), 65536)
+                        if rem > 0:
+                            self.rfile.read(rem)
+                    except Exception:
+                        pass
                     self.send_response(401)
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 try:

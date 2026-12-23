@@ -120,14 +120,18 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Draw or clear stealth click-through visual guidance overlays on screen "
             "(circle, rect, arrow, dot, label; invisible to screen shares). "
-            "Coordinates default to exact physical pixels matching veil_screenshot width x height "
-            "(prefer veil_ui_controls rect/center when marking UI elements/text, or pass coord_space='norm' for 0..1000 normalized coords)."
+            "Pass target_text to snap directly onto visible on-screen text via Windows OCR + UIA (<=3px precision), "
+            "or provide coordinates (coord_space defaults to 'norm' 0..1000 across target monitor; pass 'pixel' for physical pixels)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "operation": {"type": "string", "enum": ["draw", "clear"]},
-                "coord_space": {"type": "string", "enum": ["pixel", "norm"], "default": "pixel"},
+                "operation": {"type": "string", "enum": ["draw", "clear"], "default": "draw"},
+                "target_text": {
+                    "type": "string",
+                    "description": "Visible text/label on screen to locate via Windows OCR + UIA and highlight accurately.",
+                },
+                "coord_space": {"type": "string", "enum": ["norm", "pixel"], "default": "norm"},
                 "ttl_ms": {"type": "integer", "description": "Auto-fade duration in ms (default 6000; 0 to persist)."},
                 "monitor": {"type": "integer", "description": "1-based monitor index (default active monitor)."},
                 "shapes": {
@@ -136,6 +140,7 @@ TOOLS: list[dict[str, Any]] = [
                         "type": "object",
                         "properties": {
                             "type": {"type": "string", "enum": ["circle", "rect", "arrow", "dot", "pointer", "label"]},
+                            "target_text": {"type": "string"},
                             "x": {"type": "number"},
                             "y": {"type": "number"},
                             "r": {"type": "number"},
@@ -154,7 +159,7 @@ TOOLS: list[dict[str, Any]] = [
                     },
                 },
             },
-            "required": ["operation"],
+            "required": [],
         },
     },
     {

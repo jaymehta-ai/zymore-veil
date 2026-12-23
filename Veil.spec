@@ -25,6 +25,7 @@ hiddenimports = [
     "pywebpush",
     "py_vapid",
     "dxcam",
+    "winocr",
     "faster_whisper",
     "kokoro_onnx",
     "edge_tts",

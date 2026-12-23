@@ -463,3 +463,168 @@ class ScreenCapture:
                 except Exception:
                     pass
             self._cameras.clear()
+
+    def locate_text_on_monitor(
+        self,
+        target_text: str,
+        *,
+        monitor_index: int = 1,
+        uia: Any | None = None,
+    ) -> dict[str, Any] | None:
+        """Locate `target_text` on `monitor_index` via Windows OCR (`winocr` / `rapidocr`) with UIA fallback."""
+        query = (target_text or "").strip()
+        if not query:
+            return None
+        try:
+            arr, disp, _ = self.grab_array(monitor_index=monitor_index)
+            hit = find_text_bbox_in_image(arr, query, origin_x=disp.left, origin_y=disp.top)
+            if hit is not None:
+                return hit
+        except Exception:
+            pass
+
+        if uia is not None and hasattr(uia, "find_control"):
+            try:
+                ctrl = uia.find_control(query)
+                if ctrl is not None and getattr(ctrl, "width", 0) > 0 and getattr(ctrl, "height", 0) > 0:
+                    x, y, w, h = int(ctrl.x), int(ctrl.y), int(ctrl.width), int(ctrl.height)
+                    return {
+                        "x": x,
+                        "y": y,
+                        "w": w,
+                        "h": h,
+                        "cx": round(x + w / 2.0, 1),
+                        "cy": round(y + h / 2.0, 1),
+                        "text": str(getattr(ctrl, "name", "") or query),
+                        "source": "uia",
+                    }
+            except Exception:
+                pass
+        return None
+
+
+def _norm_ocr_token(s: str) -> str:
+    return (s or "").strip().strip(".,;:!?\"'()[]{}<>").lower()
+
+
+def find_text_bbox_in_image(
+    img_or_arr: Any,
+    target_text: str,
+    *,
+    origin_x: int = 0,
+    origin_y: int = 0,
+) -> dict[str, Any] | None:
+    """Run Windows OCR (`winocr` -> `rapidocr` fallback) on an RGB image/array and return physical pixel bbox."""
+    query = " ".join((target_text or "").strip().split())
+    if not query:
+        return None
+
+    if isinstance(img_or_arr, Image.Image):
+        pil_img = img_or_arr.convert("RGB")
+    else:
+        pil_img = Image.fromarray(np.asarray(img_or_arr, dtype=np.uint8), mode="RGB")
+
+    q_low = query.lower()
+    q_tokens = [t for t in (_norm_ocr_token(w) for w in query.split()) if t]
+    if not q_tokens:
+        q_tokens = [q_low]
+
+    best: tuple[int, dict[str, Any]] | None = None
+
+    # 1. Primary: in-process Windows.Media.Ocr via winocr (~15ms, native word bounding rects)
+    try:
+        import winocr
+
+        ocr_res = winocr.recognize_pil_sync(pil_img, "en")
+        lines = ocr_res.get("lines") if isinstance(ocr_res, dict) else []
+        for ln in lines or []:
+            if not isinstance(ln, dict):
+                continue
+            words = [w for w in (ln.get("words") or []) if isinstance(w, dict) and isinstance(w.get("bounding_rect"), dict)]
+            if not words:
+                continue
+            w_norms = [_norm_ocr_token(str(w.get("text") or "")) for w in words]
+            n_q = len(q_tokens)
+
+            # Check contiguous N-word spans first (exact phrase match = score 100, prefix/substring = score 70)
+            for i in range(len(words)):
+                for span_len in (n_q, 1) if n_q > 1 else (1,):
+                    if i + span_len > len(words):
+                        continue
+                    span_words = words[i : i + span_len]
+                    span_norms = w_norms[i : i + span_len]
+                    joined_norm = " ".join(span_norms)
+                    joined_raw = " ".join(str(sw.get("text") or "") for sw in span_words).strip()
+                    score = 0
+                    if span_len == n_q and span_norms == q_tokens:
+                        score = 100
+                    elif q_low == joined_raw.lower() or q_low == joined_norm:
+                        score = 95
+                    elif span_len == n_q and all(qt in sn for qt, sn in zip(q_tokens, span_norms)):
+                        score = 80
+                    elif n_q == 1 and q_tokens[0] in span_norms[0]:
+                        score = 65
+                    if score <= 0:
+                        continue
+
+                    x1 = min(float(sw["bounding_rect"].get("x", 0.0)) for sw in span_words)
+                    y1 = min(float(sw["bounding_rect"].get("y", 0.0)) for sw in span_words)
+                    x2 = max(
+                        float(sw["bounding_rect"].get("x", 0.0)) + float(sw["bounding_rect"].get("width", 0.0))
+                        for sw in span_words
+                    )
+                    y2 = max(
+                        float(sw["bounding_rect"].get("y", 0.0)) + float(sw["bounding_rect"].get("height", 0.0))
+                        for sw in span_words
+                    )
+                    px = origin_x + x1
+                    py = origin_y + y1
+                    pw = max(2.0, x2 - x1)
+                    ph = max(2.0, y2 - y1)
+                    cand = {
+                        "x": round(px, 1),
+                        "y": round(py, 1),
+                        "w": round(pw, 1),
+                        "h": round(ph, 1),
+                        "cx": round(px + pw / 2.0, 1),
+                        "cy": round(py + ph / 2.0, 1),
+                        "text": joined_raw,
+                        "source": "winocr",
+                    }
+                    if best is None or score > best[0]:
+                        best = (score, cand)
+                        if score == 100:
+                            return cand
+        if best is not None:
+            return best[1]
+    except Exception:
+        pass
+
+    # 2. Optional fallback: rapidocr_onnxruntime if installed
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+
+        engine = RapidOCR()
+        result, _ = engine(np.asarray(pil_img))
+        for item in result or []:
+            box, txt, _conf = item
+            if q_low in str(txt or "").lower():
+                xs = [float(pt[0]) for pt in box]
+                ys = [float(pt[1]) for pt in box]
+                x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
+                px, py = origin_x + x1, origin_y + y1
+                pw, ph = max(2.0, x2 - x1), max(2.0, y2 - y1)
+                return {
+                    "x": round(px, 1),
+                    "y": round(py, 1),
+                    "w": round(pw, 1),
+                    "h": round(ph, 1),
+                    "cx": round(px + pw / 2.0, 1),
+                    "cy": round(py + ph / 2.0, 1),
+                    "text": str(txt),
+                    "source": "rapidocr",
+                }
+    except Exception:
+        pass
+
+    return None

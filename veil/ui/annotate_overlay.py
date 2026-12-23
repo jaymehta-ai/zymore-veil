@@ -80,6 +80,8 @@ def validate_annotations(shapes: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "width": max(1, min(10, int(raw.get("width") or 3))),
             "label": str(raw.get("label") or raw.get("text") or "").strip()[:80],
         }
+        if raw.get("coord_space"):
+            item["coord_space"] = "pixel" if str(raw.get("coord_space")).strip().lower() == "pixel" else "norm"
         if kind == "arrow":
             item["x1"] = float(raw["x1"])
             item["y1"] = float(raw["y1"])
@@ -109,7 +111,7 @@ class AnnotateOverlay(QWidget):
         self._origin_phys_y = 0
         self._phys_width = 1920
         self._phys_height = 1080
-        self._coord_space = "pixel"
+        self._coord_space = "norm"
         self._dpr = 1.0
         self._shapes: list[dict[str, Any]] = []
         self._opacity = 1.0
@@ -144,8 +146,9 @@ class AnnotateOverlay(QWidget):
             self._phys_width = max(1, int(disp.width))
             self._phys_height = max(1, int(disp.height))
 
-    def _to_local(self, px: float, py: float) -> tuple[float, float]:
-        if self._coord_space == "norm":
+    def _to_local(self, px: float, py: float, space_override: str = "") -> tuple[float, float]:
+        eff_space = space_override or self._coord_space
+        if eff_space == "norm":
             px = self._origin_phys_x + (float(px) / 1000.0) * float(self._phys_width)
             py = self._origin_phys_y + (float(py) / 1000.0) * float(self._phys_height)
         lx, ly = physical_point_to_logical(
@@ -165,11 +168,11 @@ class AnnotateOverlay(QWidget):
         *,
         ttl_ms: int = DEFAULT_TTL_MS,
         monitor_index: int | None = None,
-        coord_space: str = "pixel",
+        coord_space: str = "norm",
     ) -> dict[str, Any]:
         validated = validate_annotations(shapes)
         self._shapes = validated
-        self._coord_space = "norm" if str(coord_space or "pixel").strip().lower() == "norm" else "pixel"
+        self._coord_space = "pixel" if str(coord_space or "norm").strip().lower() == "pixel" else "norm"
         self._ttl_timer.stop()
         if not validated:
             self.hide()
@@ -234,9 +237,11 @@ class AnnotateOverlay(QWidget):
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             label = s.get("label", "")
 
+            sp = str(s.get("coord_space") or self._coord_space)
             if kind == "circle":
-                lx, ly = self._to_local(s["x"], s["y"])
-                r = float(s["r"]) / scale
+                lx, ly = self._to_local(s["x"], s["y"], sp)
+                r_phys = (float(s["r"]) / 1000.0 * float(min(self._phys_width, self._phys_height))) if (sp == "norm" and float(s["r"]) > 60) else float(s["r"])
+                r = r_phys / scale
                 p.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 28)))
                 p.setPen(pen)
                 p.drawEllipse(QPointF(lx, ly), r, r)
@@ -244,7 +249,7 @@ class AnnotateOverlay(QWidget):
                     self._draw_label_pill(p, lx - 20, ly - r - 30, label, col)
 
             elif kind == "dot":
-                lx, ly = self._to_local(s["x"], s["y"])
+                lx, ly = self._to_local(s["x"], s["y"], sp)
                 r = float(s["r"]) / scale
                 p.setBrush(QBrush(col))
                 p.setPen(QPen(QColor(255, 255, 255, 220), 2))
@@ -253,9 +258,11 @@ class AnnotateOverlay(QWidget):
                     self._draw_label_pill(p, lx + r + 8, ly - 14, label, col)
 
             elif kind == "rect":
-                lx, ly = self._to_local(s["x"], s["y"])
-                lw = float(s["w"]) / scale
-                lh = float(s["h"]) / scale
+                lx, ly = self._to_local(s["x"], s["y"], sp)
+                w_phys = (float(s["w"]) / 1000.0 * float(self._phys_width)) if sp == "norm" else float(s["w"])
+                h_phys = (float(s["h"]) / 1000.0 * float(self._phys_height)) if sp == "norm" else float(s["h"])
+                lw = w_phys / scale
+                lh = h_phys / scale
                 p.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 22)))
                 p.setPen(pen)
                 p.drawRoundedRect(QRectF(lx, ly, lw, lh), 8, 8)
@@ -263,8 +270,8 @@ class AnnotateOverlay(QWidget):
                     self._draw_label_pill(p, lx, ly - 30, label, col)
 
             elif kind == "arrow":
-                x1, y1 = self._to_local(s["x1"], s["y1"])
-                x2, y2 = self._to_local(s["x2"], s["y2"])
+                x1, y1 = self._to_local(s["x1"], s["y1"], sp)
+                x2, y2 = self._to_local(s["x2"], s["y2"], sp)
                 p.setPen(pen)
                 p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
                 ang = math.atan2(y2 - y1, x2 - x1)
@@ -277,7 +284,7 @@ class AnnotateOverlay(QWidget):
                     self._draw_label_pill(p, x1, y1 - 28, label, col)
 
             elif kind == "label":
-                lx, ly = self._to_local(s["x"], s["y"])
+                lx, ly = self._to_local(s["x"], s["y"], sp)
                 self._draw_label_pill(p, lx, ly, label, col)
 
         p.end()

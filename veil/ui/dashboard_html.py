@@ -2051,10 +2051,11 @@ function appendChatDictation(txt) {
   const inp = document.getElementById("chatInput");
   if (inp && txt) { inp.value = (inp.value ? inp.value + " " : "") + txt; autoResizeInput(); }
 }
-function setWindowMaximized(maxed) {
+window.setWindowMaximized = function(isMax) {
   const mb = document.getElementById("maxBtn");
-  if (mb) mb.textContent = maxed ? "❐" : "□";
-}
+  if (mb) mb.textContent = isMax ? "❐" : "□";
+};
+const setWindowMaximized = window.setWindowMaximized;
 function focusComposer() {
   const inp = document.getElementById("chatInput");
   if (inp) inp.focus();

@@ -17,6 +17,7 @@ from ..win32.cdp import CDPClient
 from ..win32.input import Win32Input
 from ..win32.screen import ScreenCapture, ScreenShot, format_display_spec
 from ..win32.uia import UIAControl, WindowsUIA
+from .acp_client import ACPConnector, resolve_acp_command
 from .antigravity import AntigravityConnector, find_agy_cli, list_agy_models
 from .base import (
     AgentAction,
@@ -144,6 +145,7 @@ class AgentRouter:
         self._codex: CodexConnector | None = None
         self._claude: ClaudeCLIConnector | None = None
         self._opencode: OpenCodeCLIConnector | None = None
+        self._acp_connectors: dict[str, ACPConnector] = {}
 
     def update_config(self, config: VeilConfig) -> None:
         self.config = config
@@ -151,13 +153,15 @@ class AgentRouter:
         ws_dir = (getattr(config, "workspace_dir", "") or "").strip()
         self.conversations.set_workspace(ws_dir)
         perm = normalize_permission_mode(config.permission_mode)
-        for conn in (self._antigravity, self._codex, self._claude, self._opencode):
+        for conn in (*self._acp_connectors.values(), self._antigravity, self._codex, self._claude, self._opencode):
             if conn is not None:
                 conn.model = config.model
                 conn.permission_mode = perm
                 conn.workspace_dir = ws_dir
                 if hasattr(conn, "effort"):
                     conn.effort = getattr(config, "thinking_effort", "medium")
+                if hasattr(conn, "confirm_callback"):
+                    conn.confirm_callback = self.confirm_callback
 
     def reset_session(self) -> None:
         self.history.clear()
@@ -165,7 +169,7 @@ class AgentRouter:
         self._session_header_sent_for.clear()
         self._last_browser = ""
         self._last_numbered_controls.clear()
-        for conn in (self._antigravity, self._codex, self._claude, self._opencode):
+        for conn in (*self._acp_connectors.values(), self._antigravity, self._codex, self._claude, self._opencode):
             if conn is not None:
                 conn.reset_session()
 
@@ -197,7 +201,7 @@ class AgentRouter:
 
     def cancel_active(self) -> None:
         self._cancel_requested = True
-        for conn in (self._antigravity, self._codex, self._claude, self._opencode):
+        for conn in (*self._acp_connectors.values(), self._antigravity, self._codex, self._claude, self._opencode):
             if conn is not None:
                 conn.interrupt()
 
@@ -262,8 +266,39 @@ class AgentRouter:
             )
         return self._opencode
 
+    def _get_acp_if_available(self, provider_id: str) -> ACPConnector | None:
+        """Prefer native ACP binary when installed; otherwise return None to fall back to CLI connector."""
+        argv, kind = resolve_acp_command(provider_id, allow_npx_fallback=False)
+        if not argv or kind != "native":
+            return None
+        conn = self._acp_connectors.get(provider_id)
+        if conn is None:
+            conn = ACPConnector(
+                provider_id,
+                model=self.config.model,
+                effort=self.config.thinking_effort,
+                permission_mode=self.config.permission_mode,
+                workspace_dir=self.config.workspace_dir,
+                confirm_callback=self.confirm_callback,
+                allow_npx_fallback=False,
+            )
+            self._acp_connectors[provider_id] = conn
+        return conn
+
     def _build_provider(self, name: str):
         pid = (name or "").strip().lower()
+        explicit_map = {
+            "antigravity": self._antigravity,
+            "codex": self._codex,
+            "claude_cli": self._claude,
+            "opencode_cli": self._opencode,
+        }
+        if pid in explicit_map:
+            if explicit_map[pid] is not None:
+                return explicit_map[pid]
+            acp_conn = self._get_acp_if_available(pid)
+            if acp_conn is not None:
+                return acp_conn
         if pid == "antigravity":
             return self._get_antigravity()
         if pid == "codex":
@@ -564,7 +599,25 @@ class AgentRouter:
         self._in_model_turn = True
         self._active_provider_id = provider.id
         try:
-            reply = provider.send_message(payload, resume_id=resume_id)
+            try:
+                reply = provider.send_message(payload, resume_id=resume_id)
+            except Exception as acp_exc:
+                # Graceful fallback from ACP to direct CLI connector if ACP binary fails on startup/init
+                if isinstance(provider, ACPConnector) and not self._cancel_requested and not saw_text_delta:
+                    fallback = self._build_direct_cli(provider.id)
+                    if fallback is not None:
+                        if self.status_callback is not None and hasattr(fallback, "on_progress"):
+                            fallback.on_progress = self.status_callback
+                        if hasattr(fallback, "on_turn_event"):
+                            fallback.on_turn_event = _forward_turn_event
+                        if hasattr(fallback, "_active_turn_id"):
+                            fallback._active_turn_id = turn_id
+                        provider = fallback
+                        reply = fallback.send_message(payload, resume_id=resume_id)
+                    else:
+                        raise acp_exc
+                else:
+                    raise
         except Exception as exc:
             err_text = "Stopped." if self._cancel_requested else f"Error: {exc}"
             err_dur = round((time.time() - started) * 1000.0, 1)
@@ -1080,12 +1133,23 @@ class AgentRouter:
             result["frame_mode"] = fmode
         return result
 
+    def _build_direct_cli(self, pid: str):
+        if pid == "antigravity":
+            return self._get_antigravity()
+        if pid == "codex":
+            return self._get_codex()
+        if pid == "claude_cli":
+            return self._get_claude()
+        if pid == "opencode_cli":
+            return self._get_opencode()
+        return None
+
     def close(self) -> None:
         self.reset_session()
         try:
             self.screen.close()
         except Exception:
             pass
-        for conn in (self._antigravity, self._codex, self._claude, self._opencode):
+        for conn in (*self._acp_connectors.values(), self._antigravity, self._codex, self._claude, self._opencode):
             if conn is not None:
                 conn.close()
