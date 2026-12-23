@@ -14,19 +14,8 @@ export const VeilLogo: React.FC<VeilLogoProps> = ({ size = 22, className = "" })
     className={className}
     aria-label="Veil Logo"
   >
-    <rect
-      x="4"
-      y="4"
-      width="56"
-      height="56"
-      rx="16"
-      fill="currentColor"
-      fillOpacity="0.1"
-      stroke="currentColor"
-      strokeOpacity="0.22"
-      strokeWidth="2.5"
-    />
-    <rect x="20" y="21" width="8.5" height="22" rx="4.25" fill="currentColor" />
-    <rect x="35.5" y="21" width="8.5" height="22" rx="4.25" fill="currentColor" />
+    <rect x="2" y="2" width="60" height="60" rx="18" fill="#0B0B0D" />
+    <rect x="19" y="20" width="9" height="24" rx="4.5" fill="#F8FAFC" />
+    <rect x="36" y="20" width="9" height="24" rx="4.5" fill="#F8FAFC" />
   </svg>
 );

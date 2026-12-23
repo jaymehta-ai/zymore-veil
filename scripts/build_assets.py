@@ -54,19 +54,18 @@ def build_all(src_path: Path = DEFAULT_SRC) -> None:
     assets_dir = repo_root / "veil" / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
 
+    # Use the original zymore_buddy.png directly (no invented outer squircle border or glow).
     raw = Image.open(src_path).convert("RGBA")
     bbox = raw.getbbox()
     trimmed = raw.crop(bbox) if bbox else raw
-    trimmed_512 = trimmed.copy()
-    trimmed_512.thumbnail((512, 512), Image.Resampling.LANCZOS)
-    trimmed_512.save(assets_dir / "logo_mark.png", format="PNG")
 
-    badge_512 = make_squircle_badge(raw, 512)
-    badge_512.save(assets_dir / "logo.png", format="PNG")
+    mark_512 = trimmed.resize((512, 512), Image.Resampling.LANCZOS)
+    mark_512.save(assets_dir / "logo_mark.png", format="PNG")
+    mark_512.save(assets_dir / "logo.png", format="PNG")
 
-    # Multi-resolution Windows .ico
+    # Multi-resolution Windows .ico built straight from the original icon asset
     ico_sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (24, 24), (16, 16)]
-    badge_512.save(assets_dir / "veil.ico", format="ICO", sizes=ico_sizes)
+    mark_512.save(assets_dir / "veil.ico", format="ICO", sizes=ico_sizes)
 
     # Inno Setup large sidebar banner (164x314 RGB BMP)
     large = Image.new("RGB", (164, 314), (9, 13, 24))
@@ -77,14 +76,14 @@ def build_all(src_path: Path = DEFAULT_SRC) -> None:
         g = int(13 + (24 - 13) * t)
         b = int(24 + (44 - 24) * t)
         ldraw.line([(0, y), (163, y)], fill=(r, g, b))
-    icon_116 = badge_512.resize((116, 116), Image.Resampling.LANCZOS)
+    icon_116 = mark_512.resize((116, 116), Image.Resampling.LANCZOS)
     large_rgba = large.convert("RGBA")
     large_rgba.alpha_composite(icon_116, (24, 48))
     large_rgba.convert("RGB").save(assets_dir / "wizard_large.bmp", format="BMP")
 
     # Inno Setup small corner bitmap (55x58 RGB BMP)
     small = Image.new("RGBA", (55, 58), (240, 244, 248, 255))
-    icon_50 = badge_512.resize((50, 50), Image.Resampling.LANCZOS)
+    icon_50 = mark_512.resize((50, 50), Image.Resampling.LANCZOS)
     small.alpha_composite(icon_50, (2, 4))
     small.convert("RGB").save(assets_dir / "wizard_small.bmp", format="BMP")
     print(f"Generated assets in {assets_dir}")

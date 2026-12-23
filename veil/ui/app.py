@@ -494,7 +494,7 @@ class VeilApplication:
                         user_name=addr,
                         voice=self.config.cli_voice,
                         greet_prompt="",
-                        wake_message="Hey",
+                        wake_message="",
                     )
                     if not res.get("ok"):
                         self._safe_emit(self.bridge.voice_state_changed, "idle")
@@ -2384,7 +2384,7 @@ class VeilApplication:
                 self._run_text_command(cmd)
             elif self._voice_state == "idle":
                 self.bar.show_reply(f"Heard {self.config.effective_wake_word}…")
-                self.toggle_live_voice(wake_message=cmd or "Hey")
+                self.toggle_live_voice(wake_message=cmd)
         elif kind == "apply_settings_ui":
             self.bar.set_agent_name(self.config.agent_name)
             self.dashboard.set_agent_name(self.config.agent_name)
@@ -2457,7 +2457,7 @@ class VeilApplication:
 
         def _worker():
             try:
-                info = check_for_update(__version__, url)
+                info = check_for_update(url, __version__)
                 self._safe_emit(self.bridge.update_checked, info, "", silent_auto)
             except Exception as exc:
                 self._safe_emit(self.bridge.update_checked, None, str(exc), silent_auto)
