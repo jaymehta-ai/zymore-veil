@@ -278,6 +278,7 @@ class VeilApplication:
         self._cleaned_up = False
         self._busy = False
         self._voice_state: str = "idle"
+        self._last_pty_msg: tuple[str, str] = ("", "")
         self._dictating: bool = False
         self._discovered_models: list[dict[str, Any]] = []
         self._meet_audio_devices: list[str] = []
@@ -839,10 +840,12 @@ class VeilApplication:
         self._broadcast_local_state()
 
     def _set_voice_state(self, status: str) -> None:
-        """Single source of truth for voice state synced to companion orb, Workspace, and LocalUnifiedServer."""
+        """Single source of truth for voice state (deduplicated so live timer ticks never flood UI/WS)."""
         st = (status or "idle").strip().lower()
         if st not in {"idle", "connecting", "listening", "speaking", "dictating"}:
             st = "idle"
+        if st == self._voice_state:
+            return
         self._voice_state = st
         self._dictating = st == "dictating"
         self.bar.set_voice_state(st)
@@ -851,8 +854,8 @@ class VeilApplication:
         self.dashboard.set_chat_dictation_state(self._dictating)
         srv = getattr(self, "local_server", None)
         if srv is not None and srv.is_running:
+            # Lightweight 30-byte voice_state frame only (never re-broadcast full state snapshot on timer ticks)
             srv.broadcast_voice_state(st)
-            srv.broadcast_state()
 
     def _on_dictation_text_ready(self, text: str) -> None:
         clean = (text or "").strip()
@@ -968,6 +971,9 @@ class VeilApplication:
             return
         if role == "assistant" and ("do not narrate" in clean.lower() or "say only this greeting" in clean.lower()):
             return
+        if (role, clean) == self._last_pty_msg:
+            return
+        self._last_pty_msg = (role, clean)
         if not self.router.active_conversation_id:
             self.router.active_conversation_id = self.router.conversations.create_conversation(
                 provider=self.config.provider,

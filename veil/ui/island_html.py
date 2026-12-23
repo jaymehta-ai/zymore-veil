@@ -1103,6 +1103,10 @@ const canvas = document.getElementById("siriBarCanvas");
 const ctx = canvas.getContext("2d");
 
 function drawSiriBar() {
+  if (currentMode !== "listening") {
+    rafId = null;
+    return;
+  }
   phase += 0.065;
   smoothLevel += (state.level - smoothLevel) * 0.24;
 
@@ -1118,10 +1122,11 @@ function drawSiriBar() {
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, W, H);
 
-  // Glowing Siri aurora ribbons flowing horizontally inside the capsule pill
+  // Soft aurora ribbons WITHOUT expensive per-frame `ctx.filter = "blur(9px)"`
+  // (software blur inside WA_TranslucentBackground Qt WebEngine freezes/lags on Windows).
   ctx.save();
   ctx.globalCompositeOperation = "screen";
-  ctx.filter = "blur(9px)";
+  ctx.globalAlpha = 0.55;
 
   const ribbons = [
     { c1: "#38BDF8", c2: "#A855F7", speed: 1.15, amp: 11, yFrac: 0.52 },

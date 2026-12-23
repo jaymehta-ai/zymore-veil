@@ -118,6 +118,8 @@ def _is_partial_or_internal_prompt(text: str) -> bool:
     # Partial keystroke redraw prefixes of "[Veil Context]" (e.g. "[V", "[Veil Conte")
     if s.startswith("[") and len(s) <= len("[veil context]") and "[veil context]".startswith(low):
         return True
+    if re.match(r"^[↓↑]\s*\d+\s+more$", s):
+        return True
     if s in {"[", "]", ">"}:
         return True
     return False
@@ -255,6 +257,8 @@ class HiddenConPTYVoice:
         self._provider: str = ""
         self._live_active = False
         self._connecting = False
+        self._last_voice_state: str = ""
+        self._last_screen_sig: tuple[str, ...] = ()
         self._approval_pending = False
         self.last_handshake_ms: float = 0.0
 
@@ -324,9 +328,13 @@ class HiddenConPTYVoice:
                 pass
 
     def _emit_voice_state(self, state: str) -> None:
-        if self.on_voice_state and state:
+        clean = (state or "idle").strip().lower()
+        if clean == self._last_voice_state:
+            return
+        self._last_voice_state = clean
+        if self.on_voice_state and clean:
             try:
-                self.on_voice_state(state)
+                self.on_voice_state(clean)
             except Exception:
                 pass
 
@@ -520,6 +528,10 @@ class HiddenConPTYVoice:
             self._stream.feed(strip_ansi(chunk))
 
         raw_rows = [row.rstrip() for row in self._screen.display]
+        screen_sig = tuple(raw_rows)
+        if screen_sig == self._last_screen_sig:
+            return
+        self._last_screen_sig = screen_sig
         stopped_seen = False
 
         # Pass 1: control signals (ready prompt, live voice status, errors, approvals, stop notice)

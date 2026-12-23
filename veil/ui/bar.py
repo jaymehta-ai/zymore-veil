@@ -430,6 +430,8 @@ class FloatingBar(QWidget):
     def set_voice_state(self, status: str) -> None:
         """Sync companion orb & pill strictly with real backend voice state: idle|connecting|listening|speaking|dictating."""
         st = (status or "idle").strip().lower()
+        if st == getattr(self, "_voice_state", None):
+            return
         self._voice_state = st
         if st == "listening":
             self._mic_on = True
