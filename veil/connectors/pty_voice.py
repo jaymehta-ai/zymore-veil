@@ -304,7 +304,7 @@ class HiddenConPTYVoice:
 
     @property
     def is_live(self) -> bool:
-        return self._live_active and self.is_running
+        return self._live_active and self.is_running and self._voice_connected_evt.is_set()
 
     @property
     def is_warm(self) -> bool:
@@ -767,7 +767,7 @@ class HiddenConPTYVoice:
         self._voice_connected_evt.clear()
         self._voice_error = ""
         self._reset_turn_buffers()
-        self._live_active = True
+        self._live_active = False
 
         clean_voice = (voice or "").strip()
         if provider == "antigravity":
@@ -782,37 +782,48 @@ class HiddenConPTYVoice:
         elif provider == "codex":
             self._write("/voice\r")
         else:
-            self._live_active = False
             self._emit_voice_state("idle")
             return {"ok": False, "error": f"Provider '{provider}' has no native ConPTY voice mode."}
 
-        connected = self._voice_connected_evt.wait(timeout=max(1.0, float(handshake_timeout)))
+        first_wait = min(4.0, max(1.0, float(handshake_timeout)))
+        connected = self._voice_connected_evt.wait(timeout=first_wait)
+        # Retry /voice live once cleanly if prompt was still settling on cold boot
+        if not connected and self.is_running and not self._voice_error and provider == "antigravity":
+            self._write("/voice live\r")
+            rem = max(1.0, float(handshake_timeout) - first_wait)
+            connected = self._voice_connected_evt.wait(timeout=rem)
+
         self.last_handshake_ms = round((time.monotonic() - t0) * 1000.0, 1)
 
-        if self._voice_error:
+        if self._voice_error or not connected or not self.is_running:
+            err = self._voice_error or (
+                "Live voice PTY exited before connecting." if not self.is_running else "Timed out waiting for live voice connection."
+            )
             self._live_active = False
+            self.close()
             self._emit_voice_state("idle")
             return {
                 "ok": False,
-                "error": self._voice_error,
+                "connected_signal": False,
+                "error": err,
                 "handshake_ms": self.last_handshake_ms,
                 "recent": self.recent_lines(8),
             }
 
+        self._live_active = True
         # Suppress internal startup greeting instruction from visible transcript/Workspace UI
         clean_greet = (greet_prompt or "").strip()
         if clean_greet:
             self._turn_is_bootstrap = True
             self._seen_screen_lines.add(clean_greet)
-            if connected:
-                time.sleep(0.25)
-                self._write(clean_greet + "\r")
+            time.sleep(0.25)
+            self._write(clean_greet + "\r")
 
         self._emit_status("Listening…")
         self._emit_voice_state("listening")
         return {
             "ok": True,
-            "connected_signal": connected,
+            "connected_signal": True,
             "handshake_ms": self.last_handshake_ms,
             "recent": self.recent_lines(8),
         }

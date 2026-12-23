@@ -234,7 +234,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {open ? <aside className="hidden h-full shrink-0 md:block">{content}</aside> : null}
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 flex md:hidden">
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm" onClick={onCloseMobile} />
+          <div className="fixed inset-0 bg-black/70" onClick={onCloseMobile} />
           <div className="relative z-10 h-full shadow-2xl border-r border-line">{content}</div>
         </div>
       ) : null}

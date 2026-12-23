@@ -105,7 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-black/65 backdrop-blur-sm" onClick={onClose} />
+      <div className="fixed inset-0 bg-black/70" onClick={onClose} />
       <div className="relative z-10 flex h-[600px] max-h-[88vh] w-full max-w-[820px] overflow-hidden rounded-2xl border border-line-strong bg-[var(--shell)] shadow-2xl">
         {/* Left rail */}
         <div className="hidden w-52 shrink-0 flex-col border-r border-line bg-[var(--surface)]/60 p-3 sm:flex">

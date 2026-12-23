@@ -565,7 +565,7 @@ export default function App() {
 
       {/* Incoming Call Overlay (PWA / CallVeil) */}
       {incomingCall ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
           <div className="w-full max-w-sm rounded-3xl border border-line-strong bg-[var(--shell)] p-6 text-center shadow-2xl">
             <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400">
               <PhoneCall className="h-6 w-6 animate-pulse" />

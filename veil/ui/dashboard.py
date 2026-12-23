@@ -520,9 +520,11 @@ class DashboardDialog(QWidget):
             self.first_paint_done.emit()
 
     def load_frontend_url(self, url: str) -> None:
-        """Load the compiled shared React UI served by LocalUnifiedServer (forced 127.0.0.1)."""
+        """Load the compiled shared React UI served by LocalUnifiedServer (forced 127.0.0.1, loaded once)."""
         clean = (url or "").strip().replace("://localhost", "://127.0.0.1")
         if not clean:
+            return
+        if self._using_react_ui and self._frontend_url == clean and self.view.url().toString().rstrip("/") == clean.rstrip("/"):
             return
         assets_dir = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist" / "assets"
         if assets_dir.is_dir():
@@ -536,6 +538,11 @@ class DashboardDialog(QWidget):
         self._using_react_ui = True
         self._page_ready = True
         self.view.load(QUrl(clean))
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        """Hide instead of destroying QWebEngineView so reopen stays < 50ms with WS warm."""
+        event.ignore()
+        self.hide()
 
     def _on_render_process_terminated(self, status, exit_code: int) -> None:
         """Log WebEngine renderer termination and auto-reload after 300ms (no permanent blank black screen)."""

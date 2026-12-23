@@ -205,3 +205,58 @@ def test_dashboard_win11_snap_hit_testing():
 def test_frontend_dist_built():
     dist_index = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
     assert dist_index.is_file(), "Expected frontend/dist/index.html to be built"
+
+
+def test_zero_backdrop_blur_in_frontend_src():
+    src_dir = Path(__file__).resolve().parent.parent / "frontend" / "src"
+    for p in src_dir.rglob("*"):
+        if p.suffix not in {".ts", ".tsx", ".css"}:
+            continue
+        txt = p.read_text(encoding="utf-8")
+        assert "backdrop-blur" not in txt, f"Found backdrop-blur in {p}"
+        assert "backdrop-filter" not in txt, f"Found backdrop-filter in {p}"
+
+
+def test_failed_pty_startup_never_claims_listening_and_stale_click_starts_fresh():
+    import time
+    from veil.connectors.pty_voice import HiddenConPTYVoice
+    from veil.ui.app import VeilApplication
+
+    # (a) Failed/timed-out PTY startup resets voice_state to "idle" and never emits "listening"
+    states: list[str] = []
+    voice = HiddenConPTYVoice(on_voice_state=states.append)
+    with patch.object(voice, "prewarm", return_value=True), patch.object(
+        voice, "_write", return_value=True
+    ), patch.object(voice, "close") as mock_close:
+        voice._ready_evt.set()
+        res = voice.start_live_voice("antigravity", ["fake"], ready_timeout=0.1, handshake_timeout=0.2)
+    assert res["ok"] is False
+    assert res["connected_signal"] is False
+    assert "listening" not in states
+    assert states[-1] == "idle"
+    assert voice.is_live is False
+    mock_close.assert_called_once()
+
+    # (b) Companion single-click starts live voice cleanly on FIRST click even if voice_state was stale ("listening")
+    vapp = VeilApplication(warmup=False)
+    try:
+        vapp.config.sound_enabled = True
+        vapp.config.voice_backend = "auto"
+        vapp._voice_state = "listening"  # stale UI state while PTY is actually dead
+        assert vapp.pty_voice.is_live is False
+        started: list[str] = []
+        with patch.object(vapp.router, "select_provider", return_value=MagicMock(id="antigravity")), patch.object(
+            vapp.router, "build_voice_cli_argv", return_value=("antigravity", ["fake-agy"])
+        ), patch.object(
+            vapp.pty_voice,
+            "start_live_voice",
+            side_effect=lambda pid, argv, **kw: (started.append(pid), {"ok": False, "error": "done"})[1],
+        ):
+            vapp.bar.toggle_voice.emit()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not started:
+                vapp.qt_app.processEvents()
+                time.sleep(0.02)
+        assert started == ["antigravity"]
+    finally:
+        vapp.cleanup()

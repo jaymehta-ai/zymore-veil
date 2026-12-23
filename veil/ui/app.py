@@ -1000,7 +1000,10 @@ class VeilApplication:
         self.dashboard.show()
         self.dashboard.raise_()
         self.dashboard.activateWindow()
-        self._refresh_workspace_models()
+        if not self._discovered_models:
+            self._refresh_workspace_models()
+
+    show_dashboard = open_dashboard
 
     def _open_new_chat_workspace(self) -> None:
         """Double-clicking the companion orb opens/focuses Workspace on a fresh New Chat."""
@@ -1037,11 +1040,14 @@ class VeilApplication:
             self._dictating = False
             if self.mic is not None and self.mic.is_running:
                 self.mic.stop()
-        if self.pty_voice.is_live or self._voice_state == "connecting":
+        if self.pty_voice.is_live:
             self._set_voice_state("idle")
             self.bar.clear_subtitle()
             threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
             return
+        if self._voice_state == "connecting":
+            return
+        # If voice_state was stale ("listening"/"speaking") while PTY is dead, fall through and start fresh!
         if self.mic is not None and self.mic.is_running:
             self.mic.stop()
             self.bar.clear_subtitle()
@@ -1108,6 +1114,8 @@ class VeilApplication:
 
         self._set_voice_state("idle")
         self.bar.show_reply(notice)
+
+    toggle_live_voice = toggle_voice
 
     def _check_stt_available(self) -> tuple[bool, str]:
         """Check whether either local faster-whisper (with cached/downloadable models) or cloud STT key is available."""
