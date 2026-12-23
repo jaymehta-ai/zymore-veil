@@ -337,8 +337,35 @@ class FloatingBar(QWidget):
     def _target_screen(self):
         displays = ScreenCapture.list_displays()
         screens = QGuiApplication.screens()
-        screen, _ = match_qt_screen(self._target_monitor, displays, screens)
+        # Default target_monitor=1 should prefer primary monitor if Display 1 is a secondary monitor
+        target_idx = int(self._target_monitor or 1)
+        if target_idx == 1 and displays:
+            prim = next((d for d in displays if d.is_primary), None)
+            if prim is not None:
+                target_idx = prim.index
+        screen, _ = match_qt_screen(target_idx, displays, screens)
         return screen or QGuiApplication.primaryScreen()
+
+    def ensure_on_screen(self) -> None:
+        """Clamp companion coordinates strictly inside target_monitor (or cursor's monitor / primary)."""
+        screen = self._target_screen()
+        if screen is None:
+            from PySide6.QtGui import QCursor
+            screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        cx = self.x() + self.width() // 2
+        cy = self.y() + self.height() // 2
+        if area.contains(cx, cy):
+            nx = max(area.x(), min(area.right() - self.width() + 1, self.x()))
+            ny = max(area.y(), min(area.bottom() - self.height() + 1, self.y()))
+            if nx != self.x() or ny != self.y():
+                self.move(nx, ny)
+        else:
+            nx = area.x() + (area.width() - self.width()) // 2
+            ny = area.y() + 8
+            self.move(nx, ny)
 
     def _place_default(self) -> None:
         screen = self._target_screen()
@@ -360,20 +387,6 @@ class FloatingBar(QWidget):
                 if scr.availableGeometry().contains(x + self.width() // 2, y + 16):
                     self.move(x, y)
                     return
-        self._place_default()
-
-    def ensure_on_screen(self) -> None:
-        """Clamp companion coordinates inside visible monitor geometry if it ever drifted off-screen."""
-        cx = self.x() + self.width() // 2
-        cy = self.y() + self.height() // 2
-        for scr in QGuiApplication.screens():
-            area = scr.availableGeometry()
-            if area.contains(cx, cy):
-                nx = max(area.x(), min(area.right() - self.width() + 1, self.x()))
-                ny = max(area.y(), min(area.bottom() - self.height() + 1, self.y()))
-                if nx != self.x() or ny != self.y():
-                    self.move(nx, ny)
-                return
         self._place_default()
 
     def recover_visible(self) -> None:

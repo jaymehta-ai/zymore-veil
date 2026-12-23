@@ -52,6 +52,9 @@ class _DashboardBridge(QObject):
     accept_onboarding_req = Signal(str)
     speech_mode_req = Signal(str)
     select_thread_req = Signal(str)
+    rename_thread_req = Signal(str, str)
+    pin_thread_req = Signal(str)
+    delete_thread_req = Signal(str)
     search_memory_req = Signal(str)
     delete_memory_req = Signal(str, str)
     add_plugin_req = Signal(str)
@@ -189,6 +192,18 @@ class _DashboardBridge(QObject):
     def on_select_thread(self, thread_id: str) -> None:
         self.select_thread_req.emit(thread_id)
 
+    @Slot(str, str)
+    def on_rename_thread(self, thread_id: str, new_title: str) -> None:
+        self.rename_thread_req.emit(thread_id, new_title)
+
+    @Slot(str)
+    def on_pin_thread(self, thread_id: str) -> None:
+        self.pin_thread_req.emit(thread_id)
+
+    @Slot(str)
+    def on_delete_thread(self, thread_id: str) -> None:
+        self.delete_thread_req.emit(thread_id)
+
     @Slot(str)
     def on_search_memory(self, query: str) -> None:
         self.search_memory_req.emit(query)
@@ -269,6 +284,9 @@ class DashboardDialog(QWidget):
     onboarding_accepted = Signal(str)
     speech_mode_changed = Signal(str)
     thread_selected = Signal(str)
+    thread_renamed = Signal(str, str)
+    thread_pinned = Signal(str)
+    thread_deleted = Signal(str)
     memory_search_requested = Signal(str)
     memory_delete_requested = Signal(str, str)
     run_macro_requested = Signal(str)
@@ -387,6 +405,9 @@ class DashboardDialog(QWidget):
         self._bridge.accept_onboarding_req.connect(self.onboarding_accepted.emit)
         self._bridge.speech_mode_req.connect(self.speech_mode_changed.emit)
         self._bridge.select_thread_req.connect(self.thread_selected.emit)
+        self._bridge.rename_thread_req.connect(self.thread_renamed.emit)
+        self._bridge.pin_thread_req.connect(self.thread_pinned.emit)
+        self._bridge.delete_thread_req.connect(self.thread_deleted.emit)
         self._bridge.search_memory_req.connect(self.memory_search_requested.emit)
         self._bridge.delete_memory_req.connect(self.memory_delete_requested.emit)
         self._bridge.add_plugin_req.connect(self._on_add_plugin)
@@ -445,6 +466,14 @@ class DashboardDialog(QWidget):
         )
         if getattr(self, "_discovered_models", None):
             self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)})")
+        if getattr(self, "_threads_payload", None):
+            self.view.page().runJavaScript(
+                f"setMemoryThreads({json.dumps(self._threads_payload)}, {json.dumps(self._active_tid)})"
+            )
+        if getattr(self, "_thread_messages_payload", None):
+            self.view.page().runJavaScript(
+                f"setThreadMessages({json.dumps(self._thread_messages_payload)}, {json.dumps(self._active_tid)})"
+            )
         self.refresh_plugins()
         self.refresh()
 

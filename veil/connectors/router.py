@@ -167,12 +167,27 @@ class AgentRouter:
             if conn is not None:
                 conn.reset_session()
 
-    def switch_conversation(self, conv_id: str) -> list[dict[str, str]]:
+    def switch_conversation(self, conv_id: str) -> list[dict[str, Any]]:
         self.reset_session()
         self.active_conversation_id = (conv_id or "").strip()
         if self.active_conversation_id:
-            rows = self.conversations.read_transcript(self.active_conversation_id, limit=max(12, int(self.config.history_window)))
-            self.history = [{"role": str(r.get("role") or "user"), "content": str(r.get("text") or "")} for r in rows]
+            # Load 100% of transcript.jsonl with zero truncation
+            rows = self.conversations.read_transcript(self.active_conversation_id, limit=0)
+            self.history = [
+                {
+                    "id": str(r.get("id") or ""),
+                    "ts": str(r.get("ts") or ""),
+                    "role": str(r.get("role") or "user"),
+                    "content": str(r.get("text") or ""),
+                    "text": str(r.get("text") or ""),
+                    "provider": str(r.get("provider") or ""),
+                    "model": str(r.get("model") or ""),
+                    "steps": list(r.get("steps") or []),
+                    "duration_ms": r.get("duration_ms"),
+                    "error": str(r.get("error") or ""),
+                }
+                for r in rows
+            ]
         return list(self.history)
 
     def cancel_active(self) -> None:
@@ -455,11 +470,31 @@ class AgentRouter:
         self._emit_step(task_id, title, "running", f"Sending to {provider.name}…", started)
 
         if not self.active_conversation_id:
-            self.active_conversation_id = self.conversations.create_conversation(provider=provider.id, title=title)
+            self.active_conversation_id = self.conversations.create_conversation(
+                provider=provider.id,
+                title="",
+                model=self.config.model,
+                effort=self.config.thinking_effort,
+                permission_mode=self.config.permission_mode,
+                workspace_path=self.config.workspace_dir,
+            )
 
         conv_id = self.active_conversation_id
         handoff = self.conversations.build_handoff_context(conv_id, provider.id)
         resume_id = self.conversations.get_native_session(conv_id, provider.id)
+
+        # Persist user message IMMEDIATELY before calling CLI (bulletproof retention on crash/cancel)
+        self.conversations.append_turn(
+            conv_id,
+            "user",
+            cmd_text,
+            provider=provider.id,
+            model=self.config.model,
+            effort=self.config.thinking_effort,
+            permission_mode=self.config.permission_mode,
+            redact=self.config.redact_pii_in_history,
+        )
+        self.history.append({"role": "user", "content": cmd_text, "text": cmd_text, "ts": time.strftime("%Y-%m-%dT%H:%M:%S")})
 
         # Send minimal ~5-line session header ONCE per (conversation, provider) session
         session_key = (conv_id, provider.id)
@@ -486,6 +521,20 @@ class AgentRouter:
         self._active_provider_id = provider.id
         try:
             reply = provider.send_message(payload, resume_id=resume_id)
+        except Exception as exc:
+            err_text = f"Stopped." if self._cancel_requested else f"Error: {exc}"
+            self.conversations.append_turn(
+                conv_id,
+                "assistant",
+                err_text,
+                provider=provider.id,
+                model=self.config.model,
+                duration_ms=round((time.time() - started) * 1000.0, 1),
+                error=str(exc),
+                redact=self.config.redact_pii_in_history,
+            )
+            self.history.append({"role": "assistant", "content": err_text, "text": err_text, "error": str(exc)})
+            raise
         finally:
             self._in_model_turn = False
             self._active_provider_id = ""
@@ -496,24 +545,42 @@ class AgentRouter:
             self.conversations.set_native_session(conv_id, provider.id, provider.last_session_id)
 
         timing = dict(getattr(provider, "last_timing", {}) or {})
+        total_ms = float(timing.get("total_ms") or round((time.time() - started) * 1000.0, 1))
+        steps = list(timing.get("steps") or [])
         perf = {
             "provider": provider.id,
             "spawn_ms": timing.get("spawn_ms", 0.0),
             "first_token_ms": timing.get("first_token_ms", 0.0),
             "tool_call_ms": timing.get("tool_call_ms", 0.0),
-            "total_ms": timing.get("total_ms", round((time.time() - started) * 1000.0, 1)),
+            "total_ms": total_ms,
             "flags": list(getattr(provider, "last_flags", []) or []),
         }
         self._log_perf(perf)
 
         self.conversations.append_turn(
-            conv_id, "user", cmd_text, provider=provider.id, redact=self.config.redact_pii_in_history
+            conv_id,
+            "assistant",
+            reply,
+            provider=provider.id,
+            model=self.config.model,
+            effort=self.config.thinking_effort,
+            permission_mode=self.config.permission_mode,
+            steps=steps,
+            duration_ms=total_ms,
+            redact=self.config.redact_pii_in_history,
         )
-        self.conversations.append_turn(
-            conv_id, "assistant", reply, provider=provider.id, redact=self.config.redact_pii_in_history
+        self.history.append(
+            {
+                "role": "assistant",
+                "content": reply,
+                "text": reply,
+                "provider": provider.id,
+                "model": self.config.model,
+                "steps": steps,
+                "duration_ms": total_ms,
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
         )
-        self.history.append({"role": "user", "content": cmd_text})
-        self.history.append({"role": "assistant", "content": reply})
         if self.activity_store is not None:
             self.activity_store.add(
                 source,

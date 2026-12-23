@@ -1,4 +1,4 @@
-"""Sleek, pruned dark-glass WebEngine Settings HTML/CSS/JS UI for Veil v0.3.0."""
+"""Antigravity-matched left-rail Settings UI (Preferences / Agent / System) on Onyx tokens."""
 
 SETTINGS_HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -6,397 +6,393 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8" />
 <style>
   :root {
-    --bg: rgba(11, 15, 25, 0.96);
-    --card: rgba(255, 255, 255, 0.045);
-    --border: rgba(255, 255, 255, 0.11);
-    --text: #F8FAFC;
-    --sub: #94A3B8;
-    --accent: #38BDF8;
+    --rail: #111216;
+    --pane: #0A0B0E;
+    --card: #12141A;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.14);
+    --text: #F4F5F7;
+    --sub: #8A909E;
+    --blue: #2563EB;
     --green: #34D399;
-    --input-bg: rgba(255, 255, 255, 0.06);
+    --active: rgba(255, 255, 255, 0.08);
   }
   * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
     background: transparent; color: var(--text);
-    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, sans-serif;
+    font-family: "Google Sans", "Inter", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
     user-select: none; overflow: hidden;
   }
   .shell {
-    width: 100%; height: 100%; border-radius: 20px;
-    background: linear-gradient(180deg, rgba(16, 22, 36, 0.96) 0%, rgba(10, 14, 24, 0.98) 100%);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-    display: flex; flex-direction: column; overflow: hidden;
+    width: 100%; height: 100%; border-radius: 16px;
+    background: var(--pane);
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    display: flex; overflow: hidden;
   }
-  .header {
-    padding: 15px 20px; display: flex; align-items: center; justify-content: space-between;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08); cursor: grab;
+
+  /* Left Rail */
+  .rail {
+    width: 210px; flex-shrink: 0;
+    background: var(--rail);
+    border-right: 1px solid var(--line);
+    padding: 14px 10px;
+    display: flex; flex-direction: column; gap: 4px;
   }
-  .header:active { cursor: grabbing; }
-  .title-wrap { display: flex; align-items: center; gap: 10px; }
-  .orb-dot {
-    width: 14px; height: 14px; border-radius: 50%;
-    background: conic-gradient(from 0deg, #38BDF8, #A855F7, #F472B6, #38BDF8);
-    box-shadow: 0 0 12px rgba(56, 189, 248, 0.7);
+  .rail-search {
+    width: 100%; height: 32px; padding: 0 10px; margin-bottom: 8px;
+    border-radius: 9px; border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.05); color: var(--text);
+    font-family: inherit; font-size: 12.5px; outline: none;
   }
-  .header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.02em; }
+  .rail-search:focus { border-color: var(--blue); }
+  .rail-group {
+    font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--sub);
+    padding: 10px 10px 4px;
+  }
+  .rail-item {
+    width: 100%; height: 32px; padding: 0 10px;
+    border-radius: 8px; border: none; background: transparent;
+    color: #CBD1DC; font-family: inherit; font-size: 13px;
+    display: flex; align-items: center; gap: 8px;
+    cursor: pointer; text-align: left;
+  }
+  .rail-item:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+  .rail-item.active { background: var(--active); color: var(--text); font-weight: 500; }
+
+  /* Right Pane */
+  .right { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .pane-hdr {
+    padding: 16px 22px 10px;
+    display: flex; align-items: flex-start; justify-content: space-between;
+    cursor: grab;
+  }
+  .pane-hdr:active { cursor: grabbing; }
+  .pane-hdr h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
+  .pane-hdr p { margin: 3px 0 0; font-size: 12.5px; color: var(--sub); }
   .close-x {
-    width: 28px; height: 28px; border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.06);
-    color: #CBD5E1; font-size: 15px; cursor: pointer;
+    width: 28px; height: 28px; border-radius: 8px;
+    border: none; background: transparent; color: var(--sub);
+    font-size: 16px; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
-  .close-x:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
-  .content {
-    flex: 1; overflow-y: auto; padding: 14px 20px 18px;
+  .close-x:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+
+  .pane-scroll {
+    flex: 1; overflow-y: auto; padding: 6px 22px 18px;
     display: flex; flex-direction: column; gap: 14px;
   }
-  .content::-webkit-scrollbar { width: 5px; }
-  .content::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 5px; }
-  .section-label {
-    font-size: 11px; font-weight: 600; letter-spacing: 0.08em;
-    text-transform: uppercase; color: #7DD3FC; margin: 0 0 6px 4px;
-  }
+  .pane-scroll::-webkit-scrollbar { width: 5px; }
+  .pane-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 5px; }
+
+  .sec-panel { display: none; flex-direction: column; gap: 14px; }
+  .sec-panel.active { display: flex; }
+
+  .group-title { font-size: 12px; font-weight: 600; color: #D8DCE4; margin: 4px 0 6px 2px; }
   .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
-    padding: 12px 14px; display: flex; flex-direction: column; gap: 11px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 4px 14px; display: flex; flex-direction: column;
   }
-  .status-item { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
-  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #475569; flex-shrink: 0; }
-  .status-dot.on { background: var(--green); box-shadow: 0 0 8px rgba(52, 211, 153, 0.75); }
-  .status-name { font-weight: 600; color: #F1F5F9; }
-  .status-detail { color: var(--sub); font-size: 11.5px; }
   .row {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 14px; min-height: 34px;
+    gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--line);
   }
-  .row-label { font-size: 13px; font-weight: 500; color: #E2E8F0; }
-  .row-sub { font-size: 11.5px; color: var(--sub); margin-top: 2px; }
+  .row:last-child { border-bottom: none; }
+  .row-label { font-size: 13px; font-weight: 500; color: var(--text); }
+  .row-sub { font-size: 11.5px; color: var(--sub); margin-top: 2px; line-height: 1.38; }
+
   select, input[type="text"], input[type="password"] {
-    width: 245px; height: 34px; border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.13); background: var(--input-bg);
-    color: #F8FAFC; font-family: inherit; font-size: 12.5px; padding: 0 10px; outline: none;
+    width: 220px; height: 32px; border-radius: 8px;
+    border: 1px solid var(--line-strong); background: rgba(255, 255, 255, 0.05);
+    color: var(--text); font-family: inherit; font-size: 12.5px; padding: 0 9px; outline: none;
   }
-  select option { background: #0F172A; color: #F8FAFC; }
-  select:focus, input:focus, textarea:focus { border-color: var(--accent); }
-  .switch { position: relative; width: 44px; height: 25px; flex-shrink: 0; }
+  select option { background: #111318; color: var(--text); }
+  select:focus, input:focus, textarea:focus { border-color: var(--blue); }
+
+  .switch { position: relative; width: 40px; height: 22px; flex-shrink: 0; }
   .switch input { opacity: 0; width: 0; height: 0; }
   .slider {
     position: absolute; inset: 0; border-radius: 999px;
-    background: rgba(255, 255, 255, 0.16); cursor: pointer; transition: background 200ms ease;
+    background: rgba(255, 255, 255, 0.16); cursor: pointer; transition: background 180ms;
   }
   .slider::before {
-    content: ""; position: absolute; width: 19px; height: 19px; left: 3px; top: 3px;
-    border-radius: 50%; background: #FFFFFF; box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
-    transition: transform 200ms cubic-bezier(0.22, 1.25, 0.36, 1);
+    content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
+    border-radius: 50%; background: #FFFFFF; transition: transform 180ms;
   }
-  .switch input:checked + .slider { background: linear-gradient(135deg, #38BDF8, #6366F1); }
-  .switch input:checked + .slider::before { transform: translateX(19px); }
+  .switch input:checked + .slider { background: var(--blue); }
+  .switch input:checked + .slider::before { transform: translateX(18px); }
+
+  .status-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .status-item:last-child { border-bottom: none; }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #4B5563; flex-shrink: 0; }
+  .status-dot.on { background: var(--green); }
+
   .footer {
-    padding: 12px 20px 16px; border-top: 1px solid rgba(255, 255, 255, 0.08);
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 12px 22px; border-top: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between;
   }
   .btn {
-    height: 34px; padding: 0 14px; border-radius: 10px; font-family: inherit;
-    font-size: 12.5px; font-weight: 600; cursor: pointer;
-    border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.06);
-    color: #E2E8F0; transition: all 150ms ease;
+    height: 32px; padding: 0 13px; border-radius: 8px; font-family: inherit;
+    font-size: 12.5px; font-weight: 500; cursor: pointer;
+    border: 1px solid var(--line-strong); background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
   }
-  .btn:hover { background: rgba(255,255,255,0.13); }
-  .btn-primary {
-    border: none; background: linear-gradient(135deg, #38BDF8 0%, #818CF8 100%);
-    color: #06101F; box-shadow: 0 6px 20px rgba(56, 189, 248, 0.3);
-  }
-  .btn-primary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn:hover { background: rgba(255, 255, 255, 0.12); }
+  .btn-primary { border: none; background: #FFFFFF; color: #0A0B0E; font-weight: 600; }
+  .btn-primary:hover { opacity: 0.9; }
 </style>
 </head>
 <body>
 <div class="shell">
-  <div class="header" id="dragHeader">
-    <div class="title-wrap">
-      <div class="orb-dot"></div>
-      <h1>Veil Settings</h1>
-    </div>
-    <button class="close-x" id="btnClose">×</button>
-  </div>
+  <!-- Left Rail -->
+  <aside class="rail">
+    <input class="rail-search" id="railSearch" placeholder="Search settings" oninput="filterSettings(this.value)" />
+    <div class="rail-group">Preferences</div>
+    <button class="rail-item active" data-sec="general" onclick="selectSection('general', 'General', 'Interface layout, startup, and window behavior.')">⚙ General</button>
+    <button class="rail-item" data-sec="appearance" onclick="selectSection('appearance', 'Appearance', 'Visual theme, companion style, and stealth.')">🎨 Appearance</button>
+    <button class="rail-item" data-sec="voice" onclick="selectSection('voice', 'Voice &amp; Meet', 'Mic + Sound mode, 1s silence timer, Meet loopback audio, and local STT.')">🎙 Voice &amp; Meet</button>
 
-  <div class="content">
-    <div>
-      <div class="section-label">Detected AI Connections</div>
-      <div class="card" id="statusList"></div>
+    <div class="rail-group">Agent</div>
+    <button class="rail-item" data-sec="models" onclick="selectSection('models', 'Models', 'Active provider, model override, effort, and API keys.')">✦ Models</button>
+    <button class="rail-item" data-sec="permissions" onclick="selectSection('permissions', 'Permissions', 'CLI permission flags and Display Access kill switch.')">🛡 Permissions</button>
+    <button class="rail-item" data-sec="profile" onclick="selectSection('profile', 'Personal Context', 'Local profile saved in %APPDATA%\\Veil\\profile.md.')">🪪 Personal Context</button>
+
+    <div class="rail-group">System</div>
+    <button class="rail-item" data-sec="system" onclick="selectSection('system', 'Environments', 'Detected CLIs, target monitor, debug terminal, and updates.')">🖥 Environments</button>
+  </aside>
+
+  <!-- Right Content Pane -->
+  <div class="right">
+    <div class="pane-hdr" id="dragHeader">
+      <div>
+        <h1 id="secTitle">General</h1>
+        <p id="secSub">Interface layout, startup, and window behavior.</p>
+      </div>
+      <button class="close-x" id="btnClose">×</button>
     </div>
 
-    <div>
-      <div class="section-label">Provider, Model &amp; Permissions</div>
-      <div class="card">
-        <div class="row">
-          <div class="row-label">Provider</div>
-          <select id="provider">
-            <option value="auto">Auto (Antigravity → Codex → Claude → OpenCode → API)</option>
-            <option value="antigravity">Google Antigravity (agy)</option>
-            <option value="codex">ChatGPT (Codex CLI)</option>
-            <option value="claude_cli">Claude Code CLI</option>
-            <option value="opencode_cli">OpenCode CLI</option>
-            <option value="gemini">Google Gemini API</option>
-            <option value="openai">OpenAI API</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="ollama">Ollama (Local)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Model</div>
-            <div class="row-sub">Blank = provider default</div>
+    <div class="pane-scroll">
+      <!-- General -->
+      <div class="sec-panel active" id="sec-general">
+        <div class="card">
+          <div class="row">
+            <div><div class="row-label">Open Workspace on startup</div><div class="row-sub">Show the full Veil Workspace chat window when launched</div></div>
+            <label class="switch"><input id="open_dashboard_on_start" type="checkbox" /><span class="slider"></span></label>
           </div>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <input id="model" type="text" style="width:175px;" placeholder="Provider default" />
-            <button class="btn" id="btnRefreshModels" type="button" onclick="bridge && bridge.on_refresh_models()">Refresh</button>
+          <div class="row">
+            <div><div class="row-label">Start hidden in system tray</div><div class="row-sub">Keep Veil running quietly until Ctrl+Space is pressed</div></div>
+            <label class="switch"><input id="start_hidden" type="checkbox" /><span class="slider"></span></label>
           </div>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Default Reasoning Effort</div>
-            <div class="row-sub">Low default; clamped automatically to each model's supported levels</div>
+          <div class="row">
+            <div><div class="row-label">Global Show / Recover Hotkey</div><div class="row-sub">Recovers companion strictly inside your target monitor</div></div>
+            <input id="hotkey" type="text" value="Ctrl+Space" readonly style="opacity:0.75;" />
           </div>
-          <select id="thinking_effort">
-            <option value="low">Low (Default)</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-            <option value="xhigh">XHigh</option>
-            <option value="max">Max</option>
-            <option value="ultra">Ultra</option>
-          </select>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Permission Mode</div>
-            <div class="row-sub">CLI flags: <code id="permFlagPreview" style="color:#38BDF8;">agy --effort low --mode auto</code></div>
+          <div class="row">
+            <div><div class="row-label">Target Monitor</div><div class="row-sub" id="screenSummary">Detecting connected displays…</div></div>
+            <select id="target_monitor"></select>
           </div>
-          <select id="permission_mode">
-            <option value="auto">Auto (Default)</option>
-            <option value="review">Review / Manual</option>
-            <option value="bypass">Bypass / Full</option>
-          </select>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">API Key (Optional)</div>
-            <div class="row-sub">Used for REST providers or cloud STT fallback</div>
-          </div>
-          <input id="api_key" type="password" placeholder="Optional API key" />
-        </div>
-        <div class="row">
-          <div class="row-label">Ollama URL</div>
-          <input id="ollama_url" type="text" placeholder="http://127.0.0.1:11434" />
-        </div>
-        <div class="row">
-          <div class="row-label">Ollama Model</div>
-          <input id="ollama_model" type="text" placeholder="qwen2.5vl:7b" />
         </div>
       </div>
-    </div>
 
-    <div>
-      <div class="section-label">Display Access &amp; Target Monitor</div>
-      <div class="card">
-        <div class="row">
-          <div>
-            <div class="row-label">Display Access Default</div>
-            <div class="row-sub">Hybrid lets the CLI view/act on demand; Off hard-blocks all display tools</div>
+      <!-- Appearance -->
+      <div class="sec-panel" id="sec-appearance">
+        <div class="card">
+          <div class="row">
+            <div><div class="row-label">Theme</div><div class="row-sub">Onyx Dark or Crisp Paper Light</div></div>
+            <select id="ui_style">
+              <option value="obsidian">Onyx Dark (#070708)</option>
+              <option value="paper">Paper Light (#FFFFFF)</option>
+              <option value="midnight">Midnight Slate</option>
+              <option value="contrast">High-Contrast OLED</option>
+            </select>
           </div>
-          <select id="execution_mode">
-            <option value="hybrid">Hybrid (On-Demand Display Access)</option>
-            <option value="off">Off (No Display Access — Hard Blocked)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Target Monitor</div>
-            <div class="row-sub" id="screenSummary">Detecting connected displays…</div>
+          <div class="row">
+            <div><div class="row-label">Companion Floating Style</div><div class="row-sub">Buddy avatar or compact capsule bar</div></div>
+            <select id="bar_style">
+              <option value="pet">Companion Buddy</option>
+              <option value="island">Capsule Bar</option>
+            </select>
           </div>
-          <select id="target_monitor"></select>
+          <div class="row">
+            <div><div class="row-label">Meeting Stealth (WDA_EXCLUDEFROMCAPTURE)</div><div class="row-sub">Hide Veil windows from Zoom, Meet, Discord &amp; OBS screen shares</div></div>
+            <label class="switch"><input id="stealth_capture" type="checkbox" /><span class="slider"></span></label>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div>
-      <div class="section-label">Voice, Meet Audio &amp; Subtitles</div>
-      <div class="card">
-        <div class="row">
-          <div>
-            <div class="row-label">Sound Enabled (Two-Way vs Subtitles Only)</div>
-            <div class="row-sub">ON = Mic launches native two-way live voice; OFF = Mic records, auto-submits after silence, shows subtitles only</div>
+      <!-- Voice & Meet -->
+      <div class="sec-panel" id="sec-voice">
+        <div class="card">
+          <div class="row">
+            <div><div class="row-label">Sound Enabled (Two-Way vs Subtitles Only)</div><div class="row-sub">ON = Mic launches native two-way live voice; OFF = 1s silence auto-submit subtitles only</div></div>
+            <label class="switch"><input id="sound_enabled" type="checkbox" /><span class="slider"></span></label>
           </div>
-          <label class="switch"><input id="sound_enabled" type="checkbox" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">One-Way Silence Auto-Submit Timer</div>
-            <div class="row-sub" id="vadPauseLabel">Wait 1.0s (1000 ms) of silence before sending</div>
-          </div>
-          <div style="display:flex; align-items:center; gap:10px; width:245px;">
-            <input id="vad_silence_ms" type="range" min="500" max="2500" step="100" value="1000" style="flex:1; accent-color:#38BDF8;" />
-            <span id="vadPauseVal" style="font-size:12px; color:#7DD3FC; min-width:44px; text-align:right;">1.0s</span>
-          </div>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Show live subtitles above companion</div>
-            <div class="row-sub">Optional floating caption pill above companion (always hidden when idle)</div>
-          </div>
-          <label class="switch"><input id="show_subtitles" type="checkbox" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Meeting Audio Device (WASAPI Loopback)</div>
-            <div class="row-sub">Auto follows active call speakers/headset, or pin a specific output device</div>
-          </div>
-          <select id="meet_audio_device">
-            <option value="auto">Auto (Default Output)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Local STT Whisper Model</div>
-            <div class="row-sub" id="cachedModelsHint">Lazy-loaded only when Meet Mode or One-Way Mic starts</div>
-          </div>
-          <select id="whisper_model">
-            <option value="base">base (Fast multilingual)</option>
-            <option value="base.en">base.en (Ultra-fast English)</option>
-            <option value="tiny">tiny (Lightest)</option>
-            <option value="small">small (Balanced)</option>
-            <option value="distil-small.en">distil-small.en</option>
-            <option value="medium">medium</option>
-            <option value="distil-large-v3">distil-large-v3</option>
-            <option value="large-v3-turbo">large-v3-turbo (High accuracy)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div class="row-label">Local STT Compute Device</div>
-          <select id="whisper_device">
-            <option value="auto">Auto (CUDA GPU → CPU)</option>
-            <option value="cuda">NVIDIA CUDA GPU</option>
-            <option value="cpu">CPU (int8)</option>
-          </select>
-        </div>
-      </div>
-    </div>
-
-    <div>
-      <div class="section-label">Personal Context (profile.md)</div>
-      <div class="card">
-        <div class="row">
-          <div class="row-label">Agent name</div>
-          <input id="agent_name" type="text" placeholder="Veil" />
-        </div>
-        <div class="row">
-          <div class="row-label">What should Veil call you?</div>
-          <input id="user_nickname" type="text" placeholder="e.g. Jay" />
-        </div>
-        <div class="row">
-          <div class="row-label">First name</div>
-          <input type="text" id="profile_first_name" placeholder="First name" />
-        </div>
-        <div class="row">
-          <div class="row-label">Last name</div>
-          <input type="text" id="profile_last_name" placeholder="Last name" />
-        </div>
-        <div class="row">
-          <div class="row-label">Email address</div>
-          <input type="text" id="profile_email" placeholder="you@example.com" />
-        </div>
-        <div class="row">
-          <div class="row-label">Phone number</div>
-          <input type="text" id="profile_phone" placeholder="+1 ..." />
-        </div>
-        <div class="row" style="align-items:flex-start;">
-          <div>
-            <div class="row-label">Personal context</div>
-            <div class="row-sub">Saved locally in %APPDATA%\Veil\profile.md</div>
-          </div>
-          <textarea id="personal_context" rows="3" style="width:245px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);border-radius:10px;color:#F8FAFC;padding:7px 9px;font-family:inherit;font-size:12px;" placeholder="Role, preferences, context..."></textarea>
-        </div>
-      </div>
-    </div>
-
-    <div>
-      <div class="section-label">Appearance, Hotkey &amp; Tools</div>
-      <div class="card">
-        <div class="row">
-          <div class="row-label">Appearance Theme</div>
-          <select id="ui_style">
-            <option value="obsidian">Obsidian Black (Dark)</option>
-            <option value="paper">Paper White (Light)</option>
-            <option value="midnight">Midnight Slate (Dark)</option>
-            <option value="contrast">High-Contrast OLED (Black)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div class="row-label">Companion Floating Style</div>
-          <select id="bar_style">
-            <option value="pet">Companion Buddy</option>
-            <option value="island">Capsule Bar</option>
-          </select>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Global Show / Recover Hotkey</div>
-            <div class="row-sub">Brings companion back on-screen anytime</div>
-          </div>
-          <input id="hotkey" type="text" value="Ctrl+Space" readonly style="opacity:0.75; cursor:default;" />
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Meeting Stealth (WDA_EXCLUDEFROMCAPTURE)</div>
-            <div class="row-sub">Hide Veil windows from Zoom, Meet, Discord &amp; OBS screen shares</div>
-          </div>
-          <label class="switch"><input id="stealth_capture" type="checkbox" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Open Workspace on startup</div>
-            <div class="row-sub">Show the full Veil Workspace chat window on launch</div>
-          </div>
-          <label class="switch"><input id="open_dashboard_on_start" type="checkbox" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">Start hidden in system tray</div>
-            <div class="row-sub">Open anytime with Ctrl+Space</div>
-          </div>
-          <label class="switch"><input id="start_hidden" type="checkbox" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">CLI Debug Terminal (Optional)</div>
-            <div class="row-sub">Normal runs stay hidden in ConPTY; open a terminal only for debugging</div>
-          </div>
-          <button class="btn" id="btnOpenDebugTerminal" type="button" onclick="bridge && bridge.on_open_debug_terminal()">Open Debug Terminal</button>
-        </div>
-        <div class="row">
-          <div>
-            <div class="row-label">App Updates</div>
-            <div class="row-sub" id="updateStatusLine">Checking version…</div>
-            <div id="updateProgressWrap" style="display:none; margin-top:6px; width:240px; height:6px; border-radius:999px; background:rgba(255,255,255,0.1); overflow:hidden;">
-              <div id="updateProgressBar" style="width:0%; height:100%; background:linear-gradient(90deg,#38BDF8,#818CF8); transition:width 140ms linear;"></div>
+          <div class="row">
+            <div><div class="row-label">One-Way Silence Auto-Submit Timer</div><div class="row-sub" id="vadPauseLabel">Wait 1.0s (1000 ms) of silence before sending</div></div>
+            <div style="display:flex; align-items:center; gap:8px; width:220px;">
+              <input id="vad_silence_ms" type="range" min="500" max="2500" step="100" value="1000" style="flex:1; accent-color:#2563EB;" />
+              <span id="vadPauseVal" style="font-size:12px; color:#93C5FD; min-width:36px; text-align:right;">1.0s</span>
             </div>
           </div>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <label class="switch" title="Auto-check updates on launch"><input id="auto_check_updates" type="checkbox" /><span class="slider"></span></label>
-            <button class="btn" id="btnCheckUpdate" type="button">Check Updates</button>
-            <button class="btn btn-primary" id="btnInstallUpdate" type="button" style="display:none;">Install</button>
+          <div class="row">
+            <div><div class="row-label">Show live subtitles above companion</div><div class="row-sub">Optional floating caption pill above companion (always hidden when idle)</div></div>
+            <label class="switch"><input id="show_subtitles" type="checkbox" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Meeting Audio Device (WASAPI Loopback)</div><div class="row-sub">Auto follows active call speakers/headset, or pin an output device</div></div>
+            <select id="meet_audio_device"><option value="auto">Auto (Default Output)</option></select>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Local STT Whisper Model</div><div class="row-sub" id="cachedModelsHint">Lazy-loaded only when Meet Mode or One-Way Mic starts</div></div>
+            <select id="whisper_model">
+              <option value="base">base (Fast multilingual)</option>
+              <option value="base.en">base.en (Ultra-fast English)</option>
+              <option value="tiny">tiny (Lightest)</option>
+              <option value="small">small (Balanced)</option>
+              <option value="distil-small.en">distil-small.en</option>
+              <option value="medium">medium</option>
+              <option value="distil-large-v3">distil-large-v3</option>
+              <option value="large-v3-turbo">large-v3-turbo (High accuracy)</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="row-label">Local STT Compute Device</div>
+            <select id="whisper_device">
+              <option value="auto">Auto (CUDA GPU → CPU)</option>
+              <option value="cuda">NVIDIA CUDA GPU</option>
+              <option value="cpu">CPU (int8)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Models -->
+      <div class="sec-panel" id="sec-models">
+        <div class="card">
+          <div class="row">
+            <div class="row-label">Provider</div>
+            <select id="provider">
+              <option value="auto">Auto (Antigravity → Codex → Claude → OpenCode)</option>
+              <option value="antigravity">Google Antigravity (agy)</option>
+              <option value="codex">ChatGPT (Codex CLI)</option>
+              <option value="claude_cli">Claude Code CLI</option>
+              <option value="opencode_cli">OpenCode CLI</option>
+              <option value="gemini">Google Gemini API</option>
+              <option value="openai">OpenAI API</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="ollama">Ollama (Local)</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Model</div><div class="row-sub">Blank = provider default</div></div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input id="model" type="text" style="width:146px;" placeholder="Provider default" />
+              <button class="btn" id="btnRefreshModels" type="button" onclick="bridge && bridge.on_refresh_models()">Refresh</button>
+            </div>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Default Reasoning Effort</div><div class="row-sub">Low default; clamped to supported levels per model</div></div>
+            <select id="thinking_effort">
+              <option value="low">Low (Default)</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">XHigh</option>
+              <option value="max">Max</option>
+              <option value="ultra">Ultra</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><div class="row-label">API Key (Optional)</div><div class="row-sub">For REST providers or cloud STT fallback</div></div>
+            <input id="api_key" type="password" placeholder="Optional API key" />
+          </div>
+          <div class="row">
+            <div class="row-label">Ollama URL</div>
+            <input id="ollama_url" type="text" placeholder="http://127.0.0.1:11434" />
+          </div>
+          <div class="row">
+            <div class="row-label">Ollama Model</div>
+            <input id="ollama_model" type="text" placeholder="qwen2.5vl:7b" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Permissions -->
+      <div class="sec-panel" id="sec-permissions">
+        <div class="card">
+          <div class="row">
+            <div>
+              <div class="row-label">Action Permission Mode</div>
+              <div class="row-sub">CLI flags: <code id="permFlagPreview" style="color:#60A5FA;">agy --effort low --mode auto</code></div>
+            </div>
+            <select id="permission_mode">
+              <option value="auto">Auto (Default)</option>
+              <option value="review">Review / Manual</option>
+              <option value="bypass">Bypass / Full</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Display Access Default</div><div class="row-sub">Hybrid lets CLI view/act on demand; Off hard-blocks all display tools</div></div>
+            <select id="execution_mode">
+              <option value="hybrid">Hybrid (On-Demand Display Access)</option>
+              <option value="off">Off (Hard Blocked)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Personal Context -->
+      <div class="sec-panel" id="sec-profile">
+        <div class="card">
+          <div class="row"><div class="row-label">Agent name</div><input id="agent_name" type="text" placeholder="Veil" /></div>
+          <div class="row"><div class="row-label">Preferred name</div><input id="user_nickname" type="text" placeholder="e.g. Jay" /></div>
+          <div class="row"><div class="row-label">First name</div><input id="profile_first_name" type="text" /></div>
+          <div class="row"><div class="row-label">Last name</div><input id="profile_last_name" type="text" /></div>
+          <div class="row"><div class="row-label">Email</div><input id="profile_email" type="text" /></div>
+          <div class="row"><div class="row-label">Phone</div><input id="profile_phone" type="text" /></div>
+          <div class="row" style="align-items:flex-start;">
+            <div><div class="row-label">Personal context</div><div class="row-sub">Saved to %APPDATA%\Veil\profile.md</div></div>
+            <textarea id="personal_context" rows="3" style="width:220px;background:rgba(255,255,255,0.05);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:7px 9px;font-family:inherit;font-size:12px;"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <!-- System / Environments -->
+      <div class="sec-panel" id="sec-system">
+        <div>
+          <div class="group-title">Detected AI Connections</div>
+          <div class="card" id="statusList"></div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <div><div class="row-label">CLI Debug Terminal (Optional)</div><div class="row-sub">Normal runs stay hidden in ConPTY; open a terminal only for debugging</div></div>
+            <button class="btn" id="btnOpenDebugTerminal" type="button" onclick="bridge && bridge.on_open_debug_terminal()">Open Debug Terminal</button>
+          </div>
+          <div class="row">
+            <div>
+              <div class="row-label">App Updates</div>
+              <div class="row-sub" id="updateStatusLine">Checking version…</div>
+              <div id="updateProgressWrap" style="display:none; margin-top:6px; width:210px; height:5px; border-radius:999px; background:rgba(255,255,255,0.1); overflow:hidden;">
+                <div id="updateProgressBar" style="width:0%; height:100%; background:var(--blue);"></div>
+              </div>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <label class="switch" title="Auto-check updates"><input id="auto_check_updates" type="checkbox" /><span class="slider"></span></label>
+              <button class="btn" id="btnCheckUpdate" type="button">Check</button>
+              <button class="btn btn-primary" id="btnInstallUpdate" type="button" style="display:none;">Install</button>
+            </div>
           </div>
         </div>
       </div>
     </div>
-  </div>
 
-  <div class="footer">
-    <span style="font-size:11px; color:var(--sub); opacity:0.75;">Veil v0.3.0 · Zymore Technologies</span>
-    <div style="display:flex; gap:8px;">
-      <button class="btn" id="btnCancel" type="button">Cancel</button>
-      <button class="btn btn-primary" id="btnSave" type="button">Save Changes</button>
+    <div class="footer">
+      <span style="font-size:11.5px; color:var(--sub);">Veil v0.3.0 · Zymore Technologies</span>
+      <div style="display:flex; gap:8px;">
+        <button class="btn" id="btnCancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="btnSave" type="button">Save Changes</button>
+      </div>
     </div>
   </div>
 </div>
@@ -406,45 +402,61 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
 let bridge = null;
 
 function escHtml(s) {
-  return String(s ?? "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function selectSection(id, title, sub) {
+  document.querySelectorAll(".rail-item").forEach(b => b.classList.toggle("active", b.dataset.sec === id));
+  document.querySelectorAll(".sec-panel").forEach(p => p.classList.toggle("active", p.id === `sec-${id}`));
+  document.getElementById("secTitle").textContent = title;
+  document.getElementById("secSub").textContent = sub;
+}
+
+function filterSettings(q) {
+  const clean = (q || "").trim().toLowerCase();
+  if (!clean) return;
+  for (const p of document.querySelectorAll(".sec-panel")) {
+    if ((p.textContent || "").toLowerCase().includes(clean)) {
+      const id = p.id.replace("sec-", "");
+      const btn = document.querySelector(`.rail-item[data-sec="${id}"]`);
+      if (btn) btn.click();
+      break;
+    }
+  }
 }
 
 function updateStatuses(payload) {
   const list = document.getElementById("statusList");
-  list.innerHTML = "";
-  for (const st of payload.statuses || []) {
-    const row = document.createElement("div");
-    row.className = "status-item";
-    row.innerHTML = `
-      <div class="status-dot ${st.available ? "on" : ""}"></div>
-      <div>
-        <div class="status-name">${escHtml(st.name)}</div>
-        <div class="status-detail">${escHtml(st.detail)}</div>
-      </div>`;
-    list.appendChild(row);
+  if (list) {
+    list.innerHTML = "";
+    for (const st of payload.statuses || []) {
+      const row = document.createElement("div");
+      row.className = "status-item";
+      row.innerHTML = `<div class="status-dot ${st.available ? "on" : ""}"></div>
+        <div><div style="font-weight:600;font-size:12.5px;">${escHtml(st.name)}</div><div class="row-sub">${escHtml(st.detail)}</div></div>`;
+      list.appendChild(row);
+    }
   }
-
   const displays = payload.displays || [];
   const monSel = document.getElementById("target_monitor");
-  const prevChoice = monSel.value;
-  monSel.innerHTML = "";
-  for (const d of displays) {
-    const opt = document.createElement("option");
-    opt.value = String(d.index);
-    opt.textContent = d.name;
-    monSel.appendChild(opt);
+  if (monSel) {
+    const prev = monSel.value;
+    monSel.innerHTML = "";
+    for (const d of displays) {
+      const opt = document.createElement("option");
+      opt.value = String(d.index);
+      opt.textContent = d.name;
+      monSel.appendChild(opt);
+    }
+    if (!displays.length) {
+      const opt = document.createElement("option");
+      opt.value = "1"; opt.textContent = "Display 1 (Primary)";
+      monSel.appendChild(opt);
+    }
+    monSel.value = prev || String(payload.target_monitor || 1);
   }
-  if (!displays.length) {
-    const opt = document.createElement("option");
-    opt.value = "1";
-    opt.textContent = "Display 1 (Primary)";
-    monSel.appendChild(opt);
-  }
-  monSel.value = prevChoice || String(payload.target_monitor || 1);
-  document.getElementById("screenSummary").textContent =
-    `${displays.length || 1} display${displays.length === 1 ? "" : "s"} detected`;
+  const ss = document.getElementById("screenSummary");
+  if (ss) ss.textContent = `${displays.length || 1} display${displays.length === 1 ? "" : "s"} detected`;
 }
 
 function updateVadLabel(ms) {
@@ -485,31 +497,18 @@ function hydrate(payload) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
-
   const pf = document.getElementById("permFlagPreview");
   if (pf && payload.permission_preview) pf.textContent = payload.permission_preview;
-
   const vadEl = document.getElementById("vad_silence_ms");
-  if (vadEl) {
-    vadEl.value = c.vad_silence_ms || 1000;
-    updateVadLabel(vadEl.value);
-  }
-
+  if (vadEl) { vadEl.value = c.vad_silence_ms || 1000; updateVadLabel(vadEl.value); }
   for (const id of ["sound_enabled","show_subtitles","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
-
-  if (payload.app_version) {
-    setUpdateStatus(`Current version v${payload.app_version}`, false);
-  }
-
-  updateStatuses({
-    statuses: payload.statuses || [],
-    displays: payload.displays || [],
-    target_monitor: c.target_monitor || 1,
-  });
-  document.getElementById("target_monitor").value = String(c.target_monitor || 1);
+  if (payload.app_version) setUpdateStatus(`Current version v${payload.app_version}`, false);
+  updateStatuses({ statuses: payload.statuses || [], displays: payload.displays || [], target_monitor: c.target_monitor || 1 });
+  const monSel = document.getElementById("target_monitor");
+  if (monSel) monSel.value = String(c.target_monitor || 1);
 }
 
 function collect() {
@@ -541,11 +540,9 @@ function setUpdateStatus(text, canInstall, pct) {
   const bar = document.getElementById("updateProgressBar");
   if (wrap && bar) {
     if (typeof pct === "number" && pct >= 0 && pct <= 100) {
-      wrap.style.display = "block";
-      bar.style.width = `${pct}%`;
+      wrap.style.display = "block"; bar.style.width = `${pct}%`;
     } else {
-      wrap.style.display = "none";
-      bar.style.width = "0%";
+      wrap.style.display = "none"; bar.style.width = "0%";
     }
   }
 }

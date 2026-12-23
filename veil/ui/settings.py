@@ -147,7 +147,7 @@ class SettingsDialog(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(560, 680)
+        self.resize(760, 620)
         self._center_on_screen()
 
         layout = QVBoxLayout(self)

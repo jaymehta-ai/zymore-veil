@@ -186,6 +186,7 @@ class _PersistentAgySession:
 
             deadline = time.monotonic() + max(0.05, float(timeout))
             text_chunks: list[str] = []
+            tool_steps: list[dict[str, Any]] = []
 
             while True:
                 remaining = deadline - time.monotonic()
@@ -246,10 +247,15 @@ class _PersistentAgySession:
                     if "tool" in stype or "mcp" in stype:
                         if state == "ACTIVE" and active_tool_started is None:
                             active_tool_started = time.monotonic()
+                            t_label = str(upd.get("tool_name") or upd.get("name") or stype).strip()
+                            tool_steps.append({"type": stype, "label": t_label})
                             if on_event:
-                                on_event(f"Antigravity: running {stype}…")
+                                on_event(f"Antigravity: running {t_label}…")
                         elif state == "DONE" and active_tool_started is not None:
-                            tool_call_ms += (time.monotonic() - active_tool_started) * 1000.0
+                            elapsed_step = round((time.monotonic() - active_tool_started) * 1000.0, 1)
+                            tool_call_ms += elapsed_step
+                            if tool_steps:
+                                tool_steps[-1]["duration_ms"] = elapsed_step
                             active_tool_started = None
                     if delta:
                         if first_token_ms is None:
@@ -274,7 +280,18 @@ class _PersistentAgySession:
                         err_msg = str(res.get("error") or "agy returned ERROR")
                         err_tail = self.stderr_summary()
                         raise RuntimeError(err_msg + (f" | stderr: {err_tail}" if err_tail else ""))
-                    reply = str(res.get("response") or "").strip() or "".join(text_chunks).strip()
+                    final_resp = str(res.get("response") or "").strip()
+                    accumulated = "".join(text_chunks).strip()
+                    if not final_resp:
+                        reply = accumulated
+                    elif not accumulated:
+                        reply = final_resp
+                    elif final_resp in accumulated and len(accumulated) > len(final_resp):
+                        reply = accumulated
+                    elif accumulated in final_resp:
+                        reply = final_resp
+                    else:
+                        reply = f"{accumulated}\n\n{final_resp}"
                     total_ms = round((time.monotonic() - t0) * 1000.0, 1)
                     if first_token_ms is None:
                         first_token_ms = total_ms
@@ -285,6 +302,7 @@ class _PersistentAgySession:
                         "tool_call_ms": round(tool_call_ms, 1),
                         "total_ms": total_ms,
                         "conversation_id": self.conversation_id,
+                        "steps": tool_steps,
                     }
 
             total_ms = round((time.monotonic() - t0) * 1000.0, 1)
@@ -294,6 +312,7 @@ class _PersistentAgySession:
                 "tool_call_ms": round(tool_call_ms, 1),
                 "total_ms": total_ms,
                 "conversation_id": self.conversation_id,
+                "steps": tool_steps,
             }
 
     def close(self) -> None:

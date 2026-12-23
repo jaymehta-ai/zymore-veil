@@ -250,6 +250,10 @@ class VeilApplication:
 
         self._connect_signals()
         self._sync_display_access_ui()
+        # Auto-restore most recent conversation on startup so passive chat retention works immediately
+        recent_convs = self.router.conversations.list_conversations(limit=1)
+        if recent_convs:
+            self._on_conversation_selected(str(recent_convs[0].get("id") or ""))
         self._sync_workspace_ui()
         self._setup_tray()
         for win in (self.bar, self.dashboard, self.settings_win, self.meet_win):
@@ -517,6 +521,9 @@ class VeilApplication:
         self.dashboard.kill_task_requested.connect(lambda _tid: self.cancel_active_task())
         self.dashboard.context_saved.connect(self._on_workspace_context_saved)
         self.dashboard.thread_selected.connect(self._on_conversation_selected)
+        self.dashboard.thread_renamed.connect(self._on_conversation_renamed)
+        self.dashboard.thread_pinned.connect(self._on_conversation_pinned)
+        self.dashboard.thread_deleted.connect(self._on_conversation_deleted)
         self.dashboard.workspace_changed.connect(self._on_workspace_dir_changed)
         self.dashboard.window_resized.connect(self._on_dashboard_resized)
 
@@ -1093,8 +1100,49 @@ class VeilApplication:
         self._on_new_task()
 
     def _on_conversation_selected(self, conv_id: str) -> None:
-        msgs = self.router.switch_conversation(conv_id)
-        self.dashboard.set_thread_messages(msgs, conv_id)
+        cid = (conv_id or "").strip()
+        if not cid:
+            return
+        meta = self.router.conversations.get_meta(cid)
+        if meta:
+            ws = str(meta.get("workspace_path") or meta.get("workspace_dir") or "").strip()
+            if ws and ws != self.config.workspace_dir:
+                self.config.workspace_dir = ws
+            prov = str(meta.get("provider") or meta.get("active_provider") or "").strip()
+            if prov:
+                self.config.provider = prov
+            mod = str(meta.get("model") or "").strip()
+            if mod:
+                self.config.model = mod
+            eff = str(meta.get("effort") or "").strip()
+            if eff:
+                self.config.thinking_effort = eff
+            pm = str(meta.get("permission_mode") or "").strip()
+            if pm:
+                self.config.permission_mode = normalize_permission_mode(pm)
+            self.router.update_config(self.config)
+        msgs = self.router.switch_conversation(cid)
+        self.dashboard.set_threads(self.router.conversations.list_conversations(), cid)
+        self.dashboard.set_thread_messages(msgs, cid)
+
+    def _on_conversation_renamed(self, conv_id: str, new_title: str) -> None:
+        if self.router.conversations.rename_conversation(conv_id, new_title):
+            self._sync_workspace_ui()
+
+    def _on_conversation_pinned(self, conv_id: str) -> None:
+        if self.router.conversations.pin_conversation(conv_id):
+            self._sync_workspace_ui()
+
+    def _on_conversation_deleted(self, conv_id: str) -> None:
+        self.router.conversations.delete_conversation(conv_id)
+        if self.router.active_conversation_id == conv_id:
+            remaining = self.router.conversations.list_conversations(limit=1)
+            if remaining:
+                self._on_conversation_selected(str(remaining[0].get("id") or ""))
+            else:
+                self._on_new_task()
+                return
+        self._sync_workspace_ui()
 
     def _on_browser_control_changed(self, allowed: bool) -> None:
         self.config.allow_internal_browser = bool(allowed)
