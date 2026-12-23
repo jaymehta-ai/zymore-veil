@@ -378,7 +378,10 @@ class AgentRouter:
             if not cli:
                 return pid, []
             agy = self._get_antigravity()
-            return pid, [cli, *agy._build_flags()]
+            # Antigravity CLI 1.6.3 disables `/voice live` ("Live mode isn't available in this session")
+            # when `--dangerously-skip-permissions` is passed; strip it for the interactive ConPTY voice session.
+            flags = [f for f in agy._build_flags() if f != "--dangerously-skip-permissions"]
+            return pid, [cli, *flags]
 
         if pid == "codex":
             _, _, cmd_override = self.config.resolve_codex_target()

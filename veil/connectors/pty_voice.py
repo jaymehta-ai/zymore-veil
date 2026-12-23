@@ -45,8 +45,10 @@ _PROMPT_READY_RE = re.compile(
     r"(?:\?\s*for\s*shortcuts|accept-edits|auto\s*mode|plan\s*mode|codex>|>\s*$)",
     flags=re.IGNORECASE,
 )
+_FULL_READY_RE = re.compile(r"(?:ctx\s+\d+%|\d+%\(\d+[hd]\))", flags=re.IGNORECASE)
+_RECORDING_RE = re.compile(r"(?:recording\s+\d+:\d+|enter\s+or\s+f5\s+to\s+insert)", flags=re.IGNORECASE)
 _VOICE_CONNECTED_RE = re.compile(
-    r"(?:voice\s+(?:live|mode|session|connected|active|started|ready)|listening|duplex\s+on|connected\s+to\s+voice|talk\s+to\s+the\s+agent|●\s*live\b)",
+    r"(?:started\s+voice\s+chat|●\s*live\b|talk\s+to\s+the\s+agent|duplex\s+on|connected\s+to\s+voice|f6\s+mutes?\s+the\s+microphone)",
     flags=re.IGNORECASE,
 )
 _VOICE_STOPPED_RE = re.compile(
@@ -54,7 +56,7 @@ _VOICE_STOPPED_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _VOICE_ERROR_RE = re.compile(
-    r"(?:/logout|not\s+authenticated|auth(?:entication)?\s+(?:error|failed|required)|voice\s+(?:not\s+supported|unavailable|failed|error)|permission\s+denied)",
+    r"(?:/logout|not\s+authenticated|live\s+mode\s+isn'?t\s+available|not\s+available\s+in\s+this\s+session|auth(?:entication)?\s+(?:error|failed|required)|voice\s+(?:not\s+supported|unavailable|failed|error)|permission\s+denied)",
     flags=re.IGNORECASE,
 )
 _APPROVAL_RE = re.compile(
@@ -252,6 +254,7 @@ class HiddenConPTYVoice:
         self._signature: tuple[Any, ...] = ()
         self._provider: str = ""
         self._live_active = False
+        self._connecting = False
         self._approval_pending = False
         self.last_handshake_ms: float = 0.0
 
@@ -526,7 +529,7 @@ class HiddenConPTYVoice:
                 continue
             if not self._ready_evt.is_set() and _PROMPT_READY_RE.search(cleaned_row):
                 self._ready_evt.set()
-            if self._live_active:
+            if self._live_active or self._connecting:
                 if _VOICE_STOPPED_RE.search(cleaned_row):
                     stopped_seen = True
                 elif _VOICE_ERROR_RE.search(cleaned_row):
@@ -768,28 +771,53 @@ class HiddenConPTYVoice:
         self._voice_error = ""
         self._reset_turn_buffers()
         self._live_active = False
+        self._connecting = True
 
         clean_voice = (voice or "").strip()
         if provider == "antigravity":
-            # Wait cleanly for prompt to be ready before writing leading "/" command so it never drops to "voice live"
-            if not self._ready_evt.is_set():
-                self._ready_evt.wait(timeout=2.0)
-            time.sleep(0.35)
+            # Wait for the real agy status bar (`ctx 0%` / quota meter) so the voice backend is ready
+            t_wait = time.monotonic()
+            while time.monotonic() - t_wait < max(1.0, float(ready_timeout)):
+                if _FULL_READY_RE.search("\n".join(self._screen.display)):
+                    break
+                if not self.is_running:
+                    break
+                time.sleep(0.1)
+            time.sleep(0.4)
             if clean_voice:
                 self._write(f"/voice {clean_voice}\r")
-                time.sleep(0.3)
-            self._write("/voice live\r")
+                time.sleep(0.35)
+            # In Antigravity CLI 1.6.3, `/voice live` prints "Live mode isn't available in this session."
+            # Sending `/voice` initializes dictation (`Recording ...`); discarding with `Esc` and sending
+            # `/voice` a second time reliably enters two-way live voice (`Started voice chat` / `● Live`).
+            self._voice_error = ""
+            self._voice_connected_evt.clear()
+            self._write("/voice\r")
+            t_rec = time.monotonic()
+            while time.monotonic() - t_rec < 3.0 and not self._voice_connected_evt.is_set():
+                if any(_RECORDING_RE.search(r) for r in self._screen.display):
+                    self._write("\x1b")
+                    time.sleep(0.4)
+                    self._voice_error = ""
+                    self._write("/voice\r")
+                    break
+                if not self.is_running or self._voice_error:
+                    break
+                time.sleep(0.1)
         elif provider == "codex":
             self._write("/voice\r")
         else:
+            self._connecting = False
             self._emit_voice_state("idle")
             return {"ok": False, "error": f"Provider '{provider}' has no native ConPTY voice mode."}
 
-        first_wait = min(4.0, max(1.0, float(handshake_timeout)))
+        first_wait = min(4.5, max(1.0, float(handshake_timeout)))
         connected = self._voice_connected_evt.wait(timeout=first_wait)
-        # Retry /voice live once cleanly if prompt was still settling on cold boot
+        # Retry /voice once cleanly if still settling on cold boot
         if not connected and self.is_running and not self._voice_error and provider == "antigravity":
-            self._write("/voice live\r")
+            self._write("\x1b")
+            time.sleep(0.3)
+            self._write("/voice\r")
             rem = max(1.0, float(handshake_timeout) - first_wait)
             connected = self._voice_connected_evt.wait(timeout=rem)
 
@@ -799,6 +827,7 @@ class HiddenConPTYVoice:
             err = self._voice_error or (
                 "Live voice PTY exited before connecting." if not self.is_running else "Timed out waiting for live voice connection."
             )
+            self._connecting = False
             self._live_active = False
             self.close()
             self._emit_voice_state("idle")
@@ -810,6 +839,7 @@ class HiddenConPTYVoice:
                 "recent": self.recent_lines(8),
             }
 
+        self._connecting = False
         self._live_active = True
         # Suppress internal startup greeting instruction from visible transcript/Workspace UI
         clean_greet = (greet_prompt or "").strip()
@@ -833,7 +863,8 @@ class HiddenConPTYVoice:
         if self.is_running and self._live_active:
             try:
                 if self._provider == "antigravity":
-                    self._write("/voice stop\r")
+                    # `Esc` on an empty prompt hangs up live voice chat in agy 1.6.3
+                    self._write("\x1b")
                 elif self._provider == "codex":
                     self._write("\x1b")
                 time.sleep(0.2)
@@ -865,6 +896,7 @@ class HiddenConPTYVoice:
             self._stop_reader.set()
             if self._live_active:
                 self.finalize_turn()
+            self._connecting = False
             self._live_active = False
             self._ready_evt.clear()
             self._voice_connected_evt.clear()
