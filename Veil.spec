@@ -24,6 +24,11 @@ hiddenimports = [
     "pyaudiowpatch",
     "winpty",
     "pyte",
+    "websockets",
+    "websockets.asyncio.server",
+    "websockets.asyncio.client",
+    "websockets.http11",
+    "websockets.datastructures",
     "pywebpush",
     "py_vapid",
     "dxcam",
@@ -40,7 +45,7 @@ for pkg in ("faster_whisper", "kokoro_onnx", "espeakng_loader", "phonemizer", "c
     except Exception:
         pass
 
-for pkg in ("ctranslate2", "onnxruntime", "av", "_sounddevice_data", "pyaudiowpatch"):
+for pkg in ("ctranslate2", "onnxruntime", "av", "_sounddevice_data", "pyaudiowpatch", "winpty", "dxcam"):
     try:
         binaries += collect_dynamic_libs(pkg)
         datas += collect_data_files(pkg)
@@ -55,7 +60,7 @@ if nvidia_dir.is_dir():
         for dll in bin_dir.glob("*.dll"):
             binaries.append((str(dll), f"nvidia/{pkg_name}/bin"))
 
-for pkg in ("comtypes", "av", "kokoro_onnx", "edge_tts", "mss"):
+for pkg in ("comtypes", "av", "kokoro_onnx", "edge_tts", "mss", "websockets", "winrt"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception:

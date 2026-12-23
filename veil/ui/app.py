@@ -317,9 +317,9 @@ class VeilApplication:
             stealth_enabled=self.config.stealth_capture,
             monitor_index=self.config.target_monitor,
         )
-        from pathlib import Path as _Path
+        from ..resources import find_resource
 
-        _has_react_dist = (_Path(__file__).resolve().parent.parent.parent / "frontend" / "dist" / "index.html").is_file()
+        _has_react_dist = find_resource("frontend/dist/index.html") is not None
         self.dashboard = DashboardDialog(
             self.activity_store,
             plugin_store=self.plugin_store,

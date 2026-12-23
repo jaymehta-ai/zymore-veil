@@ -526,8 +526,10 @@ class DashboardDialog(QWidget):
             return
         if self._using_react_ui and self._frontend_url == clean and self.view.url().toString().rstrip("/") == clean.rstrip("/"):
             return
-        assets_dir = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist" / "assets"
-        if assets_dir.is_dir():
+        from ..resources import find_resource
+
+        assets_dir = find_resource("frontend/dist/assets")
+        if assets_dir is not None and assets_dir.is_dir():
             js_sizes = ", ".join(
                 f"{p.name}={p.stat().st_size / 1024.0:.1f}KB"
                 for p in sorted(assets_dir.glob("*.js"))

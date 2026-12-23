@@ -15,6 +15,11 @@ import urllib.parse
 
 
 def _default_frontend_dist() -> Path:
+    from .resources import find_resource
+
+    found = find_resource("frontend/dist")
+    if found is not None:
+        return found
     return Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 
