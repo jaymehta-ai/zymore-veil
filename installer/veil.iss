@@ -53,3 +53,25 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall
+
+[Code]
+procedure KillRunningVeilProcesses();
+var
+  ResultCode: Integer;
+begin
+  // Force-close Veil GUI and background `Veil.exe --mcp` servers held by IDEs/CLIs.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  KillRunningVeilProcesses();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  KillRunningVeilProcesses();
+  Result := True;
+end;
