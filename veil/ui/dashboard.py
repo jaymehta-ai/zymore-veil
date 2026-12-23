@@ -6,6 +6,7 @@ import ctypes
 import ctypes.wintypes
 import json
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -305,6 +306,7 @@ class DashboardDialog(QWidget):
     save_macro_requested = Signal(str)
     workspace_changed = Signal(str)
     window_resized = Signal(int, int)
+    first_paint_done = Signal()
 
     MIN_WIDTH = 980
     MIN_HEIGHT = 700
@@ -321,6 +323,7 @@ class DashboardDialog(QWidget):
         show_browser_pane: bool = False,
         initial_width: int = 980,
         initial_height: int = 700,
+        defer_html: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -331,6 +334,8 @@ class DashboardDialog(QWidget):
         self._page_ready = False
         self._using_react_ui = False
         self._frontend_url: str = ""
+        self._load_started_at: float = 0.0
+        self._first_paint_emitted: bool = False
         self._win11_styles_applied = False
         self._busy = False
         self._chat_dictating = False
@@ -421,6 +426,8 @@ class DashboardDialog(QWidget):
         self.view.setPage(self._web_page)
         self._web_page.setBackgroundColor(QColor("#111113"))
         self._web_page.renderProcessTerminated.connect(self._on_render_process_terminated)
+        self.view.loadStarted.connect(self._on_load_started)
+        self.view.loadFinished.connect(self._on_load_finished)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
 
         self.browser_pane = VeilBrowserPane(allow_control=allow_browser_control, parent=self.splitter)
@@ -479,7 +486,10 @@ class DashboardDialog(QWidget):
         self._bridge.select_workspace_req.connect(self._on_select_workspace)
         self._bridge.clear_workspace_req.connect(self._on_clear_workspace)
 
-        self.view.setHtml(inject_webchannel(DASHBOARD_HTML))
+        # Skip parsing legacy DASHBOARD_HTML when the caller will immediately load frontend/dist
+        # (avoids a wasted double UI load on Veil startup).
+        if not defer_html:
+            self.view.setHtml(inject_webchannel(DASHBOARD_HTML))
         layout.addWidget(self.splitter, 1)
 
         grip_row = QHBoxLayout()
@@ -498,11 +508,30 @@ class DashboardDialog(QWidget):
         if self._page_ready and not self._using_react_ui:
             self.view.page().runJavaScript(code)
 
+    def _on_load_started(self) -> None:
+        self._load_started_at = time.monotonic()
+
+    def _on_load_finished(self, ok: bool) -> None:
+        dur_ms = (time.monotonic() - self._load_started_at) * 1000.0 if self._load_started_at else 0.0
+        target = self._frontend_url or "embedded-html"
+        print(f"[veil-perf] webview_load ok={ok} url={target} load_ms={dur_ms:.1f}", file=sys.stderr, flush=True)
+        if not self._first_paint_emitted:
+            self._first_paint_emitted = True
+            self.first_paint_done.emit()
+
     def load_frontend_url(self, url: str) -> None:
-        """Load the compiled shared React UI served by LocalUnifiedServer."""
-        clean = (url or "").strip()
+        """Load the compiled shared React UI served by LocalUnifiedServer (forced 127.0.0.1)."""
+        clean = (url or "").strip().replace("://localhost", "://127.0.0.1")
         if not clean:
             return
+        assets_dir = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist" / "assets"
+        if assets_dir.is_dir():
+            js_sizes = ", ".join(
+                f"{p.name}={p.stat().st_size / 1024.0:.1f}KB"
+                for p in sorted(assets_dir.glob("*.js"))
+            )
+            if js_sizes:
+                print(f"[veil-perf] bundle_js {js_sizes}", file=sys.stderr, flush=True)
         self._frontend_url = clean
         self._using_react_ui = True
         self._page_ready = True

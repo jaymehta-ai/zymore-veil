@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { Suspense, lazy, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -14,7 +14,10 @@ import {
   AlertCircle,
 } from "lucide-react";
 import type { ChatMessage, ToolStep } from "../types";
-import { MarkdownBody } from "./MarkdownBody";
+
+const LazyMarkdownBody = lazy(() =>
+  import("./MarkdownBody").then((m) => ({ default: m.MarkdownBody }))
+);
 
 interface TurnCardProps {
   id: string;
@@ -157,9 +160,11 @@ export const TurnCard: React.FC<TurnCardProps> = ({ id, message, verboseSteps })
         </div>
       ) : null}
 
-      {/* Stage C: Single Live-Streaming Markdown Response */}
+      {/* Stage C: Single Live-Streaming Markdown Response (lazy-loaded) */}
       {body ? (
-        <MarkdownBody text={body} />
+        <Suspense fallback={<div className="whitespace-pre-wrap text-[14px] text-ink2">{body}</div>}>
+          <LazyMarkdownBody text={body} />
+        </Suspense>
       ) : message.live ? (
         <div className="inline-flex items-center gap-2 text-[13px] text-muted">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />

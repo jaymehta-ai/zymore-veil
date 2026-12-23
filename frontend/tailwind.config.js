@@ -4,8 +4,8 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['"Google Sans"', '"Segoe UI"', "system-ui", "sans-serif"],
-        mono: ['"Google Sans Code"', '"Cascadia Code"', "Consolas", "monospace"],
+        sans: ['"Segoe UI"', "system-ui", "-apple-system", "sans-serif"],
+        mono: ['"Cascadia Code"', "Consolas", "ui-monospace", "monospace"],
       },
       colors: {
         shell: "var(--shell)",

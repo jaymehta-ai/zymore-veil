@@ -16,7 +16,13 @@ export function resolveWsUrl(): string {
   const explicit = params.get("ws");
   if (explicit) return explicit;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const host = window.location.host || "127.0.0.1:8765";
+  let host = window.location.host || "127.0.0.1:8765";
+  // Force IPv4 loopback to avoid Windows IPv6 localhost resolution stalls
+  if (host.startsWith("localhost:")) {
+    host = "127.0.0.1:" + host.slice("localhost:".length);
+  } else if (host === "localhost") {
+    host = "127.0.0.1";
+  }
   return `${proto}//${host}/ws`;
 }
 

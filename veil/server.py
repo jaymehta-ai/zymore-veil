@@ -6,7 +6,9 @@ import asyncio
 import http
 import json
 import mimetypes
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 import urllib.parse
@@ -42,6 +44,8 @@ class LocalUnifiedServer:
         self._clients: set[Any] = set()
         self._clients_lock = threading.Lock()
         self._pending_approvals: dict[str, tuple[threading.Event, list[bool]]] = {}
+        self._first_snapshot_logged = False
+        self._started_at: float = 0.0
 
     @property
     def is_running(self) -> bool:
@@ -61,10 +65,17 @@ class LocalUnifiedServer:
     def start(self, timeout: float = 5.0) -> int:
         if self.is_running:
             return self.port
+        self._started_at = time.monotonic()
         self._ready.clear()
         self._thread = threading.Thread(target=self._run_thread, daemon=True, name="veil-local-ws")
         self._thread.start()
         self._ready.wait(timeout=max(0.5, float(timeout)))
+        if self.port > 0:
+            print(
+                f"[veil-perf] local_server_ready url={self.http_url} ready_ms={(time.monotonic() - self._started_at) * 1000.0:.1f}",
+                file=sys.stderr,
+                flush=True,
+            )
         return self.port
 
     def stop(self) -> None:
@@ -209,8 +220,17 @@ class LocalUnifiedServer:
         self._clients.add(websocket)
         try:
             try:
+                t_s = time.monotonic()
                 snap = await asyncio.to_thread(self.get_state)
-                await websocket.send(json.dumps({"type": "state_snapshot", "state": snap}, ensure_ascii=False))
+                raw_snap = json.dumps({"type": "state_snapshot", "state": snap}, ensure_ascii=False)
+                await websocket.send(raw_snap)
+                if not self._first_snapshot_logged:
+                    self._first_snapshot_logged = True
+                    print(
+                        f"[veil-perf] first_ws_snapshot_sent size_kb={len(raw_snap.encode('utf-8')) / 1024.0:.1f} gen_ms={(time.monotonic() - t_s) * 1000.0:.1f}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
             except Exception:
                 pass
 

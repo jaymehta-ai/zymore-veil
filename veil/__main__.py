@@ -30,6 +30,8 @@ def _acquire_single_instance_mutex() -> bool:
 
 
 def main() -> int:
+    import os
+
     multiprocessing.freeze_support()
     if "--mcp" in sys.argv[1:]:
         from veil.mcp_server import run_mcp_stdio
@@ -38,6 +40,11 @@ def main() -> int:
 
     if not _acquire_single_instance_mutex():
         return 0
+
+    # Prevent Qt WebEngine from stalling on Windows WPAD / system proxy auto-detection for 127.0.0.1
+    cur_flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").strip()
+    if "--no-proxy-server" not in cur_flags:
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{cur_flags} --no-proxy-server".strip()
 
     from veil.win32.dpi import ensure_dpi_aware
     from veil.ui.app import VeilApplication

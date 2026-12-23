@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   Check,
@@ -16,11 +16,16 @@ import { VeilWSClient, type IncomingMessage } from "./lib/ws";
 import { normalizeAppState, normalizeTurnEvent } from "./lib/normalize";
 import type { AppState, ChatMessage, PermissionMode, PermissionPrompt, TurnEvent } from "./types";
 import { Composer } from "./components/Composer";
-import { PluginsModal } from "./components/PluginsModal";
-import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { TurnCard } from "./components/TurnCard";
 import { VeilLogo } from "./components/VeilLogo";
+
+const LazySettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const LazyPluginsModal = lazy(() =>
+  import("./components/PluginsModal").then((m) => ({ default: m.PluginsModal }))
+);
 
 const EMPTY_STATE: AppState = {
   conversations: [],
@@ -207,9 +212,15 @@ export default function App() {
   useEffect(() => {
     const client = new VeilWSClient();
     wsRef.current = client;
+    let firstSnapLogged = false;
+    const tMount = performance.now();
     const offStatus = client.onStatus(setConnected);
     const offMsg = client.onMessage((msg: IncomingMessage) => {
       if (msg.type === "state_snapshot") {
+        if (!firstSnapLogged) {
+          firstSnapLogged = true;
+          console.info(`[veil-perf] first_ws_snapshot_ms=${(performance.now() - tMount).toFixed(1)}`);
+        }
         const nextState = normalizeAppState(msg.state, EMPTY_STATE);
         setState(nextState);
         if (!nextState.busy) {
@@ -523,26 +534,34 @@ export default function App() {
         </div>
       </main>
 
-      {/* Modals */}
-      <SettingsModal
-        open={settingsOpen}
-        initialSection={settingsSection}
-        state={state}
-        onClose={() => setSettingsOpen(false)}
-        onUpdateSettings={(patch) => send("update_settings", { settings: patch })}
-        onOpenDebugTerminal={() => send("open_debug_terminal")}
-        onCheckUpdates={() => send("check_updates")}
-        onTestCallveil={() => send("test_callveil")}
-        onToggleStealth={() => send("toggle_stealth")}
-      />
+      {/* Modals (lazy-loaded on demand to keep initial JS bundle tiny) */}
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <LazySettingsModal
+            open={settingsOpen}
+            initialSection={settingsSection}
+            state={state}
+            onClose={() => setSettingsOpen(false)}
+            onUpdateSettings={(patch) => send("update_settings", { settings: patch })}
+            onOpenDebugTerminal={() => send("open_debug_terminal")}
+            onCheckUpdates={() => send("check_updates")}
+            onTestCallveil={() => send("test_callveil")}
+            onToggleStealth={() => send("toggle_stealth")}
+          />
+        </Suspense>
+      ) : null}
 
-      <PluginsModal
-        open={pluginsOpen}
-        plugins={state.plugins || []}
-        onClose={() => setPluginsOpen(false)}
-        onInstall={(spec) => send("install_plugin", { spec })}
-        onDelete={(id) => send("delete_plugin", { plugin_id: id })}
-      />
+      {pluginsOpen ? (
+        <Suspense fallback={null}>
+          <LazyPluginsModal
+            open={pluginsOpen}
+            plugins={state.plugins || []}
+            onClose={() => setPluginsOpen(false)}
+            onInstall={(spec) => send("install_plugin", { spec })}
+            onDelete={(id) => send("delete_plugin", { plugin_id: id })}
+          />
+        </Suspense>
+      ) : null}
 
       {/* Incoming Call Overlay (PWA / CallVeil) */}
       {incomingCall ? (

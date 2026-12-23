@@ -259,6 +259,12 @@ class VeilApplication:
                 pass
 
         self.qt_app = QApplication.instance() or QApplication(argv or sys.argv)
+        try:
+            from PySide6.QtNetwork import QNetworkProxyFactory
+
+            QNetworkProxyFactory.setUseSystemConfiguration(False)
+        except Exception:
+            pass
         self.qt_app.setQuitOnLastWindowClosed(False)
         self.qt_app.setApplicationName("Veil")
         self._app_icon = _create_tray_icon()
@@ -310,6 +316,9 @@ class VeilApplication:
             stealth_enabled=self.config.stealth_capture,
             monitor_index=self.config.target_monitor,
         )
+        from pathlib import Path as _Path
+
+        _has_react_dist = (_Path(__file__).resolve().parent.parent.parent / "frontend" / "dist" / "index.html").is_file()
         self.dashboard = DashboardDialog(
             self.activity_store,
             plugin_store=self.plugin_store,
@@ -319,6 +328,7 @@ class VeilApplication:
             show_browser_pane=self.config.show_browser_pane,
             initial_width=self.config.dashboard_width,
             initial_height=self.config.dashboard_height,
+            defer_html=_has_react_dist,
         )
         self.dashboard.set_ui_style(self.config.ui_style)
         self.meet_win = MeetWindow(
@@ -390,19 +400,27 @@ class VeilApplication:
             handle_action=self._handle_local_server_action,
         )
 
+        self._deferred_warmup_started = False
+        self.dashboard.first_paint_done.connect(self._on_first_paint_ready)
         if warmup:
             self._start_mcp_bridge()
             self._start_local_server()
-            self.callveil.start()
             if self.config.local_voice_enabled:
                 self._ensure_local_voice()
             if self.config.listen_meeting_audio:
                 self._start_meet_mode()
-            # Warm-spawn active CLI, hidden ConPTY voice, and live model list in background (no greeting)
-            threading.Thread(target=self._startup_warmup, daemon=True, name="veil-warmup").start()
-            self._refresh_workspace_models()
-            if self.config.auto_check_updates:
-                self.check_updates(self.config.update_manifest_url or DEFAULT_UPDATE_MANIFEST_URL, silent_auto=True)
+            # Defer ACP warmup, auto-start voice, CallVeil WS, and model discovery until AFTER initial paint
+            QTimer.singleShot(2500, self._on_first_paint_ready)
+
+    def _on_first_paint_ready(self) -> None:
+        if getattr(self, "_deferred_warmup_started", False) or self._shutting_down:
+            return
+        self._deferred_warmup_started = True
+        self.callveil.start()
+        threading.Thread(target=self._startup_warmup, daemon=True, name="veil-warmup").start()
+        self._refresh_workspace_models()
+        if self.config.auto_check_updates:
+            self.check_updates(self.config.update_manifest_url or DEFAULT_UPDATE_MANIFEST_URL, silent_auto=True)
 
     def _ensure_local_voice(self) -> bool:
         """Lazy-import and initialize Veil's local voice stack ONLY when explicitly opted in."""
