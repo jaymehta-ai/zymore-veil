@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from .. import __version__
 from ..config import (
+    CLI_VOICE_PRESETS,
     VeilConfig,
     format_cli_command_preview,
     format_cli_permission_preview,
@@ -255,6 +256,7 @@ class SettingsDialog(QWidget):
             "config": cfg_dict,
             "loopback_devices": loopback_devices,
             "cached_whisper_models": cached_whisper,
+            "cli_voice_presets": CLI_VOICE_PRESETS,
             "permission_preview": format_cli_command_preview(
                 self._config.provider,
                 self._config.model,
@@ -379,6 +381,7 @@ class SettingsDialog(QWidget):
         # Voice, Meet Audio & Subtitles
         cfg.sound_enabled = bool(d.get("sound_enabled", True))
         cfg.one_way_subtitles = not cfg.sound_enabled
+        cfg.cli_voice = str(d.get("cli_voice") or "").strip()
         cfg.show_subtitles = bool(d.get("show_subtitles", False))
         cfg.whisper_model = str(d.get("whisper_model") or "base")
         cfg.whisper_device = str(d.get("whisper_device") or "auto")

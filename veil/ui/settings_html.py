@@ -230,6 +230,10 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
             <label class="switch"><input id="sound_enabled" type="checkbox" /><span class="slider"></span></label>
           </div>
           <div class="row">
+            <div><div class="row-label">CLI Voice Appearance / Preset</div><div class="row-sub" id="cliVoiceSub">Select from available voices for the active CLI</div></div>
+            <select id="cli_voice"><option value="">Default</option></select>
+          </div>
+          <div class="row">
             <div><div class="row-label">One-Way Silence Auto-Submit Timer</div><div class="row-sub" id="vadPauseLabel">Wait 1.0s (1000 ms) of silence before sending</div></div>
             <div style="display:flex; align-items:center; gap:8px; width:220px;">
               <input id="vad_silence_ms" type="range" min="500" max="2500" step="100" value="1000" style="flex:1; accent-color:#2563EB;" />
@@ -488,9 +492,26 @@ function hydrate(payload) {
     hint.textContent = `Cached locally: ${cached.slice(0, 5).join(", ")}${cached.length > 5 ? "…" : ""}`;
   }
 
+  window._cliVoicePresets = payload.cli_voice_presets || {};
+  function renderCliVoices(prov, selectedVoice) {
+    const sel = document.getElementById("cli_voice");
+    if (!sel) return;
+    const key = (prov === "auto" || !prov) ? "antigravity" : prov;
+    const list = window._cliVoicePresets[key] || window._cliVoicePresets["antigravity"] || [{id: "", label: "Default"}];
+    sel.innerHTML = list.map(v => `<option value="${escHtml(v.id)}">${escHtml(v.label)}</option>`).join("");
+    if (selectedVoice && [...sel.options].some(o => o.value === selectedVoice)) sel.value = selectedVoice;
+    else sel.value = "";
+  }
+  renderCliVoices(c.provider || "auto", c.cli_voice || "");
+  const provEl = document.getElementById("provider");
+  if (provEl && !provEl._voiceBound) {
+    provEl._voiceBound = true;
+    provEl.addEventListener("change", (e) => renderCliVoices(e.target.value, ""));
+  }
+
   for (const id of [
     "provider","model","thinking_effort","permission_mode","api_key","ollama_url","ollama_model",
-    "execution_mode","meet_audio_device","whisper_model","whisper_device",
+    "execution_mode","meet_audio_device","cli_voice","whisper_model","whisper_device",
     "agent_name","user_nickname","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context",
     "ui_style","bar_style","hotkey"
   ]) {
@@ -515,7 +536,7 @@ function collect() {
   const data = {};
   for (const id of [
     "provider","model","thinking_effort","permission_mode","api_key","ollama_url","ollama_model",
-    "execution_mode","meet_audio_device","whisper_model","whisper_device",
+    "execution_mode","meet_audio_device","cli_voice","whisper_model","whisper_device",
     "agent_name","user_nickname","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context",
     "ui_style","bar_style","hotkey"
   ]) {

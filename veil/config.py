@@ -53,6 +53,43 @@ def normalize_permission_mode(mode: str) -> str:
     return "auto"
 
 
+CLI_VOICE_PRESETS: dict[str, list[dict[str, str]]] = {
+    "antigravity": [
+        {"id": "", "label": "Default (Antigravity)"},
+        {"id": "Puck", "label": "Puck — Upbeat & lively"},
+        {"id": "Charon", "label": "Charon — Informative & calm"},
+        {"id": "Kore", "label": "Kore — Firm & clear"},
+        {"id": "Fenrir", "label": "Fenrir — Excitable & warm"},
+        {"id": "Aoede", "label": "Aoede — Breezy & natural"},
+        {"id": "Leda", "label": "Leda — Youthful & bright"},
+        {"id": "Orus", "label": "Orus — Deep & steady"},
+        {"id": "Zephyr", "label": "Zephyr — Bright & crisp"},
+    ],
+    "codex": [
+        {"id": "", "label": "Default (Codex)"},
+        {"id": "alloy", "label": "Alloy — Neutral & balanced"},
+        {"id": "ash", "label": "Ash — Clear & conversational"},
+        {"id": "ballad", "label": "Ballad — Warm & melodic"},
+        {"id": "coral", "label": "Coral — Friendly & expressive"},
+        {"id": "echo", "label": "Echo — Smooth & resonant"},
+        {"id": "sage", "label": "Sage — Calm & thoughtful"},
+        {"id": "shimmer", "label": "Shimmer — Soft & bright"},
+        {"id": "verse", "label": "Verse — Dynamic & articulate"},
+        {"id": "marin", "label": "Marin — Natural & clear"},
+        {"id": "cedar", "label": "Cedar — Grounded & warm"},
+    ],
+    "claude_cli": [{"id": "", "label": "Dictation only (no spoken CLI voice)"}],
+    "opencode_cli": [{"id": "", "label": "No built-in CLI voice"}],
+}
+
+
+def get_cli_voice_presets(provider_id: str) -> list[dict[str, str]]:
+    pid = (provider_id or "antigravity").strip().lower()
+    if pid == "auto":
+        pid = "antigravity"
+    return list(CLI_VOICE_PRESETS.get(pid, CLI_VOICE_PRESETS["antigravity"]))
+
+
 def normalize_display_mode(mode: str) -> str:
     """Normalize legacy or current display access mode into 'hybrid' | 'off'."""
     low = (mode or "hybrid").strip().lower()
@@ -209,6 +246,7 @@ class VeilConfig:
     vad_rms_threshold: float = 0.012
     vad_silence_ms: int = 1000  # 1.0s silence auto-submit in Mic ON + Sound OFF mode
     sound_enabled: bool = True  # Mic ON + Sound ON = Two-Way Live; Sound OFF = One-Way Subtitles Only
+    cli_voice: str = ""  # Selected native CLI voice preset (e.g., Puck/Kore/Charon for agy, alloy/sage for codex)
     barge_in_enabled: bool = True
     tts_enabled: bool = False
     speech_mode: str = "all"  # all | questions_only | silent

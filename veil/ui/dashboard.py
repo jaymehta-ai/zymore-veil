@@ -334,9 +334,9 @@ class DashboardDialog(QWidget):
         self._resize_save_timer.setInterval(350)
         self._resize_save_timer.timeout.connect(self._emit_window_resized)
 
-        self.setWindowTitle("Veil Workspace")
+        self.setWindowTitle(f"{self._agent_name} Workspace")
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
-        self.setStyleSheet("background: #090C14;")
+        self.setStyleSheet("background: #0E0F12;")
         self.setMinimumSize(self.MIN_WIDTH, self.MIN_HEIGHT)
         start_w = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(initial_width or 980)))
         start_h = max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, int(initial_height or 700)))
@@ -352,15 +352,15 @@ class DashboardDialog(QWidget):
             )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(5, 5, 5, 5)
+        layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(0)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setHandleWidth(1)
-        self.splitter.setStyleSheet("QSplitter::handle { background: rgba(255,255,255,0.10); }")
+        self.splitter.setStyleSheet("QSplitter::handle { background: rgba(255,255,255,0.08); }")
 
         self.view = QWebEngineView(self.splitter)
-        self.view.page().setBackgroundColor(QColor("#090C14"))
+        self.view.page().setBackgroundColor(QColor("#0E0F12"))
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
 
         self.browser_pane = VeilBrowserPane(allow_control=allow_browser_control, parent=self.splitter)
@@ -460,7 +460,8 @@ class DashboardDialog(QWidget):
                 f"setThreadMessages({json.dumps(self._thread_messages_payload)}, {json.dumps(getattr(self, '_active_tid', ''))})"
             )
         if getattr(self, "_ui_style", None):
-            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+            self.set_ui_style(self._ui_style)
+        self.set_agent_name(self._agent_name)
         self.view.page().runJavaScript(
             f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
         )
@@ -597,23 +598,19 @@ class DashboardDialog(QWidget):
 
     def set_ui_style(self, style: str) -> None:
         self._ui_style = (style or "obsidian").strip().lower()
+        shell_hex = "#F5F6F8" if self._ui_style == "paper" else "#0E0F12"
+        handle_css = "rgba(15,23,42,0.10)" if self._ui_style == "paper" else "rgba(255,255,255,0.08)"
+        self.setStyleSheet(f"background: {shell_hex};")
+        self.splitter.setStyleSheet(f"QSplitter::handle {{ background: {handle_css}; }}")
+        self.view.page().setBackgroundColor(QColor(shell_hex))
         if self._page_ready:
             self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
 
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"
+        self.setWindowTitle(f"{self._agent_name} Workspace")
         if self._page_ready:
-            logo_url = ""
-            try:
-                import base64
-                from ..resources import find_resource
-
-                p = find_resource("veil/assets/logo.png")
-                if p and p.is_file():
-                    logo_url = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode("ascii")
-            except Exception:
-                logo_url = ""
-            self.view.page().runJavaScript(f"setAgentName({json.dumps(self._agent_name)}, {json.dumps(logo_url)})")
+            self.view.page().runJavaScript(f"setAgentName({json.dumps(self._agent_name)})")
 
     def set_busy(self, busy: bool, status_text: str = "") -> None:
         self._busy = bool(busy)
@@ -681,7 +678,8 @@ class DashboardDialog(QWidget):
             return
         self.refresh()
         if getattr(self, "_ui_style", None):
-            self.view.page().runJavaScript(f"applyUiStyle({json.dumps(self._ui_style)})")
+            self.set_ui_style(self._ui_style)
+        self.set_agent_name(self._agent_name)
         self.view.page().runJavaScript(
             f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
         )

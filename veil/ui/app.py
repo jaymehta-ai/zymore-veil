@@ -815,6 +815,7 @@ class VeilApplication:
                         argv,
                         cwd=self.config.workspace_dir,
                         user_name=self.config.display_user_name,
+                        voice=self.config.cli_voice,
                     )
                     if not res.get("ok"):
                         self._safe_emit(
@@ -1237,7 +1238,12 @@ class VeilApplication:
         self.config = updated
         self.config.save()
         self.router.update_config(self.config)
-        self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or self.config.one_way_subtitles))
+        self.bar.set_agent_name(self.config.agent_name)
+        self.dashboard.set_agent_name(self.config.agent_name)
+        self.dashboard.set_ui_style(self.config.ui_style)
+        self.meet_win.set_agent_name(self.config.agent_name)
+        self.bar.set_bar_style(self.config.bar_style)
+        self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not self.config.sound_enabled))
         if self.loopback is not None and self.loopback.preferred_device != (self.config.meet_audio_device or "auto"):
             self.loopback.set_device(self.config.meet_audio_device)
         self._sync_display_access_ui()

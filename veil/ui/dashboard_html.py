@@ -542,9 +542,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   <!-- ── Top Title Bar ──────────────────────────────────────────────────── -->
   <div class="topbar" id="dragHeader">
     <div class="tb-left">
-      <button class="brand-btn" onclick="switchView('chat')" title="Veil Workspace">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <path d="M4.2 5.2c1.1 0 2.1.7 2.6 1.8l5.2 10.6 5.2-10.6c.5-1.1 1.5-1.8 2.6-1.8.8 0 1.4.8 1 1.6l-7.2 13.7c-.7 1.3-2.5 1.3-3.2 0L3.2 6.8c-.4-.8.2-1.6 1-1.6z"/>
+      <button class="brand-btn" onclick="switchView('chat')" title="Workspace">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.6"/>
+          <rect x="7.5" y="8" width="3" height="8" rx="1.5" fill="currentColor"/>
+          <rect x="13.5" y="8" width="3" height="8" rx="1.5" fill="currentColor"/>
         </svg>
         <span id="brandTitle">Veil</span>
       </button>
@@ -891,8 +893,10 @@ function renderChat() {
     const who = (userNickname || "").trim();
     const greet = who ? `Good to see you, ${esc(who)}. What's next?` : `Good to see you. What's next?`;
     host.innerHTML = `<div class="empty-state">
-      <svg class="empty-logo" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <path d="M4.2 5.2c1.1 0 2.1.7 2.6 1.8l5.2 10.6 5.2-10.6c.5-1.1 1.5-1.8 2.6-1.8.8 0 1.4.8 1 1.6l-7.2 13.7c-.7 1.3-2.5 1.3-3.2 0L3.2 6.8c-.4-.8.2-1.6 1-1.6z"/>
+      <svg class="empty-logo" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+        <rect x="4" y="4" width="40" height="40" rx="12" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="2.4"/>
+        <rect x="15" y="16" width="6" height="16" rx="3" fill="currentColor"/>
+        <rect x="27" y="16" width="6" height="16" rx="3" fill="currentColor"/>
       </svg>
       <h2 class="empty-greeting">${greet}</h2>
     </div>`;

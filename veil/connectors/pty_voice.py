@@ -252,6 +252,7 @@ class HiddenConPTYVoice:
         cwd: str = "",
         *,
         user_name: str = "",
+        voice: str = "",
         ready_timeout: float = 10.0,
         handshake_timeout: float = 8.0,
     ) -> dict[str, Any]:
@@ -270,9 +271,13 @@ class HiddenConPTYVoice:
         self._live_active = True
 
         # Dismiss any startup banner (e.g. "esc to dismiss" in agy 1.6.2) before sending /voice
+        clean_voice = (voice or "").strip()
         if provider == "antigravity":
             self._write("\x1b")
             time.sleep(0.15)
+            if clean_voice:
+                self._write(f"/voice {clean_voice}\r")
+                time.sleep(0.2)
             self._write("/voice live\r")
         elif provider == "codex":
             self._write("/voice\r")
