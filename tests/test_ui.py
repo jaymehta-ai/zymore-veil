@@ -180,3 +180,56 @@ def test_dashboard_html_has_no_stale_surreal_or_macros():
     assert "continuous_screen_stream" not in SETTINGS_HTML
     assert "telemetry_enabled" not in SETTINGS_HTML
     assert "wake_word_enabled" not in SETTINGS_HTML
+
+
+def test_startup_skips_greeting_and_wake_word_standby_hands_off(tmp_path, monkeypatch):
+    import time
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    veil_app = VeilApplication([], warmup=False)
+    try:
+        # 1. _startup_warmup must pass greet_prompt="" (no scripted greeting read back by agy)
+        veil_app.config.auto_start_voice = True
+        veil_app.config.sound_enabled = True
+        veil_app.router.warmup = MagicMock()
+        veil_app.router.build_voice_cli_argv = MagicMock(return_value=("antigravity", ["agy"]))
+        veil_app.pty_voice.start_live_voice = MagicMock(return_value={"ok": True})
+        veil_app._startup_warmup()
+        veil_app.pty_voice.start_live_voice.assert_called_once()
+        assert veil_app.pty_voice.start_live_voice.call_args.kwargs.get("greet_prompt") == ""
+
+        # 2. Wake-word standby ignores non-wake speech and triggers live voice on "Hey JARVIS"
+        veil_app.config.agent_name = "JARVIS"
+        veil_app.config.wake_word = ""
+        veil_app.config.wake_word_enabled = True
+        fake_mic = MagicMock()
+        fake_mic.is_running = True
+        fake_stt = MagicMock()
+        veil_app.mic = fake_mic
+        veil_app.stt = fake_stt
+        veil_app._voice_state = "idle"
+        veil_app._wake_standby = True
+
+        events = []
+        veil_app.bridge.local_ws_ui_action.connect(lambda k, p: events.append((k, p)))
+
+        fake_stt.transcribe.return_value = "What time is the meeting?"
+        veil_app._on_utterance_ready(b"wav")
+        t0 = time.monotonic()
+        while veil_app._wake_checking and time.monotonic() - t0 < 2.0:
+            time.sleep(0.01)
+        veil_app.qt_app.processEvents()
+        assert events == []
+
+        fake_stt.transcribe.return_value = "Hey JARVIS"
+        veil_app._on_utterance_ready(b"wav")
+        t0 = time.monotonic()
+        while veil_app._wake_checking and time.monotonic() - t0 < 2.0:
+            time.sleep(0.01)
+        veil_app.qt_app.processEvents()
+        assert any(k == "wake_triggered" for k, _ in events)
+        assert veil_app._wake_standby is False
+        fake_mic.stop.assert_called()
+    finally:
+        veil_app.cleanup()

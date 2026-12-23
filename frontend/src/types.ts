@@ -95,6 +95,8 @@ export interface VeilSettings {
   bar_style: string;
   conversation_steps_mode: "default" | "verbose";
   auto_start_voice: boolean;
+  wake_word_enabled: boolean;
+  wake_word: string;
   local_voice_enabled: boolean;
   voice_backend: string;
   cli_voice: string;

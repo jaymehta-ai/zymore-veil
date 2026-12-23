@@ -163,6 +163,8 @@ export function normalizeAppState(raw: unknown, fallback: AppState): AppState {
       bar_style: asStr(s.bar_style, fallback.settings.bar_style),
       conversation_steps_mode: asStr(s.conversation_steps_mode, "default") === "verbose" ? "verbose" : "default",
       auto_start_voice: asBool(s.auto_start_voice, fallback.settings.auto_start_voice),
+      wake_word_enabled: asBool(s.wake_word_enabled, false),
+      wake_word: asStr(s.wake_word, ""),
       local_voice_enabled: asBool(s.local_voice_enabled, false),
       voice_backend: asStr(s.voice_backend, "auto"),
       cli_voice: asStr(s.cli_voice, ""),

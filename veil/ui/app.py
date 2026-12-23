@@ -280,6 +280,8 @@ class VeilApplication:
         self._voice_state: str = "idle"
         self._last_pty_msg: tuple[str, str] = ("", "")
         self._dictating: bool = False
+        self._wake_standby: bool = False
+        self._wake_checking: bool = False
         self._discovered_models: list[dict[str, Any]] = []
         self._meet_audio_devices: list[str] = []
         self._update_status_text: str = ""
@@ -476,7 +478,6 @@ class VeilApplication:
                 pid, argv = self.router.build_voice_cli_argv()
                 if pid in {"antigravity", "codex"} and argv:
                     addr = self.config.resolve_preferred_address()
-                    greet = build_startup_greeting_prompt(addr)
                     self._safe_emit(self.bridge.voice_state_changed, "connecting")
                     res = self.pty_voice.start_live_voice(
                         pid,
@@ -484,14 +485,17 @@ class VeilApplication:
                         cwd=self.config.workspace_dir,
                         user_name=addr,
                         voice=self.config.cli_voice,
-                        greet_prompt=greet,
+                        greet_prompt="",
                     )
                     if not res.get("ok"):
                         self._safe_emit(self.bridge.voice_state_changed, "idle")
+                        self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
                     return
             except Exception:
                 self._safe_emit(self.bridge.voice_state_changed, "idle")
         self._prewarm_pty_voice()
+        if self.config.wake_word_enabled:
+            self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
 
     def _prewarm_pty_voice(self) -> None:
         """Silently pre-warm the hidden ConPTY native voice session at the CLI prompt (zero visible window, no hot mic)."""
@@ -858,6 +862,41 @@ class VeilApplication:
         if srv is not None and srv.is_running:
             # Lightweight 30-byte voice_state frame only (never re-broadcast full state snapshot on timer ticks)
             srv.broadcast_voice_state(st)
+        self._sync_wake_standby()
+
+    def _stop_wake_standby(self) -> None:
+        if not self._wake_standby:
+            return
+        self._wake_standby = False
+        if self.mic is not None and self.mic.is_running:
+            try:
+                self.mic.stop()
+            except Exception:
+                pass
+
+    def _sync_wake_standby(self) -> None:
+        """Lazily run silent wake-word standby when idle & enabled; always pause during live voice, dictate, or Meet."""
+        should_run = bool(
+            self.config.wake_word_enabled
+            and not self._shutting_down
+            and not self._dictating
+            and not self.config.listen_meeting_audio
+            and self._voice_state == "idle"
+            and not self.pty_voice.is_live
+        )
+        if not should_run:
+            self._stop_wake_standby()
+            return
+        if self._wake_standby and self.mic is not None and self.mic.is_running:
+            return
+        ok, msg = self._ensure_one_way_mic()
+        if not ok or self.mic is None:
+            self._wake_standby = False
+            if msg:
+                self.bar.show_reply(msg)
+            return
+        self._wake_standby = True
+        self.mic.start()
 
     def _on_dictation_text_ready(self, text: str) -> None:
         clean = (text or "").strip()
@@ -871,7 +910,7 @@ class VeilApplication:
     def _sync_voice_ui(self) -> None:
         if self._dictating:
             st = "dictating"
-        elif self.pty_voice.is_live or (self.mic is not None and self.mic.is_running):
+        elif self.pty_voice.is_live or (self.mic is not None and self.mic.is_running and not self._wake_standby):
             st = self._voice_state if self._voice_state in {"listening", "speaking", "connecting"} else "listening"
         elif self._voice_state == "connecting":
             st = "connecting"
@@ -898,6 +937,7 @@ class VeilApplication:
 
         if self.pty_voice.is_live:
             threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
+        self._stop_wake_standby()
 
         ok, msg = self._ensure_one_way_mic()
         if not ok or self.mic is None:
@@ -1074,7 +1114,9 @@ class VeilApplication:
         if self._voice_state == "connecting":
             return
         # If voice_state was stale ("listening"/"speaking") while PTY is dead, fall through and start fresh!
-        if self.mic is not None and self.mic.is_running:
+        if self._wake_standby:
+            self._stop_wake_standby()
+        elif self.mic is not None and self.mic.is_running:
             self.mic.stop()
             self.bar.clear_subtitle()
             self._set_voice_state("idle")
@@ -1290,11 +1332,16 @@ class VeilApplication:
         if self.stt is None:
             return
         was_dictating = self._dictating
+        was_wake_standby = self._wake_standby and not was_dictating
         if was_dictating:
             self._dictating = False
             if self.mic is not None and self.mic.is_running:
                 self.mic.stop()
             self._set_voice_state("idle")
+        elif was_wake_standby:
+            if self._wake_checking or self._busy or self._voice_state != "idle":
+                return
+            self._wake_checking = True
         elif self._busy:
             return
         elif not self.config.sound_enabled and self.mic is not None and self.mic.is_running:
@@ -1309,12 +1356,31 @@ class VeilApplication:
                 if was_dictating:
                     self._safe_emit(self.bridge.dictation_text_ready, transcript)
                     return
+                if was_wake_standby:
+                    from ..voice.wake import match_wake_word
+
+                    match = match_wake_word(
+                        transcript,
+                        wake_word=self.config.effective_wake_word,
+                        enabled=True,
+                        extra_aliases=self.config.wake_word_aliases,
+                    )
+                    if match.matched:
+                        self._safe_emit(
+                            self.bridge.local_ws_ui_action,
+                            "wake_triggered",
+                            {"command": match.command},
+                        )
+                    return
                 if self.config.listen_meeting_audio:
                     self._run_meet_question(transcript)
                 else:
                     self._run_text_command(transcript)
             except Exception as exc:
                 self._safe_emit(self.bridge.status_text, f"STT error: {exc}")
+            finally:
+                if was_wake_standby:
+                    self._wake_checking = False
 
         threading.Thread(target=_bg, daemon=True).start()
 
@@ -1794,6 +1860,8 @@ class VeilApplication:
                 "bar_style": self.config.bar_style,
                 "conversation_steps_mode": self.config.conversation_steps_mode,
                 "auto_start_voice": bool(self.config.auto_start_voice),
+                "wake_word_enabled": bool(self.config.wake_word_enabled),
+                "wake_word": self.config.wake_word,
                 "local_voice_enabled": bool(self.config.local_voice_enabled),
                 "voice_backend": self.config.voice_backend,
                 "cli_voice": self.config.cli_voice,
@@ -2036,6 +2104,8 @@ class VeilApplication:
                 "sound_enabled",
                 "show_subtitles",
                 "auto_start_voice",
+                "wake_word_enabled",
+                "wake_word",
                 "local_voice_enabled",
                 "voice_backend",
                 "vad_silence_ms",
@@ -2122,6 +2192,16 @@ class VeilApplication:
         elif kind == "install_plugin":
             self.dashboard._on_install_github_plugin(str(data.get("spec") or ""))
             self._broadcast_local_state()
+        elif kind == "sync_wake":
+            self._sync_wake_standby()
+        elif kind == "wake_triggered":
+            cmd = str(data.get("command") or "").strip()
+            self._stop_wake_standby()
+            if not self.config.sound_enabled and cmd:
+                self._run_text_command(cmd)
+            elif self._voice_state == "idle":
+                self.bar.show_reply(f"Heard {self.config.effective_wake_word}…")
+                self.toggle_live_voice()
         elif kind == "apply_settings_ui":
             self.bar.set_agent_name(self.config.agent_name)
             self.dashboard.set_agent_name(self.config.agent_name)
@@ -2131,6 +2211,7 @@ class VeilApplication:
             self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not self.config.sound_enabled))
             self._sync_display_access_ui()
             self._sync_workspace_ui()
+            self._sync_wake_standby()
         elif kind == "sync_ui":
             self._sync_display_access_ui()
             self._sync_workspace_ui()

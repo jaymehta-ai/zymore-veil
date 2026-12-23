@@ -224,8 +224,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {sec === "voice" ? (
               <div className="rounded-xl border border-line bg-[var(--card)] px-4">
-                <Row title="Auto-start voice & greet on launch" desc="Start listening automatically and greet you directly">
+                <Row title="Auto-start voice on launch" desc="Start listening automatically without a scripted greeting">
                   <Toggle checked={s.auto_start_voice} onChange={(v) => onUpdateSettings({ auto_start_voice: v })} />
+                </Row>
+                <Row title="Wake word standby" desc="Listen silently while idle and activate live voice on your wake phrase">
+                  <Toggle checked={Boolean(s.wake_word_enabled)} onChange={(v) => onUpdateSettings({ wake_word_enabled: v })} />
+                </Row>
+                <Row title="Wake phrase" desc="Leave blank to use your agent name (e.g., Hey JARVIS / Hey Veil)">
+                  <input
+                    type="text"
+                    value={s.wake_word || ""}
+                    placeholder={state.agent_name || "Veil"}
+                    onChange={(e) => onUpdateSettings({ wake_word: e.target.value })}
+                    className="w-[180px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-muted"
+                  />
                 </Row>
                 <Row title="CLI Voice Preset" desc="Available voice preset for the active CLI">
                   <select

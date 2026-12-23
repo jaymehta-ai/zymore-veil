@@ -59,6 +59,8 @@ const EMPTY_STATE: AppState = {
     bar_style: "pet",
     conversation_steps_mode: "default",
     auto_start_voice: true,
+    wake_word_enabled: false,
+    wake_word: "",
     local_voice_enabled: false,
     voice_backend: "auto",
     cli_voice: "",
