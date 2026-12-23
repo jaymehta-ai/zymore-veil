@@ -679,13 +679,30 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
-            <div class="row-label">Execution Mode (Display Control)</div>
-            <div class="row-sub">Hybrid auto-decides when display is needed; Streaming shares screen; Offline is CLI-only</div>
+            <div class="row-label">Display Access (Hard Kill Switch)</div>
+            <div class="row-sub">Hybrid lets the CLI view/act on demand; Off hard-blocks all screen/UI/CDP tools</div>
           </div>
           <select id="execution_mode">
-            <option value="hybrid">Hybrid (Auto-decide display)</option>
-            <option value="streaming">Streaming (Live screen share)</option>
-            <option value="offline">Offline (CLI-only, no display)</option>
+            <option value="hybrid">Hybrid (On-Demand Display Access)</option>
+            <option value="off">Off (No Display Access — Hard Blocked)</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Local Voice Stack (Opt-In: Whisper + Silero + TTS)</div>
+            <div class="row-sub">Off by default so startup stays instant; enable only if you want Veil local voice fallback</div>
+          </div>
+          <label class="switch"><input id="local_voice_enabled" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Voice Backend Routing</div>
+            <div class="row-sub">Auto prefers CLI native voice first (agy / codex) and falls back to local voice only if opted in</div>
+          </div>
+          <select id="voice_backend">
+            <option value="auto">Auto (CLI Native First)</option>
+            <option value="cli_native">CLI Native Only</option>
+            <option value="veil_local">Veil Local Voice Only</option>
           </select>
         </div>
         <div class="row">
@@ -727,12 +744,12 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <div>
             <div class="row-label">Action permission mode</div>
-            <div class="row-sub">Matches Antigravity: Turbo (all), Auto (risky only), or Request Review</div>
+            <div class="row-sub">Mapped to active CLI native flags: <code id="permFlagPreview" style="color:#38BDF8;">--mode auto</code></div>
           </div>
           <select id="permission_mode">
-            <option value="turbo">Turbo (Run immediately, no prompts)</option>
-            <option value="auto">Auto (Confirm risky actions only)</option>
-            <option value="request_review">Request Review (Confirm every action)</option>
+            <option value="auto">Auto (Default)</option>
+            <option value="review">Review / Manual</option>
+            <option value="bypass">Bypass / Full</option>
           </select>
         </div>
         <div class="row">
@@ -883,10 +900,12 @@ function updateStatuses(payload) {
 
 function hydrate(payload) {
   const c = payload.config || {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
+  const pf = document.getElementById("permFlagPreview");
+  if (pf && payload.permission_preview) pf.textContent = payload.permission_preview;
   window._codexProfiles = Array.isArray(c.codex_profiles) ? c.codex_profiles : [];
   renderCodexProfiles(c.codex_active_profile || "");
   window._cvDevice = c.callveil_device_id || "";
@@ -903,7 +922,7 @@ function hydrate(payload) {
     const ct = document.getElementById("conversation_timeout_sec");
     if (ct) ct.value = String(c.conversation_timeout_sec);
   }
-  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates","telemetry_enabled"]) {
+  for (const id of ["greet_on_start","local_voice_enabled","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -938,17 +957,19 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 
 function collect() {
   const data = {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","screenshot_quality","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
-    data[id] = document.getElementById(id).value;
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+    const el = document.getElementById(id);
+    if (el) data[id] = el.value;
   }
   data.codex_profiles = window._codexProfiles || [];
   data.callveil_device_id = window._cvDevice || "";
   data.callveil_secret = window._cvSecret || "";
-  data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 1500);
+  data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 750);
   data.conversation_timeout_sec = Number(document.getElementById("conversation_timeout_sec").value || 300);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["greet_on_start","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","continuous_screen_stream","share_screen_in_conversation","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","meet_act_on_commands","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates","telemetry_enabled"]) {
-    data[id] = document.getElementById(id).checked;
+  for (const id of ["greet_on_start","local_voice_enabled","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+    const el = document.getElementById(id);
+    if (el) data[id] = el.checked;
   }
   return data;
 }

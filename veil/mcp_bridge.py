@@ -1,4 +1,4 @@
-"""Localhost-only authenticated bridge so `Veil --mcp` shares the live GUI, TTS, stealth screen, and SurrealDB."""
+"""Localhost-only Bearer-authenticated HTTP bridge so `Veil --mcp` shares the live GUI and Display Access gate."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from typing import Any, Callable
 
 from .config import default_config_dir
 
+DISPLAY_METHODS = frozenset({"screenshot", "ui_controls", "desktop_act", "cdp_eval"})
+
 
 class MCPBridgeServer:
     """Thread-safe 127.0.0.1 HTTP JSON bridge for Veil's built-in MCP server."""
@@ -19,8 +21,10 @@ class MCPBridgeServer:
         self,
         handler: Callable[[str, dict[str, Any]], dict[str, Any]],
         bridge_file: Path | None = None,
+        is_display_allowed: Callable[[], bool] | None = None,
     ) -> None:
         self._handler = handler
+        self._is_display_allowed = is_display_allowed
         self.bridge_file = bridge_file or (default_config_dir() / "mcp_bridge.json")
         self._token = secrets.token_urlsafe(24)
         self._server: ThreadingHTTPServer | None = None
@@ -68,7 +72,15 @@ class MCPBridgeServer:
                     req = json.loads(raw.decode("utf-8"))
                     method = str(req.get("method") or "")
                     params = req.get("params") or {}
-                    result = bridge._handler(method, params)
+                    # Hard Display Access kill switch enforced directly inside the bridge.
+                    if (
+                        method in DISPLAY_METHODS
+                        and bridge._is_display_allowed is not None
+                        and not bridge._is_display_allowed()
+                    ):
+                        result = {"blocked": True, "reason": "Display access is turned off"}
+                    else:
+                        result = bridge._handler(method, params)
                     body = json.dumps({"ok": True, "result": result}).encode("utf-8")
                     self.send_response(200)
                 except Exception as exc:

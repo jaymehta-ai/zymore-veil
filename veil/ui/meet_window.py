@@ -20,6 +20,7 @@ from .web import inject_webchannel
 class _MeetBridge(QObject):
     ready = Signal()
     ask_req = Signal(str)
+    toggle_display_req = Signal()
     hide_req = Signal()
     quit_req = Signal()
     dragged = Signal(int, int)
@@ -31,6 +32,10 @@ class _MeetBridge(QObject):
     @Slot(str)
     def on_ask(self, text: str) -> None:
         self.ask_req.emit(text)
+
+    @Slot()
+    def on_toggle_display(self) -> None:
+        self.toggle_display_req.emit()
 
     @Slot()
     def on_hide(self) -> None:
@@ -49,6 +54,7 @@ class MeetWindow(QWidget):
     """Translucent dark-glass floating card showing structured fast answers during Meet Mode."""
 
     ask_question = Signal(str)
+    toggle_display_access = Signal()
     quit_requested = Signal()
 
     def __init__(
@@ -91,6 +97,7 @@ class MeetWindow(QWidget):
 
         self._bridge.ready.connect(self._on_ready)
         self._bridge.ask_req.connect(self.ask_question.emit)
+        self._bridge.toggle_display_req.connect(self.toggle_display_access.emit)
         self._bridge.hide_req.connect(self.hide)
         self._bridge.quit_req.connect(self.quit_requested.emit)
         self._bridge.dragged.connect(lambda dx, dy: self.move(self.x() + dx, self.y() + dy))
@@ -138,6 +145,9 @@ class MeetWindow(QWidget):
 
     def set_heard(self, text: str) -> None:
         self._run_js(f"setHeard({json.dumps(text)})")
+
+    def set_display_access(self, enabled: bool) -> None:
+        self._run_js(f"setDisplayAccess({json.dumps(bool(enabled))})")
 
     def set_status(self, text: str, busy: bool = False) -> None:
         self._run_js(f"setStatus({json.dumps(text)}, {json.dumps(busy)})")

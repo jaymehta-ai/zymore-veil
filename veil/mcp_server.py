@@ -1,4 +1,8 @@
-"""Built-in Veil MCP stdio server (`Veil.exe --mcp` / `python -m veil --mcp`) with live GUI bridge & standalone fallback."""
+"""Built-in Veil MCP stdio server (`Veil --mcp` / `python -m veil --mcp`).
+
+Zero Qt, Whisper, CUDA, or GUI imports. Stdout is strictly JSON-RPC 2.0; any diagnostics go to stderr.
+Exposes 6 raw desktop/profile/phone tools and enforces the Display Access kill switch in code.
+"""
 
 from __future__ import annotations
 
@@ -11,34 +15,55 @@ from typing import Any
 
 import httpx
 
+from . import __version__
 from .config import VeilConfig, default_config_dir
 
 PROTOCOL_VERSION = "2024-11-05"
+DISPLAY_TOOLS = frozenset({"veil_screenshot", "veil_ui_controls", "veil_desktop_act", "veil_cdp_eval"})
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "veil_screenshot",
-        "description": "Capture the user's current Windows screen (stealth-hidden Veil) and optionally pin it as a design reference.",
+        "description": (
+            "Capture the user's current Windows screen at native full resolution (Veil stealth-hidden). "
+            "Returns monitor origin, physical dimensions, and DPI scale so pixel coordinates align 1:1."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "monitor": {"type": "integer", "description": "1-based monitor index (default 1)."},
-                "save_reference": {"type": "boolean", "description": "Pin this screenshot into Veil's design reference gallery."},
-                "label": {"type": "string", "description": "Optional label when saving as reference."},
             },
         },
     },
     {
         "name": "veil_ui_controls",
-        "description": "Inspect the active Windows window, UI Automation controls, and Chrome DevTools (CDP) live DOM elements.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "veil_desktop_act",
-        "description": "Execute desktop/browser actions on the user's PC (open, open_in_browser, click, click_control, type, press, scroll, wait).",
+        "description": (
+            "Inspect the active Windows window, focused element, bounded UI Automation controls "
+            "(with exact pixel rects & centers), and Chrome DevTools (CDP) DOM elements."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
+                "max_controls": {"type": "integer", "description": "Maximum UIA controls to return (default 40, max 60)."},
+            },
+        },
+    },
+    {
+        "name": "veil_desktop_act",
+        "description": (
+            "Execute desktop/browser actions (open, open_in_browser, click, double_click, right_click, move, "
+            "click_control, type, press, scroll, wait). Defaults to native physical pixel coordinates "
+            "(pass coord_space='norm' only for 0..1000). Returns verified post-action foreground window, "
+            "focused element, and any Win32 error."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "coord_space": {
+                    "type": "string",
+                    "enum": ["pixel", "absolute", "norm"],
+                    "description": "Coordinate system for x/y (default 'pixel' = native image pixels).",
+                },
                 "steps": {
                     "type": "array",
                     "items": {
@@ -50,20 +75,21 @@ TOOLS: list[dict[str, Any]] = [
                             "shortcut": {"type": "string"},
                             "x": {"type": "number"},
                             "y": {"type": "number"},
+                            "coord_space": {"type": "string", "enum": ["pixel", "absolute", "norm"]},
                             "delta": {"type": "integer"},
                             "risky": {"type": "boolean"},
                             "reason": {"type": "string"},
                         },
                         "required": ["action"],
                     },
-                }
+                },
             },
             "required": ["steps"],
         },
     },
     {
         "name": "veil_cdp_eval",
-        "description": "Control Chrome/Edge directly via Chrome DevTools Protocol (navigate, click, type, press, or dom).",
+        "description": "Control Chrome/Edge directly via Chrome DevTools Protocol (dom, navigate, click, type, press).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -76,75 +102,18 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "veil_notify",
-        "description": "Show a notification on Veil's floating bar and speak it aloud via Veil TTS (requires Veil GUI running for TTS/toast).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "message": {"type": "string"},
-                "speak": {"type": "boolean", "description": "Speak aloud if Veil is not muted (default true)."},
-            },
-            "required": ["message"],
-        },
-    },
-    {
-        "name": "veil_ask_user",
-        "description": "Ask the user for yes/no approval via Veil's approval dialog (requires Veil GUI running) and return {approved: bool}.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "question": {"type": "string"},
-            },
-            "required": ["question"],
-        },
-    },
-    {
         "name": "veil_get_profile",
-        "description": "Retrieve the user's Personal Context & Autofill Profile (name, email, phone, notes) stored in Veil.",
+        "description": "Retrieve the user's local Personal Context & Profile (%APPDATA%\\Veil\\profile.md).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
-        "name": "veil_memory_search",
-        "description": "Search Veil's local SurrealDB agentic RAG memory for facts, preferences, and past episodes.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string"},
-                "limit": {"type": "integer"},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "veil_memory_remember",
-        "description": "Store or update a durable fact or preference in Veil's local SurrealDB agentic memory.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "fact": {"type": "string"},
-                "key": {"type": "string"},
-                "category": {"type": "string"},
-            },
-            "required": ["fact"],
-        },
-    },
-    {
-        "name": "veil_memory_forget",
-        "description": "Delete matching facts from Veil's local SurrealDB agentic memory.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"query": {"type": "string"}},
-            "required": ["query"],
-        },
-    },
-    {
         "name": "veil_call_user",
-        "description": "Ring or send a push notification to the user's paired CallVeil phone app (callveil.zymore.tech).",
+        "description": "Ring or send a push notification to the user's paired CallVeil phone app.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "reason": {"type": "string", "description": "Short reason shown on the incoming call or notification."},
-                "mode": {"type": "string", "enum": ["ring", "notify"], "description": "Use 'ring' for a live call or 'notify' for a silent phone notification."},
+                "mode": {"type": "string", "enum": ["ring", "notify"]},
             },
             "required": ["reason"],
         },
@@ -165,8 +134,6 @@ def _call_bridge(method: str, params: dict[str, Any], bridge_file: Path | None =
         if method == "desktop_act":
             n_steps = max(1, len(params.get("steps") or []))
             req_timeout = 135.0 * n_steps
-        elif method == "ask_user":
-            req_timeout = 135.0
         else:
             req_timeout = 30.0
         req_params = dict(params)
@@ -177,7 +144,6 @@ def _call_bridge(method: str, params: dict[str, Any], bridge_file: Path | None =
             req_params["_internal_token"] = internal_tok
         if caller_id:
             req_params["_caller_id"] = caller_id
-        # Bypass system HTTP_PROXY/HTTPS_PROXY env vars for localhost (127.0.0.1) bridge calls.
         with httpx.Client(timeout=req_timeout, trust_env=False) as client:
             resp = client.post(
                 url,
@@ -189,7 +155,6 @@ def _call_bridge(method: str, params: dict[str, Any], bridge_file: Path | None =
                 raise RuntimeError(data.get("error") or "Veil bridge error")
             return data.get("result") or {}
     except httpx.ConnectError:
-        # Bridge process is not running; allow standalone fallback.
         return None
     except httpx.TimeoutException as exc:
         raise RuntimeError(f"Veil bridge request timed out ({method}); not retrying standalone.") from exc
@@ -199,8 +164,12 @@ def _call_bridge(method: str, params: dict[str, Any], bridge_file: Path | None =
 
 def _standalone_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
     cfg = VeilConfig.load()
+    if name in DISPLAY_TOOLS and not cfg.display_access_enabled:
+        return {"blocked": True, "reason": "Display access is turned off"}
+
     if name == "veil_get_profile":
         return {"profile": cfg.format_personal_context(), "agent_name": cfg.agent_name}
+
     if name == "veil_screenshot":
         from .win32.screen import ScreenCapture, format_display_spec
 
@@ -208,20 +177,31 @@ def _standalone_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         shot = cap.capture(monitor_index=int(args.get("monitor") or cfg.target_monitor or 1))
         return {
             "image_b64": shot.jpeg_base64,
-            "display_spec": format_display_spec(shot, quality=cfg.screenshot_quality),
+            "monitor": shot.monitor_index,
+            "width": shot.width,
+            "height": shot.height,
+            "origin": [shot.left, shot.top],
+            "dpi_scale_pct": shot.dpi_scale_pct,
+            "coord_space": "pixel",
+            "display_spec": format_display_spec(shot),
         }
+
     if name == "veil_ui_controls":
         from .win32.cdp import CDPClient
         from .win32.uia import WindowsUIA
 
         uia = WindowsUIA()
-        title, ctrls = uia.list_controls(max_items=24, timeout_sec=0.35)
-        cdp = CDPClient(port=cfg.cdp_port).dom_summary(max_items=24)
+        max_ctrl = max(1, min(60, int(args.get("max_controls") or 40)))
+        title, ctrls = uia.list_controls(max_controls=max_ctrl, timeout_sec=0.45)
+        focused = uia.focused_element_info()
+        cdp = CDPClient(port=cfg.cdp_port).dom_summary(max_items=24) if cfg.enable_cdp else None
         return {
             "active_window": title,
-            "controls": [f"[{c.index}] {c.role}: {c.name}" for c in ctrls[:24]],
+            "focused_element": focused,
+            "controls": [c.to_dict() for c in ctrls[:max_ctrl]],
             "cdp": cdp,
         }
+
     if name == "veil_cdp_eval":
         from .win32.cdp import CDPClient
 
@@ -237,19 +217,21 @@ def _standalone_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if act == "press":
             return {"message": cdp.press_key(str(args.get("target") or args.get("text") or "enter"))}
         return {"cdp": cdp.dom_summary(max_items=32)}
+
     if name == "veil_desktop_act":
         from .connectors.base import AgentAction
         from .connectors.router import AgentRouter
 
         router = AgentRouter(cfg)
-        active_win = router._active_title()
-        results: list[str] = []
+        default_space = str(args.get("coord_space") or "pixel")
+        results: list[dict[str, Any]] = []
         try:
             for raw in args.get("steps") or []:
                 act = AgentAction(
                     action=str(raw.get("action") or ""),
                     x=raw.get("x"),
                     y=raw.get("y"),
+                    coord_space=str(raw.get("coord_space") or default_space),
                     text=str(raw.get("text") or ""),
                     shortcut=str(raw.get("shortcut") or ""),
                     target=str(raw.get("target") or ""),
@@ -257,38 +239,29 @@ def _standalone_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     risky=bool(raw.get("risky", False)),
                     reason=str(raw.get("reason") or ""),
                 )
-                if act.risky and cfg.permission_mode != "turbo":
+                if act.risky and cfg.permission_mode != "bypass":
                     return {"cancelled": True, "gui_required": True, "executed": results}
-                msg = router._execute_action(act, shot=None, active_window=active_win)
-                results.append(msg or act.action)
-            return {"executed": results}
+                step_res = router.execute_verified_action(act)
+                results.append(step_res)
+                if not step_res.get("ok", True):
+                    break
+            _, fg_title = router.uia.foreground_info()
+            return {
+                "ok": all(r.get("ok", True) for r in results),
+                "executed": results,
+                "foreground_window": fg_title,
+                "focused_element": router.uia.focused_element_info(),
+            }
         finally:
             router.close()
-    if name == "veil_ask_user":
-        return {"gui_required": True, "approved": False, "question": str(args.get("question") or "")}
+
     if name == "veil_call_user":
         from .call_agent import CallVeilClient
 
         mode = str(args.get("mode") or "").strip().lower() or None
         return CallVeilClient(cfg).ring_phone(str(args.get("reason") or ""), mode=mode)
-    if name == "veil_notify":
-        return {"gui_required": True, "notified": False, "message": f"(Veil GUI closed) {args.get('message', '')}"}
-    if name in {"veil_memory_search", "veil_memory_remember", "veil_memory_forget"}:
-        from .memory import AgentMemoryStore
 
-        mem = AgentMemoryStore()
-        try:
-            if name == "veil_memory_search":
-                return {"hits": mem.search_memory(str(args.get("query") or ""), limit=int(args.get("limit") or 5))}
-            if name == "veil_memory_forget":
-                return {"removed": mem.forget_fact(str(args.get("query") or ""))}
-            fact = str(args.get("fact") or "").strip()
-            key = str(args.get("key") or f"cli_{fact[:32]}")
-            mem.upsert_fact(key, fact, category=str(args.get("category") or "cli_fact"))
-            return {"stored": True, "key": key}
-        finally:
-            mem.close()
-    raise RuntimeError(f"Tool '{name}' requires Veil GUI running or valid standalone arguments.")
+    raise RuntimeError(f"Unknown MCP tool: '{name}'")
 
 
 def handle_tool_call(name: str, args: dict[str, Any], bridge_file: Path | None = None) -> dict[str, Any]:
@@ -297,13 +270,13 @@ def handle_tool_call(name: str, args: dict[str, Any], bridge_file: Path | None =
     if res is None:
         res = _standalone_dispatch(name, args)
 
-    if name == "veil_screenshot" and res.get("image_b64"):
+    if name == "veil_screenshot" and res.get("image_b64") and not res.get("blocked"):
         content: list[dict[str, Any]] = [
             {"type": "image", "data": res["image_b64"], "mimeType": "image/jpeg"},
         ]
         meta = {k: v for k, v in res.items() if k != "image_b64"}
         if meta:
-            content.append({"type": "text", "text": json.dumps(meta)})
+            content.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False)})
         return {"content": content}
     return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]}
 
@@ -319,16 +292,21 @@ def handle_rpc_request(req: dict[str, Any], bridge_file: Path | None = None) -> 
             result = {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "veil", "version": "0.2.5"},
+                "serverInfo": {"name": "veil", "version": __version__},
             }
         elif method == "tools/list":
             result = {"tools": TOOLS}
         elif method == "tools/call":
-            result = handle_tool_call(str(params.get("name") or ""), params.get("arguments") or {}, bridge_file=bridge_file)
+            result = handle_tool_call(
+                str(params.get("name") or ""),
+                params.get("arguments") or {},
+                bridge_file=bridge_file,
+            )
         else:
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
     except Exception as exc:
+        print(f"[veil-mcp] error in {method}: {exc}", file=sys.stderr, flush=True)
         return {
             "jsonrpc": "2.0",
             "id": req_id,

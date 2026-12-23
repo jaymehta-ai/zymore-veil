@@ -206,7 +206,10 @@ class Win32Input:
         arr = (INPUT * len(events))(*events)
         sent = self._u32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
         if sent != len(events):
-            raise PermissionError("Windows blocked synthetic input to the target window (UIPI).")
+            err_code = int(self._k32.GetLastError()) if self._k32 is not None else 0
+            raise PermissionError(
+                f"Windows blocked synthetic input to the target window (UIPI, win32_error={err_code})."
+            )
 
     def _to_absolute(self, x: int, y: int) -> tuple[int, int]:
         vx = self._u32.GetSystemMetrics(SM_XVIRTUALSCREEN)

@@ -250,6 +250,7 @@ MEET_HTML = r"""<!DOCTYPE html>
       <span class="status-badge" id="statusBadge">Listening Audio</span>
     </div>
     <div class="actions">
+      <button class="icon-btn" id="btnDisplay" title="Toggle Display Access (Hybrid / Off)" style="width:auto;padding:0 8px;font-size:11px;font-weight:600;">Display ON</button>
       <button class="icon-btn" id="btnClear" title="Clear answer">⌫</button>
       <button class="icon-btn" id="btnHide" title="Hide Meet window">−</button>
       <button class="icon-btn quit" id="btnQuit" title="Terminate Veil completely">×</button>
@@ -357,6 +358,15 @@ document.getElementById("btnSend").addEventListener("click", submitAsk);
 document.getElementById("askInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") submitAsk();
 });
+function setDisplayAccess(enabled) {
+  const b = document.getElementById("btnDisplay");
+  if (!b) return;
+  b.textContent = enabled ? "Display ON" : "Display OFF";
+  b.style.background = enabled ? "rgba(34,197,94,0.22)" : "rgba(239,68,68,0.28)";
+  b.style.color = enabled ? "#86EFAC" : "#FCA5A5";
+}
+
+document.getElementById("btnDisplay").addEventListener("click", () => bridge && bridge.on_toggle_display());
 document.getElementById("btnClear").addEventListener("click", () => setAnswer("", ""));
 document.getElementById("btnHide").addEventListener("click", () => bridge && bridge.on_hide());
 document.getElementById("btnQuit").addEventListener("click", () => bridge && bridge.on_quit());

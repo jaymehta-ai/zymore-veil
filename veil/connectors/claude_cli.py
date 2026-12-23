@@ -1,20 +1,21 @@
-"""Anthropic Claude CLI (`claude`) auto-detection and prompt/vision execution connector."""
+"""Anthropic Claude Code CLI (`claude`) direct pass-through connector."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
-import tempfile
+import time
 from pathlib import Path
+from typing import Any, Callable
 
-from ..win32.screen import ScreenShot
+from ..config import normalize_permission_mode, resolve_cli_permission_flags
 from ..win32.subprocess_util import no_window_kwargs
-from .base import AgentTurn, ProviderStatus, build_meet_prompt, build_system_prompt, parse_agent_turn
+from .base import ProviderStatus
 
 
 def find_claude_cli() -> str | None:
-    """Locate an installed Claude CLI executable on Windows."""
     for name in ("claude", "claude.exe", "claude.cmd"):
         found = shutil.which(name)
         if found:
@@ -34,123 +35,116 @@ def find_claude_cli() -> str | None:
 
 
 class ClaudeCLIConnector:
-    """Connects Veil to an existing local Anthropic Claude CLI session."""
+    """Direct pass-through connector for Anthropic Claude Code CLI."""
 
     id = "claude_cli"
-    name = "Claude CLI"
+    name = "Claude Code CLI"
+    is_native_cli = True
 
     def __init__(
         self,
         model: str = "",
-        effort: str = "medium",
-        low_token: bool = True,
         permission_mode: str = "auto",
-        agent_name: str = "Veil",
+        workspace_dir: str = "",
         extra_env: dict[str, str] | None = None,
+        timeout_sec: float = 120.0,
     ) -> None:
         self.model = model
-        self.effort = (effort or "medium").lower().strip()
-        self.low_token = low_token
-        self.permission_mode = permission_mode
-        self.agent_name = agent_name
+        self.permission_mode = normalize_permission_mode(permission_mode)
+        self.workspace_dir = (workspace_dir or "").strip()
         self.extra_env = dict(extra_env or {})
+        self.timeout_sec = max(15.0, float(timeout_sec))
+        self.on_progress: Callable[[str], None] | None = None
+        self._proc: subprocess.Popen[str] | None = None
+        self._primed = False
+        self.last_session_id: str = ""
+        self.last_flags: list[str] = []
+        self.last_timing: dict[str, Any] = {}
 
     def status(self) -> ProviderStatus:
         cli = find_claude_cli()
         if cli:
-            return ProviderStatus(
-                id=self.id,
-                name=self.name,
-                available=True,
-                detail=f"Claude CLI detected ({Path(cli).name})",
-            )
-        return ProviderStatus(
-            id=self.id,
-            name=self.name,
-            available=False,
-            detail="Claude CLI not found (install @anthropic-ai/claude-code)",
-        )
+            return ProviderStatus(id=self.id, name=self.name, available=True, detail=f"Claude CLI ({Path(cli).name})")
+        return ProviderStatus(id=self.id, name=self.name, available=False, detail="Claude CLI not found.")
 
-    def _effort_flag(self) -> str:
-        return {
-            "low": "low",
-            "medium": "medium",
-            "high": "high",
-            "extra_high": "max",
-            "xhigh": "max",
-        }.get(self.effort, "medium")
+    def is_primed(self) -> bool:
+        return self._primed
 
-    def answer_meet(self, transcript: str, recent_notes: list[str] | None = None) -> str:
-        sys_text = build_meet_prompt(self.agent_name)
-        notes_ctx = "\n".join(f"- {n}" for n in (recent_notes or [])[-5:])
-        prompt_text = (
-            f"{sys_text}\n\n"
-            + (f"Recent meeting audio:\n{notes_ctx}\n\n" if notes_ctx else "")
-            + f"Latest speaker prompt:\n{transcript}\n\nRespond quickly using **Answer:**, **Explanation:**, and **Key Tip:**."
-        )
-        return self._run_cli(prompt_text, None).reply
-
-    def plan_step(
-        self,
-        prompt: str,
-        screenshot: ScreenShot,
-        controls_text: str,
-        history: list[dict[str, str]],
-    ) -> AgentTurn:
-        sys_text = build_system_prompt(compact=self.low_token, agent_name=self.agent_name)
-        hist_slice = history[-6:] if self.low_token else history[-20:]
-        hist_text = "\n".join(f"{m['role']}: {m['content']}" for m in hist_slice)
-        full_prompt = (
-            f"{sys_text}\n\n"
-            + f"[Thinking effort: {self.effort}]\n"
-            + (f"Recent context:\n{hist_text}\n\n" if hist_text else "")
-            + f"{controls_text}\n"
-            + f"Screen: {screenshot.width}x{screenshot.height}\n"
-            + f"User request: {prompt}"
-        )
-        return self._run_cli(full_prompt, screenshot)
-
-    def _run_cli(self, prompt_text: str, screenshot: ScreenShot | None = None) -> AgentTurn:
+    def send_message(self, prompt: str, *, resume_id: str = "", timeout: float | None = None) -> str:
         cli = find_claude_cli()
         if not cli:
             raise RuntimeError("Claude CLI is not installed on PATH.")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        tmp_img: str | None = None
-        full_prompt = prompt_text
-        if screenshot is not None and screenshot.jpeg_bytes:
-            try:
-                fd, tmp_img = tempfile.mkstemp(prefix="veil_claude_screen_", suffix=".jpg")
-                with os.fdopen(fd, "wb") as f:
-                    f.write(screenshot.jpeg_bytes)
-                full_prompt = f"{prompt_text}\n[Current screenshot image file for inspection: {tmp_img}]"
-            except OSError:
-                tmp_img = None
-
-        args = [cli, "-p", full_prompt, "--output-format", "text"]
+        perm_flags = resolve_cli_permission_flags("claude_cli", self.permission_mode)
+        self.last_flags = list(perm_flags)
+        args = [cli, "-p", prompt, "--output-format", "json", *perm_flags]
         if self.model:
             args.extend(["--model", self.model])
-        if self.permission_mode == "turbo":
-            args.append("--dangerously-skip-permissions")
-        ws_dir = (getattr(self, "workspace_dir", "") or "").strip()
-        cwd_arg = ws_dir if (ws_dir and os.path.isdir(ws_dir)) else None
+        sid = (resume_id or self.last_session_id).strip()
+        if sid:
+            args.extend(["--resume", sid])
+
+        cwd_arg = self.workspace_dir if (self.workspace_dir and os.path.isdir(self.workspace_dir)) else None
+        t0 = time.monotonic()
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=cwd_arg,
+            env=({**os.environ, **self.extra_env} if self.extra_env else None),
+            **no_window_kwargs(),
+        )
+        self._proc = proc
+        spawn_ms = round((time.monotonic() - t0) * 1000.0, 1)
         try:
-            proc = subprocess.run(
-                args,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=300,
-                cwd=cwd_arg,
-                env=({**os.environ, **self.extra_env} if self.extra_env else None),
-                **no_window_kwargs(),
-            )
-            if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or "").strip()
-                raise RuntimeError(f"Claude CLI returned {proc.returncode}: {err[:240]}")
-            return parse_agent_turn(proc.stdout)
+            out, err = proc.communicate(timeout=float(timeout or self.timeout_sec))
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.communicate()
+            raise TimeoutError(f"Claude CLI timed out after {int(timeout or self.timeout_sec)}s") from exc
         finally:
-            if tmp_img and os.path.exists(tmp_img):
-                try:
-                    os.remove(tmp_img)
-                except OSError:
-                    pass
+            self._proc = None
+
+        total_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Claude CLI exited with {proc.returncode}: {(err or out).strip()[:300]}")
+
+        reply = (out or "").strip()
+        try:
+            parsed = json.loads(reply)
+            if isinstance(parsed, dict):
+                if parsed.get("session_id"):
+                    self.last_session_id = str(parsed["session_id"])
+                if parsed.get("is_error"):
+                    raise RuntimeError(str(parsed.get("result") or "Claude CLI error"))
+                reply = str(parsed.get("result") or reply).strip()
+        except json.JSONDecodeError:
+            pass
+
+        self._primed = True
+        self.last_timing = {
+            "spawn_ms": spawn_ms,
+            "first_token_ms": total_ms,
+            "tool_call_ms": 0.0,
+            "total_ms": total_ms,
+            "conversation_id": self.last_session_id,
+        }
+        return reply
+
+    def interrupt(self) -> None:
+        p = self._proc
+        if p is not None and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+    def reset_session(self) -> None:
+        self.interrupt()
+        self._primed = False
+        self.last_session_id = ""
+
+    def close(self) -> None:
+        self.reset_session()

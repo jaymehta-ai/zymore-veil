@@ -1,4 +1,4 @@
-"""In-process Windows UI Automation (cached COM + Invoke/Toggle patterns) inspector."""
+"""In-process Windows UI Automation (bounded cached COM traversal, focused element readout, and pattern invoke)."""
 
 from __future__ import annotations
 
@@ -42,7 +42,6 @@ ROLE_NAMES: dict[int, str] = {
     UIA_SPLITBUTTON: "splitbutton",
 }
 
-# UIA Property IDs & Pattern IDs
 UIA_BOUNDING_RECT_PROP = 30001
 UIA_CONTROL_TYPE_PROP = 30003
 UIA_NAME_PROP = 30005
@@ -53,6 +52,12 @@ UIA_IS_OFFSCREEN_PROP = 30022
 UIA_INVOKE_PATTERN = 10000
 UIA_SELECTION_ITEM_PATTERN = 10010
 UIA_TOGGLE_PATTERN = 10015
+
+# Hard traversal bounds so heavy WebView2/Electron apps (e.g. WhatsApp Desktop) never hang stdio MCP.
+DEFAULT_MAX_DEPTH = 10
+DEFAULT_MAX_VISITED = 450
+DEFAULT_MAX_CONTROLS = 40
+DEFAULT_MAX_CHARS = 6000
 
 
 @dataclass(frozen=True)
@@ -80,9 +85,19 @@ class UIAControl:
     def center(self) -> tuple[int, int]:
         return (self.x + self.width // 2, self.y + self.height // 2)
 
+    def to_dict(self) -> dict[str, object]:
+        cx, cy = self.center
+        return {
+            "index": self.index,
+            "role": self.role,
+            "name": self.name,
+            "rect": [self.x, self.y, self.width, self.height],
+            "center": [cx, cy],
+        }
+
 
 class WindowsUIA:
-    """Fast in-process UI Automation tree reader with per-thread COM caching & pattern invocation."""
+    """Fast, strictly bounded in-process UI Automation tree reader with per-thread COM caching."""
 
     _tls = threading.local()
 
@@ -115,7 +130,6 @@ class WindowsUIA:
         try:
             comtypes.CoInitializeEx(comtypes.COINIT_APARTMENTTHREADED)
         except OSError:
-            # RPC_E_CHANGED_MODE if caller thread already initialized MTA — still usable
             pass
         uia_mod = comtypes.client.GetModule("UIAutomationCore.dll")
         uia = comtypes.client.CreateObject(
@@ -142,32 +156,56 @@ class WindowsUIA:
         return ctx
 
     def foreground_info(self) -> tuple[int, str]:
-        user32 = getattr(ctypes, "windll", None)
-        if user32 is None:
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
             return 0, ""
-        hwnd = int(user32.user32.GetForegroundWindow())
+        hwnd = int(windll.user32.GetForegroundWindow())
         if not hwnd:
             return 0, ""
-        length = user32.user32.GetWindowTextLengthW(hwnd)
+        length = windll.user32.GetWindowTextLengthW(hwnd)
         buf = ctypes.create_unicode_buffer(max(1, length + 1))
-        user32.user32.GetWindowTextW(hwnd, buf, len(buf))
+        windll.user32.GetWindowTextW(hwnd, buf, len(buf))
         return hwnd, buf.value
 
+    def focused_element_info(self) -> dict[str, object]:
+        """Return the currently focused UIA control's name, role, and bounding rect (for post-action verification)."""
+        try:
+            _, uia, _, cache_req = self._get_uia()
+            el = uia.GetFocusedElementBuildCache(cache_req) if cache_req is not None else uia.GetFocusedElement()
+            if not el:
+                return {}
+            use_cache = cache_req is not None
+            is_pw = int(el.CachedIsPassword if use_cache else el.CurrentIsPassword)
+            ctype = int(el.CachedControlType if use_cache else el.CurrentControlType)
+            role = ROLE_NAMES.get(ctype, f"type_{ctype}")
+            raw_name = "" if is_pw else (el.CachedName if use_cache else el.CurrentName)
+            name = (raw_name or "").strip()[:120]
+            rect = el.CachedBoundingRectangle if use_cache else el.CurrentBoundingRectangle
+            w = int(rect.right - rect.left)
+            h = int(rect.bottom - rect.top)
+            return {
+                "name": name,
+                "role": role,
+                "rect": [int(rect.left), int(rect.top), w, h],
+            }
+        except Exception:
+            return {}
+
     def window_title(self, hwnd: int) -> str:
-        user32 = getattr(ctypes, "windll", None)
-        if user32 is None or not hwnd:
+        windll = getattr(ctypes, "windll", None)
+        if windll is None or not hwnd:
             return ""
-        length = user32.user32.GetWindowTextLengthW(hwnd)
+        length = windll.user32.GetWindowTextLengthW(hwnd)
         buf = ctypes.create_unicode_buffer(max(1, length + 1))
-        user32.user32.GetWindowTextW(hwnd, buf, len(buf))
+        windll.user32.GetWindowTextW(hwnd, buf, len(buf))
         return buf.value
 
     def _window_pid(self, hwnd: int) -> int:
-        user32 = getattr(ctypes, "windll", None)
-        if user32 is None or not hwnd:
+        windll = getattr(ctypes, "windll", None)
+        if windll is None or not hwnd:
             return 0
         pid = ctypes.c_ulong(0)
-        user32.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return int(pid.value)
 
     def resolve_target_window(
@@ -180,7 +218,6 @@ class WindowsUIA:
         if fg_hwnd and self._window_pid(fg_hwnd) != self._self_pid:
             if monitor_rect is None:
                 return fg_hwnd, fg_title
-            # Check if foreground window overlaps target monitor
             for win in self.list_open_windows(max_windows=25):
                 if win.hwnd == fg_hwnd and self._overlaps_monitor(win, monitor_rect):
                     return fg_hwnd, fg_title
@@ -208,7 +245,6 @@ class WindowsUIA:
         return mx <= cx < mx + mw and my <= cy < my + mh
 
     def list_open_windows(self, max_windows: int = 30) -> list[WindowInfo]:
-        """List visible top-level windows in Z-order (excluding Veil's own process)."""
         windll = getattr(ctypes, "windll", None)
         if windll is None:
             return []
@@ -267,13 +303,16 @@ class WindowsUIA:
 
     def list_controls(
         self,
-        max_controls: int = 80,
-        timeout_sec: float = 0.6,
+        max_controls: int = DEFAULT_MAX_CONTROLS,
+        timeout_sec: float = 0.5,
         include_inputs: bool = True,
         preferred_hwnd: int = 0,
         monitor_rect: tuple[int, int, int, int] | None = None,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        max_visited: int = DEFAULT_MAX_VISITED,
+        max_chars: int = DEFAULT_MAX_CHARS,
     ) -> tuple[str, list[UIAControl]]:
-        """Inspect interactive controls in the active/target window using cached COM traversal."""
+        """Inspect interactive controls in the active/target window with hard depth, node, and char bounds."""
         hwnd, title = self.resolve_target_window(preferred_hwnd=preferred_hwnd, monitor_rect=monitor_rect)
         if not hwnd:
             return "", []
@@ -290,11 +329,24 @@ class WindowsUIA:
 
             controls: list[UIAControl] = []
             seen_rects: set[tuple[int, int, int, int, str]] = set()
-            deadline = time.monotonic() + timeout_sec
+            deadline = time.monotonic() + max(0.05, float(timeout_sec))
+            visited = 0
+            total_chars = 0
 
-            stack = [root]
-            while stack and len(controls) < max_controls and time.monotonic() < deadline:
-                el = stack.pop()
+            # BFS queue: (element, depth) gives broad top-level coverage on deep WebView2 trees
+            # instead of getting stuck in a single deep chat list branch.
+            from collections import deque
+
+            queue = deque([(root, 0)])
+            while (
+                queue
+                and len(controls) < max_controls
+                and visited < max_visited
+                and total_chars < max_chars
+                and time.monotonic() < deadline
+            ):
+                el, depth = queue.popleft()
+                visited += 1
                 try:
                     use_cache = cache_req is not None
                     is_pw = el.CachedIsPassword if use_cache else el.CurrentIsPassword
@@ -315,11 +367,14 @@ class WindowsUIA:
                         h = int(rect.bottom - rect.top)
                         if w >= 4 and h >= 4:
                             raw_name = el.CachedName if use_cache else el.CurrentName
-                            name = (raw_name or "").strip()
-                            if name and len(name) <= 100:
+                            name = (raw_name or "").strip()[:100]
+                            if name:
                                 key = (int(rect.left), int(rect.top), w, h, name)
                                 if key not in seen_rects:
                                     seen_rects.add(key)
+                                    total_chars += len(name) + len(role) + 32
+                                    if total_chars > max_chars:
+                                        break
                                     controls.append(
                                         UIAControl(
                                             index=len(controls) + 1,
@@ -333,19 +388,23 @@ class WindowsUIA:
                                         )
                                     )
 
-                    if cache_req is not None:
-                        child = walker.GetFirstChildElementBuildCache(el, cache_req)
-                    else:
-                        child = walker.GetFirstChildElement(el)
-                    children: list = []
-                    while child and len(children) < 64:
-                        children.append(child)
-                        if cache_req is not None:
-                            child = walker.GetNextSiblingElementBuildCache(child, cache_req)
-                        else:
-                            child = walker.GetNextSiblingElement(child)
-                    for c in reversed(children):
-                        stack.append(c)
+                    if depth >= max_depth:
+                        continue
+
+                    child = (
+                        walker.GetFirstChildElementBuildCache(el, cache_req)
+                        if cache_req is not None
+                        else walker.GetFirstChildElement(el)
+                    )
+                    sib_count = 0
+                    while child and sib_count < 48 and (visited + len(queue)) < max_visited:
+                        queue.append((child, depth + 1))
+                        sib_count += 1
+                        child = (
+                            walker.GetNextSiblingElementBuildCache(child, cache_req)
+                            if cache_req is not None
+                            else walker.GetNextSiblingElement(child)
+                        )
                 except Exception:
                     continue
 
@@ -353,8 +412,14 @@ class WindowsUIA:
         except Exception:
             return title, []
 
-    def invoke_control(self, query: str, preferred_hwnd: int = 0) -> tuple[bool, str]:
-        """Try invoking a named control via UIA Invoke/Toggle/SelectionItem pattern (zero mouse hijack)."""
+    def invoke_control(
+        self,
+        query: str,
+        preferred_hwnd: int = 0,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        max_visited: int = DEFAULT_MAX_VISITED,
+    ) -> tuple[bool, str]:
+        """Try invoking a named control via cached UIA traversal + Invoke/Toggle/SelectionItem pattern."""
         q = query.strip().lower()
         if not q:
             return False, ""
@@ -363,20 +428,29 @@ class WindowsUIA:
             return False, ""
         try:
             uia_mod, uia, walker, cache_req = self._get_uia()
-            root = uia.ElementFromHandle(hwnd)
+            root = uia.ElementFromHandleBuildCache(hwnd, cache_req) if cache_req is not None else uia.ElementFromHandle(hwnd)
             if not root:
                 return False, ""
-            deadline = time.monotonic() + 0.35
-            stack = [root]
+            deadline = time.monotonic() + 0.45
+            from collections import deque
+
+            queue = deque([(root, 0)])
+            visited = 0
             partial_match = None
-            while stack and time.monotonic() < deadline:
-                el = stack.pop()
+            while queue and visited < max_visited and time.monotonic() < deadline:
+                el, depth = queue.popleft()
+                visited += 1
                 try:
-                    if int(el.CurrentIsPassword) or int(el.CurrentIsOffscreen) or not int(el.CurrentIsEnabled):
+                    use_cache = cache_req is not None
+                    if int(el.CachedIsPassword if use_cache else el.CurrentIsPassword):
                         continue
-                    ctype = int(el.CurrentControlType)
+                    if int(el.CachedIsOffscreen if use_cache else el.CurrentIsOffscreen):
+                        continue
+                    if not int(el.CachedIsEnabled if use_cache else el.CurrentIsEnabled):
+                        continue
+                    ctype = int(el.CachedControlType if use_cache else el.CurrentControlType)
                     if ctype in ROLE_NAMES:
-                        name = (el.CurrentName or "").strip()
+                        name = ((el.CachedName if use_cache else el.CurrentName) or "").strip()
                         low = name.lower()
                         if low == q:
                             if self._try_invoke_element(el, uia_mod):
@@ -384,13 +458,22 @@ class WindowsUIA:
                             return False, ""
                         if partial_match is None and q in low:
                             partial_match = (el, name)
-                    child = walker.GetFirstChildElement(el)
-                    children = []
-                    while child and len(children) < 64:
-                        children.append(child)
-                        child = walker.GetNextSiblingElement(child)
-                    for c in reversed(children):
-                        stack.append(c)
+                    if depth >= max_depth:
+                        continue
+                    child = (
+                        walker.GetFirstChildElementBuildCache(el, cache_req)
+                        if cache_req is not None
+                        else walker.GetFirstChildElement(el)
+                    )
+                    sib_count = 0
+                    while child and sib_count < 48 and (visited + len(queue)) < max_visited:
+                        queue.append((child, depth + 1))
+                        sib_count += 1
+                        child = (
+                            walker.GetNextSiblingElementBuildCache(child, cache_req)
+                            if cache_req is not None
+                            else walker.GetNextSiblingElement(child)
+                        )
                 except Exception:
                     continue
             if partial_match is not None:
@@ -403,27 +486,18 @@ class WindowsUIA:
 
     @staticmethod
     def _try_invoke_element(el, uia_mod) -> bool:
-        try:
-            pat = el.GetCurrentPattern(UIA_INVOKE_PATTERN)
-            if pat:
-                pat.QueryInterface(uia_mod.IUIAutomationInvokePattern).Invoke()
-                return True
-        except Exception:
-            pass
-        try:
-            pat = el.GetCurrentPattern(UIA_TOGGLE_PATTERN)
-            if pat:
-                pat.QueryInterface(uia_mod.IUIAutomationTogglePattern).Toggle()
-                return True
-        except Exception:
-            pass
-        try:
-            pat = el.GetCurrentPattern(UIA_SELECTION_ITEM_PATTERN)
-            if pat:
-                pat.QueryInterface(uia_mod.IUIAutomationSelectionItemPattern).Select()
-                return True
-        except Exception:
-            pass
+        for pat_id, iface_name, method_name in (
+            (UIA_INVOKE_PATTERN, "IUIAutomationInvokePattern", "Invoke"),
+            (UIA_TOGGLE_PATTERN, "IUIAutomationTogglePattern", "Toggle"),
+            (UIA_SELECTION_ITEM_PATTERN, "IUIAutomationSelectionItemPattern", "Select"),
+        ):
+            try:
+                pat = el.GetCurrentPattern(pat_id)
+                if pat:
+                    getattr(pat.QueryInterface(getattr(uia_mod, iface_name)), method_name)()
+                    return True
+            except Exception:
+                pass
         return False
 
     def find_control(

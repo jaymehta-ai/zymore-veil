@@ -895,10 +895,6 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <button class="side-item active" id="navChat" onclick="switchView('chat')">
           <span class="side-item-l"><span class="side-ic">💬</span>Workspace</span>
         </button>
-        <button class="side-item" id="navAutomations" onclick="switchView('automations')">
-          <span class="side-item-l"><span class="side-ic">⏱</span>Automations</span>
-          <span class="side-badge" id="macroCount">0</span>
-        </button>
         <button class="side-item" id="navPlugins" onclick="switchView('plugins')">
           <span class="side-item-l"><span class="side-ic">⌘</span>Plugins</span>
           <span class="side-badge" id="plugCount">0</span>
@@ -955,10 +951,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             </div>
             <!-- Permission Mode Popover -->
             <div class="popover right" id="permPopover" onclick="event.stopPropagation()">
-              <div class="pop-title"><span>Execution Safety Mode</span></div>
-              <button class="pop-item" onclick="selectPermission('turbo')"><span>⚡ Turbo (Instant)</span><span class="pop-meta">No prompts</span></button>
-              <button class="pop-item" onclick="selectPermission('auto')"><span>🛡 Auto (Balanced)</span><span class="pop-meta">Risky gate</span></button>
-              <button class="pop-item" onclick="selectPermission('request_review')"><span>🔒 Request Review</span><span class="pop-meta">All steps</span></button>
+              <div class="pop-title"><span>Permission Mode (Per-CLI Flags)</span></div>
+              <button class="pop-item" onclick="selectPermission('auto')"><span>🛡 Auto (Default)</span><span class="pop-meta">Native auto</span></button>
+              <button class="pop-item" onclick="selectPermission('review')"><span>🔒 Review / Manual</span><span class="pop-meta">Ask / Plan</span></button>
+              <button class="pop-item" onclick="selectPermission('bypass')"><span>⚡ Bypass / Full</span><span class="pop-meta">No prompts</span></button>
             </div>
             <!-- Workspace Folder Strip + Popover (Anchored directly above strip) -->
             <div class="harness-wrap" style="position:relative;">
@@ -1006,14 +1002,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                   </button>
                 </div>
                 <div class="comp-right">
-                  <button class="agent-pill" id="speechBtn" title="Cycle Speech Mode: Speak All / Ask Only / Complete Mute" onclick="cycleSpeechMode()">🔊 Speak All</button>
-                  <button class="agent-pill" id="screenShareBtn" title="Cycle Execution Mode: Hybrid (Auto) / Streaming (Screen) / Offline (CLI Only)" onclick="dashBridge.on_cycle_exec_mode()">🔀 Hybrid</button>
-                  <button class="agent-pill" id="agentModeBtn" title="Toggle Agent Mode: dictated tasks run autonomously until done" onclick="dashBridge.on_toggle_agent_mode()">⚡ Agent</button>
+                  <button class="agent-pill active" id="screenShareBtn" title="Hard Kill Switch: Toggle Display Access (Hybrid ON / Blocked OFF)" onclick="dashBridge.on_cycle_exec_mode()">👁 Display ON</button>
                   <button class="sel-pill" id="permBtn" onclick="togglePopover('permPopover', event)">
                     <span id="permLabel">🛡 Auto</span>
                     <span style="opacity:0.6;">▾</span>
                   </button>
-                  <button class="mic-circle" id="dictateBtn" title="Continuous Live Chat Dictation" onclick="dashBridge.on_toggle_chat_dictation()">🎙</button>
+                  <button class="mic-circle" id="dictateBtn" title="Call / Live Voice (Native CLI First)" onclick="dashBridge.on_toggle_chat_dictation()">🎙</button>
                   <button class="send-circle" id="sendBtn" onclick="submitChat()" title="Send">→</button>
                 </div>
               </div>
@@ -1085,29 +1079,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         </div>
       </section>
 
-      <!-- ── AUTOMATIONS / ZERO-LLM MACROS VIEW ───────────────────────────── -->
-      <section class="view-panel" id="viewAutomations">
-        <div class="hub-page">
-          <div class="hub-inner">
-            <div class="hub-hdr">
-              <h1>Automations &amp; Recorded Macros</h1>
-              <button class="btn btn-primary" onclick="saveLastAsMacro()">+ Save Last Workflow as Macro</button>
-            </div>
-            <p style="margin:0;color:var(--muted);font-size:12.5px;">Deterministic zero-LLM workflows recorded from Veil sessions. Trigger anytime via <code>/macro &lt;name&gt;</code>, voice <code>"run macro &lt;name&gt;"</code>, or click Run below.</p>
-            <div class="plug-grid" id="macroGrid"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ── PERSONAL CONTEXT & AUTOFILL PROFILE VIEW ─────────────────────── -->
+      <!-- ── PERSONAL CONTEXT & PROFILE.MD VIEW ─────────────────────── -->
       <section class="view-panel" id="viewContext">
         <div class="hub-page">
           <div class="hub-inner">
             <div class="hub-hdr">
-              <h1>Personal Context &amp; Autofill Profile</h1>
-              <button class="btn btn-primary" onclick="savePersonalContext()">Save Context</button>
+              <h1>About You &amp; Personal Context (profile.md)</h1>
+              <button class="btn btn-primary" onclick="savePersonalContext()">Save Profile</button>
             </div>
-            <p style="margin:0 0 12px 0;color:var(--muted);font-size:12.5px;">Shared across every attached CLI (Codex, Antigravity, Claude, OpenCode, Gemini) so forms autofill automatically without asking you for every detail.</p>
+            <p style="margin:0 0 12px 0;color:var(--muted);font-size:12.5px;">Saved locally to <code>%APPDATA%\Veil\profile.md</code> (never committed to git) and served to attached CLIs via <code>veil_get_profile</code>.</p>
             <div class="custom-plug-form" style="display:flex;">
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
                 <input id="ctxFirstName" placeholder="First Name (e.g. Jay)" oninput="scheduleContextAutoSave()" />
@@ -1116,24 +1096,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 <input id="ctxPhone" placeholder="Phone Number" oninput="scheduleContextAutoSave()" />
               </div>
               <textarea id="ctxNotes" rows="5" placeholder="Personal context window (role, company, preferences, addresses, bio, etc.)" oninput="scheduleContextAutoSave()"></textarea>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-                <label style="font-size:12px;color:var(--muted);">Voice Narration Mode:
-                  <select id="ctxSpeechMode" onchange="selectSpeechMode(this.value)" style="margin-left:6px;background:var(--composer-bg);color:var(--text);border:1px solid var(--line-strong);border-radius:8px;padding:4px 8px;">
-                    <option value="all">Full Conversation (Speak all actions)</option>
-                    <option value="questions_only">Ask Only (Silent actions, speak questions)</option>
-                    <option value="silent">Complete Mute (Silent execution)</option>
-                  </select>
-                </label>
+              <div style="display:flex;align-items:center;justify-content:flex-end;gap:12px;">
                 <span id="ctxSavedHint" style="font-size:12px;color:#34D399;"></span>
               </div>
-            </div>
-            <div style="margin-top:16px;">
-              <div class="sec-hdr" style="padding:0;margin-bottom:8px;"><span>Agentic RAG Memory Search (SurrealDB)</span></div>
-              <div style="display:flex;gap:8px;margin-bottom:10px;">
-                <input id="memSearchInput" class="hub-search" style="flex:1;" placeholder="Search Veil's long-term SurrealDB memory &amp; past episodes…" oninput="scheduleMemSearch(this.value)" />
-                <button class="btn" onclick="if(dashBridge && dashBridge.on_search_memory) dashBridge.on_search_memory(document.getElementById('memSearchInput').value)">Search</button>
-              </div>
-              <div id="memResultsList" style="display:flex;flex-direction:column;gap:6px;"></div>
             </div>
           </div>
         </div>
@@ -1474,19 +1439,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     const supportsEff = match ? (match.supports_effort !== false) : true;
     const effChip = document.getElementById('effortChip');
     effChip.textContent = supportsEff ? (EFFORT_LABELS[modelState.thinking_effort] || 'Medium') : '';
-    const permNames = { turbo: '⚡ Turbo', auto: '🛡 Auto', request_review: '🔒 Review' };
+    const permNames = { bypass: '⚡ Bypass', turbo: '⚡ Bypass', auto: '🛡 Auto', review: '🔒 Review', request_review: '🔒 Review' };
     document.getElementById('permLabel').textContent = permNames[modelState.permission_mode] || '🛡 Auto';
-    const amb = document.getElementById('agentModeBtn');
-    if (amb) {
-      amb.classList.toggle('active', !!modelState.agent_mode);
-      amb.textContent = modelState.agent_mode ? '⚡ Agent ON' : '⚡ Agent';
-    }
     const ssb = document.getElementById('screenShareBtn');
     if (ssb) {
-      const m = modelState.exec_mode || (modelState.share_screen ? 'hybrid' : 'offline');
-      const labels = { hybrid: '🔀 Hybrid', streaming: '🖥️ Streaming', offline: '🔒 Offline' };
-      ssb.classList.toggle('active', m !== 'offline');
-      ssb.textContent = labels[m] || '🔀 Hybrid';
+      const isOff = (modelState.exec_mode === 'off' || modelState.exec_mode === 'offline' || modelState.share_screen === false);
+      ssb.classList.toggle('active', !isOff);
+      ssb.textContent = isOff ? '🚫 Display OFF' : '👁 Display ON';
     }
     ['low', 'medium', 'high', 'extra_high'].forEach(k => {
       const chk = document.getElementById('effchk-' + k);
@@ -1601,7 +1560,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   function selectPermission(mode) {
     document.getElementById('permPopover').classList.remove('open');
     modelState.permission_mode = mode || 'auto';
-    const permNames = { turbo: '⚡ Turbo', auto: '🛡 Auto', request_review: '🔒 Review' };
+    const permNames = { bypass: '⚡ Bypass', turbo: '⚡ Bypass', auto: '🛡 Auto', review: '🔒 Review', request_review: '🔒 Review' };
     document.getElementById('permLabel').textContent = permNames[modelState.permission_mode] || '🛡 Auto';
     if (dashBridge && dashBridge.on_select_permission) {
       dashBridge.on_select_permission(mode);

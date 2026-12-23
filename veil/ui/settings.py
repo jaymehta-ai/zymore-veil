@@ -12,7 +12,14 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from .. import __version__
-from ..config import VeilConfig
+from ..config import (
+    VeilConfig,
+    format_cli_permission_preview,
+    load_profile_md,
+    normalize_display_mode,
+    normalize_permission_mode,
+    save_profile_md,
+)
 from ..connectors.base import ProviderStatus
 from ..win32.stealth import set_capture_excluded
 from .settings_html import SETTINGS_HTML
@@ -214,9 +221,14 @@ class SettingsDialog(QWidget):
             self.view.page().runJavaScript(f"updateStatuses({json.dumps(payload)})")
 
     def _hydrate_ui(self) -> None:
+        cfg_dict = asdict(self._config)
+        md_profile = load_profile_md()
+        if md_profile:
+            cfg_dict["personal_context"] = md_profile
         payload = {
             "app_version": __version__,
-            "config": asdict(self._config),
+            "config": cfg_dict,
+            "permission_preview": format_cli_permission_preview(self._config.provider, self._config.permission_mode),
             "statuses": [
                 {"id": s.id, "name": s.name, "available": s.available, "detail": s.detail}
                 for s in self._statuses
@@ -320,38 +332,30 @@ class SettingsDialog(QWidget):
         cfg.ollama_url = str(d.get("ollama_url") or "").strip() or "http://127.0.0.1:11434"
         cfg.ollama_model = str(d.get("ollama_model") or "").strip() or "qwen2.5vl:7b"
 
-        # Vision, execution mode & screen capture
+        # Vision, execution mode (2 modes: hybrid | off)
         cfg.low_token_mode = bool(d.get("low_token_mode", True))
-        sq = str(d.get("screenshot_quality") or "balanced").lower()
-        cfg.screenshot_quality = sq if sq in {"eco", "balanced", "sharp"} else "balanced"
         cfg.use_som_overlay = bool(d.get("use_som_overlay", True))
-        em = str(d.get("execution_mode") or "hybrid").strip().lower()
-        cfg.execution_mode = em if em in {"hybrid", "streaming", "offline"} else "hybrid"
-        if cfg.execution_mode != prev_exec_mode:
-            # When execution_mode itself changes, sync its companion flags automatically.
-            cfg.share_screen_in_conversation = cfg.execution_mode != "offline"
-            cfg.continuous_screen_stream = cfg.execution_mode == "streaming"
-        else:
-            # Otherwise honor the user's explicit checkboxes (offline always disables screen share).
-            cfg.share_screen_in_conversation = False if cfg.execution_mode == "offline" else bool(d.get("share_screen_in_conversation", True))
-            cfg.continuous_screen_stream = False if cfg.execution_mode == "offline" else bool(d.get("continuous_screen_stream", False))
+        cfg.execution_mode = normalize_display_mode(str(d.get("execution_mode") or "hybrid"))
 
-        # Voice: STT, VAD & TTS
+        # Native-first voice (local voice OFF by default)
+        cfg.local_voice_enabled = bool(d.get("local_voice_enabled", False))
+        vb = str(d.get("voice_backend") or "auto").strip().lower()
+        cfg.voice_backend = vb if vb in {"auto", "cli_native", "veil_local"} else "auto"
         cfg.stt_engine = str(d.get("stt_engine") or "faster-whisper")
         cfg.whisper_model = str(d.get("whisper_model") or "base")
         cfg.whisper_device = str(d.get("whisper_device") or "auto")
         ve = str(d.get("vad_engine") or "silero").lower()
         cfg.vad_engine = ve if ve in {"silero", "rms"} else "silero"
         try:
-            cfg.vad_silence_ms = max(300, min(5000, int(d.get("vad_silence_ms") or 1500)))
+            cfg.vad_silence_ms = max(300, min(5000, int(d.get("vad_silence_ms") or 750)))
         except (TypeError, ValueError):
-            cfg.vad_silence_ms = 1500
+            cfg.vad_silence_ms = 750
         cfg.barge_in_enabled = bool(d.get("barge_in_enabled", True))
         try:
             cfg.target_monitor = max(1, int(d.get("target_monitor") or 1))
         except (TypeError, ValueError):
             cfg.target_monitor = 1
-        cfg.tts_enabled = bool(d.get("tts_enabled", True))
+        cfg.tts_enabled = bool(d.get("tts_enabled", False)) and cfg.local_voice_enabled
         cfg.tts_stream_live = bool(d.get("tts_stream_live", True))
         sm = str(d.get("speech_mode") or "all").strip().lower()
         cfg.speech_mode = sm if sm in {"all", "questions_only", "silent"} else "all"
@@ -373,14 +377,17 @@ class SettingsDialog(QWidget):
         if len(cv_sec) >= 16:
             cfg.callveil_secret = cv_sec
 
-        # Personal profile, Meeting audio, UI & Safety
+        # Personal profile (persisted to local %APPDATA%\Veil\profile.md), Meeting audio, UI & Safety
         cfg.profile_first_name = str(d.get("profile_first_name") or "").strip()
         cfg.profile_last_name = str(d.get("profile_last_name") or "").strip()
         cfg.profile_email = str(d.get("profile_email") or "").strip()
         cfg.profile_phone = str(d.get("profile_phone") or "").strip()
         cfg.personal_context = str(d.get("personal_context") or "").strip()
+        try:
+            save_profile_md(cfg.personal_context)
+        except OSError:
+            pass
         cfg.listen_meeting_audio = bool(d.get("listen_meeting_audio", False))
-        cfg.meet_act_on_commands = bool(d.get("meet_act_on_commands", True))
         cfg.stealth_capture = bool(d.get("stealth_capture", True))
         cfg.open_dashboard_on_start = bool(d.get("open_dashboard_on_start", True))
         cfg.start_hidden = bool(d.get("start_hidden", False))
@@ -389,13 +396,11 @@ class SettingsDialog(QWidget):
         bs = str(d.get("bar_style") or "pet").strip().lower()
         cfg.bar_style = bs if bs in {"island", "pet"} else "pet"
         cfg.redact_pii_in_history = bool(d.get("redact_pii_in_history", True))
-        cfg.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", True))
+        cfg.save_screenshots_in_history = bool(d.get("save_screenshots_in_history", False))
         cfg.update_manifest_url = str(d.get("update_manifest_url") or "").strip()
         cfg.auto_check_updates = bool(d.get("auto_check_updates", True))
-        cfg.telemetry_enabled = bool(d.get("telemetry_enabled", True))
-        pmode = str(d.get("permission_mode") or "auto")
-        cfg.permission_mode = pmode if pmode in {"turbo", "auto", "request_review"} else "auto"
-        cfg.confirm_risky_actions = cfg.permission_mode != "turbo"
+        cfg.permission_mode = normalize_permission_mode(str(d.get("permission_mode") or "auto"))
+        cfg.confirm_risky_actions = cfg.permission_mode != "bypass"
 
         self._config = cfg
         return cfg

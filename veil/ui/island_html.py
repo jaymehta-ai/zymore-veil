@@ -753,15 +753,23 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     <div class="reply-body" id="replyBody"></div>
 
     <div class="controls-grid" id="controlsGrid">
-      <button class="pill-toggle" id="btnDictate" title="Real-time live dictation at cursor">
+      <button class="pill-toggle" id="btnMic" title="Call / Live Voice (Click to start or stop)">
         <span class="tile-disc">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-            <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/>
           </svg>
         </span>
-        <span>Dictate</span>
+        <span>Voice</span>
       </button>
-      <button class="pill-toggle" id="btnMeet" title="Hear Meeting / Interview Audio">
+      <button class="pill-toggle active-emerald" id="btnDisplay" title="Hard Kill Switch: Toggle Display Access (Hybrid ON / Blocked OFF)">
+        <span class="tile-disc">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+          </svg>
+        </span>
+        <span id="btnDisplayLabel">Display</span>
+      </button>
+      <button class="pill-toggle" id="btnMeet" title="Meet Mode (Mock Interviews Stealth HUD)">
         <span class="tile-disc">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
             <path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
@@ -776,47 +784,6 @@ ISLAND_HTML = r"""<!DOCTYPE html>
           </svg>
         </span>
         <span>Stealth</span>
-      </button>
-      <button class="pill-toggle" id="btnMic" title="Microphone / Wake Word">
-        <span class="tile-disc">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/>
-          </svg>
-        </span>
-        <span>Mic</span>
-      </button>
-      <button class="pill-toggle active-blue" id="btnTts" title="Natural Spoken Voice Replies">
-        <span class="tile-disc">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
-          </svg>
-        </span>
-        <span>Voice</span>
-      </button>
-      <button class="pill-toggle" id="btnConvo" title="Continuous listening conversation mode (5-minute idle countdown)">
-        <span class="tile-disc">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-          </svg>
-        </span>
-        <span>Convo</span>
-      </button>
-      <button class="pill-toggle" id="btnPinRef" title="Pin current screen silently as a design reference">
-        <span class="ref-count-pill" id="refBadge">0</span>
-        <span class="tile-disc">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-            <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>
-          </svg>
-        </span>
-        <span>Pin Ref</span>
-      </button>
-      <button class="pill-toggle" id="btnAgentMode" title="Autonomous Agent Mode: keeps running until done">
-        <span class="tile-disc">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-          </svg>
-        </span>
-        <span>Agent</span>
       </button>
     </div>
 
@@ -999,7 +966,7 @@ function updateFlags(flags) {
   }
   document.getElementById("btnMeet").classList.toggle("active-indigo", !!state.meeting);
   document.getElementById("btnStealth").classList.toggle("active-emerald", !!state.stealth);
-  document.getElementById("btnTts").classList.toggle("active-blue", !!state.tts);
+  document.getElementById("btnTts")?.classList.toggle("active-blue", !!state.tts);
 
   const btnPinRef = document.getElementById("btnPinRef");
   const refBadge = document.getElementById("refBadge");
@@ -1142,14 +1109,20 @@ document.getElementById("btnHide").addEventListener("click", () => bridge && bri
 document.getElementById("btnQuit").addEventListener("click", () => bridge && bridge.on_quit());
 document.getElementById("btnDashboard").addEventListener("click", () => bridge && bridge.on_dashboard());
 document.getElementById("btnSettings").addEventListener("click", () => bridge && bridge.on_settings());
-document.getElementById("btnMic").addEventListener("click", () => bridge && bridge.on_toggle_voice());
-document.getElementById("btnConvo").addEventListener("click", () => bridge && bridge.on_toggle_conversation());
-document.getElementById("btnDictate").addEventListener("click", () => bridge && bridge.on_toggle_dictation());
-document.getElementById("btnMeet").addEventListener("click", () => bridge && bridge.on_toggle_meeting());
-document.getElementById("btnStealth").addEventListener("click", () => bridge && bridge.on_toggle_stealth());
-document.getElementById("btnTts").addEventListener("click", () => bridge && bridge.on_toggle_tts());
-document.getElementById("btnPinRef").addEventListener("click", () => bridge && bridge.on_pin_reference());
-document.getElementById("btnAgentMode").addEventListener("click", () => bridge && bridge.on_toggle_agent());
+function setDisplayAccess(enabled) {
+  const b = document.getElementById("btnDisplay");
+  const lbl = document.getElementById("btnDisplayLabel");
+  if (!b) return;
+  b.classList.toggle("active-emerald", !!enabled);
+  b.style.borderColor = enabled ? "" : "rgba(239,68,68,0.65)";
+  b.style.color = enabled ? "" : "#FCA5A5";
+  if (lbl) lbl.textContent = enabled ? "Display" : "Blocked";
+}
+
+document.getElementById("btnMic")?.addEventListener("click", () => bridge && bridge.on_toggle_voice());
+document.getElementById("btnMeet")?.addEventListener("click", () => bridge && bridge.on_toggle_meeting());
+document.getElementById("btnDisplay")?.addEventListener("click", () => bridge && bridge.on_toggle_display());
+document.getElementById("btnStealth")?.addEventListener("click", () => bridge && bridge.on_toggle_stealth());
 
 // Smooth horizontal scroll using mouse wheel (up/down) OR trackpad (left/right & up/down)
 document.getElementById("controlsGrid").addEventListener(

@@ -25,6 +25,7 @@ class _JsBridge(QObject):
     toggle_dictation = Signal()
     toggle_meeting = Signal()
     toggle_stealth = Signal()
+    toggle_display = Signal()
     toggle_tts = Signal()
     pin_reference_requested = Signal()
     toggle_agent_requested = Signal()
@@ -67,6 +68,10 @@ class _JsBridge(QObject):
     @Slot()
     def on_toggle_stealth(self) -> None:
         self.toggle_stealth.emit()
+
+    @Slot()
+    def on_toggle_display(self) -> None:
+        self.toggle_display.emit()
 
     @Slot()
     def on_toggle_tts(self) -> None:
@@ -134,6 +139,7 @@ class FloatingBar(QWidget):
     toggle_dictation = Signal()
     toggle_meeting_audio = Signal()
     toggle_stealth = Signal()
+    toggle_display_access = Signal()
     toggle_tts = Signal()
     pin_reference_requested = Signal()
     toggle_agent_requested = Signal()
@@ -215,6 +221,7 @@ class FloatingBar(QWidget):
         self._bridge.toggle_dictation.connect(self.toggle_dictation.emit)
         self._bridge.toggle_meeting.connect(self.toggle_meeting_audio.emit)
         self._bridge.toggle_stealth.connect(self.toggle_stealth.emit)
+        self._bridge.toggle_display.connect(self.toggle_display_access.emit)
         self._bridge.toggle_tts.connect(self.toggle_tts.emit)
         self._bridge.pin_reference_requested.connect(self.pin_reference_requested.emit)
         self._bridge.toggle_agent_requested.connect(self.toggle_agent_requested.emit)
@@ -253,6 +260,9 @@ class FloatingBar(QWidget):
         self._bar_style = clean
         self._run_js(f"setBarStyle({json.dumps(clean)})")
         self._resize_for_mode(self._mode, recenter=False)
+
+    def set_display_access(self, enabled: bool) -> None:
+        self._run_js(f"setDisplayAccess({json.dumps(bool(enabled))})")
 
     def _sync_flags(self) -> None:
         payload = json.dumps(

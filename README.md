@@ -1,59 +1,50 @@
-# Veil
+# Veil (`v0.3.0`)
 
-**Veil** is an open-source, Windows-native, meeting-stealth voice and vision desktop AI agent built from scratch in Python 3.12 + PySide6 + Win32.
+**Veil** is an open-source, Windows-native, meeting-stealth multi-CLI desktop AI agent built in Python 3.12 + PySide6 + Win32.
 
-- **Direct Windows Installer (`v0.2.26`):** [Download `VeilSetup-0.2.26.exe`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.26/VeilSetup-0.2.26.exe) (first-time install) · [App Patch `VeilPatch-0.2.26.zip`](https://github.com/jaymehta-ai/zymore-veil/releases/download/v0.2.26/VeilPatch-0.2.26.zip) · [All Releases](https://github.com/jaymehta-ai/zymore-veil/releases)
+- **Direct Windows Installer (`v0.3.0`):** [All Releases](https://github.com/jaymehta-ai/zymore-veil/releases)
 - **CallVeil (Phone Remote):** [callveil.zymore.tech](https://callveil.zymore.tech)
-- **Zymore:** [zymore.tech](https://www.zymore.tech) · [labs.zymore.tech](https://labs.zymore.tech)
-- **Architecture & Onboarding:** Read [`ARCHITECTURE.md`](ARCHITECTURE.md) for a plain-English system diagram and file map, or [`SPEC.md`](SPEC.md) for the full technical specification.
+- **Architecture & Spec:** [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`SPEC.md`](SPEC.md)
 
-## Key Features
-- **Connect Anything (Multi-CLI & Multi-Model Router):**
-  - **Codex CLI:** Auto-detects installed `codex.exe` / `@openai/codex`, with multi-account `CODEX_HOME` profile switching, custom `docker exec` container overrides, and automatic rate-limit failover.
-  - **Google Antigravity, Claude CLI & OpenCode CLI:** Native connectors with **1-Click CLI Setup & Login** directly inside Veil.
-  - **Direct APIs & Local AI:** Google Gemini, OpenAI, OpenRouter, and local Ollama vision models.
-- **Universal Plugins & MCP Ecosystem:**
-  - 1-click **Playwright** and **GitHub MCP** installers, plus custom prompt skills and executable `/plugin` CLI tools shared across Codex, Antigravity, Gemini, OpenAI, OpenRouter, and Ollama.
-- **3 Execution Modes:**
-  - **Hybrid Mode:** Automatically decides whether a task needs your display or can run silently via CLI.
-  - **Streaming Mode:** Continuous live desktop capture (`2.5 FPS` ring buffer), DPI-aware Win32 `SendInput`, in-process `IUIAutomation` COM trees, Chrome/Edge CDP DOM fast-path (`:9222`), and Set-of-Marks (`show numbers`) targeting.
-  - **Offline / CLI-Only Mode:** Runs tasks purely in the background without touching your display or mouse while keeping CallVeil phone calls and notifications active.
-- **True Meeting Stealth (`WDA_EXCLUDEFROMCAPTURE`):**
-  - All Veil windows (Zymore Buddy / Capsule companion, subtitles, Workspace chat, Settings, approval dialogs, and docked Stealth Browser) stay invisible on Discord, Google Meet, Zoom, Teams, and OBS screen shares.
-  - **Built-In Stealth Veil Browser:** Docked Chromium pane side-by-side inside Workspace with an explicit `Allowed / Off` automation toggle.
-- **CallVeil (Live Phone Calls & Remote Control From Anywhere):**
-  - Talk to your desktop agent in real time from your phone ([callveil.zymore.tech](https://callveil.zymore.tech)), switch execution modes (`Hybrid / Streaming / Offline`) and permissions (`Turbo / Auto / Review`) remotely, and receive **Away Phone Alerts** (rings your phone or sends a notification when a task needs approval).
-- **Meeting Audio Intelligence & Two-Way Voice:**
-  - **Speech-to-Text:** Local `faster-whisper` (CPU/CUDA) or cloud STT with Silero VAD, Smart Turn detection, custom vocabulary, and voice-enrolled wake words (`Hey Veil`, `Hey Friday`, or custom aliases).
-  - **Continuous Conversation & Barge-In:** 5-minute idle countdown with live barge-in interruption and context-aware voice dictation.
-  - **Text-to-Speech:** Windows SAPI, Microsoft Edge neural voices (`Jarvis` preset), Kokoro, ElevenLabs, and Chatterbox with live chunk streaming.
-  - **Meeting Audio:** Listens to live meeting audio and can assist or act on spoken requests.
-- **Safety, Companion UX & Auto-Updates:**
-  - **Zymore Buddy & Zymore Capsule** companions with 4 monochrome themes (`Obsidian`, `Paper Light`, `Midnight`, `OLED Contrast`), tray background mode (`Ctrl+Space`), SurrealDB session memory with PII redaction, and an instant physical mouse / double-`Esc` kill switch.
-  - **Reliable Auto-Updates:** Atomic config persistence across updates, SHA-256 verified patch downloads, and automatic relaunch.
+## Core Capabilities
+
+- **Direct Multi-CLI Pass-Through (Sub-10s Warm Turns):**
+  - Native auto-detection, 1-click setup/login, and transparent pass-through for **Google Antigravity (`agy`)**, **Codex (`codex`)**, **Claude Code (`claude`)**, and **OpenCode (`opencode`)** — no duplicate planning loops or rulebook wrappers.
+  - Isolated direct REST fallback for **Gemini**, **OpenAI**, **OpenRouter**, and local **Ollama**.
+  - Unified permission levels (**`auto`** default, `review`, `bypass`) mapped dynamically to each CLI's native flags.
+- **2 Display Access Modes + Hard Kill Switch:**
+  - **`hybrid` (Default):** The active CLI decides when to call `Veil --mcp` tools (`veil_screenshot`, `veil_ui_controls`, `veil_desktop_act`, `veil_cdp_eval`).
+  - **`off` (No Display Access):** Hard-blocked directly inside `mcp_bridge.py` / `mcp_server.py` with a dedicated **Display Access On/Off** button on the Dynamic Island pill, Workspace header, and Meet HUD.
+- **Pixel-Accurate Desktop Eyes & Hands (`Veil --mcp`):**
+  - Native full-resolution screenshots with monitor origin & DPI metadata (1:1 physical pixel alignment, zero resizing drift).
+  - Bounded in-process `IUIAutomation` COM inspection (depth/node/char limits + focused element + pixel rects) and verified post-action responses from every `veil_desktop_act` call.
+  - Chrome/Edge CDP (`:9222`) fast-path and Win32 `SendInput` + registry app launcher.
+- **True Meeting Stealth (`WDA_EXCLUDEFROMCAPTURE`) & Meet Mode:**
+  - Floating Dynamic Island / companion bar, Workspace, Settings, docked Stealth Browser, Set-of-Marks overlay, and Meet Mode HUD stay invisible on screen shares (`Ctrl+Space` tray toggle).
+  - Meet Mode assists during mock interviews, routing output exclusively to the stealth HUD with `[INTERVIEWER / MEETING]` vs `[USER]` stream tagging.
+- **Native-First Live Voice (Local Voice Off by Default):**
+  - Zero `faster-whisper`, Silero VAD, CUDA, or TTS imports at startup (`local_voice_enabled = False`).
+  - Routes live voice natively to `agy` / `codex` first, with optional opt-in local voice fallback in Settings.
+- **Zero-DB Folder Conversations & Local Profile:**
+  - Plain-file conversations in `.veil/conversations/<id>/` (`meta.json`, `transcript.jsonl`, `handoff.md`) with automatic cross-CLI context handoff.
+  - Local user-editable `%APPDATA%\Veil\profile.md` served via `veil_get_profile`.
+- **Native Plugins + Universal URL/GitHub Installer:**
+  - Auto-registers `Veil --mcp` across installed CLIs and installs native CLI plugins or generic stdio/HTTP MCP servers from any GitHub URL, `owner/repo`, npm/uvx package, or remote MCP URL (`shell=False`, confirmation-gated).
 
 ## Quick Start
 
 ```powershell
-cd veil
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m veil
 ```
 
-To enable the optional `google-antigravity` Python SDK connector:
+Optional local voice stack (only needed if you opt into Local Voice in Settings):
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install google-antigravity
+.\.venv\Scripts\python.exe -m pip install -e ".[local-voice]"
 ```
-
-## Built-In Local Commands (Zero Latency)
-- `open downloads` / `open notepad` / `open chrome`
-- `scroll down` / `scroll up`
-- `show numbers` → `click 2`
-- `click <button name>` / `type <text>` / `press ctrl+c`
-- `hide` / `stealth on` / `stealth off` / `mute`
 
 ## License
 
-Source-available strictly for **personal, non-commercial use only**. Commercial resale, B2B deployment, and offering Veil as a product or service to third-party companies are prohibited without a separate written license from Zymore Technologies (`support@zymore.tech`). See [LICENSE](LICENSE) for complete terms.
+Source-available strictly for **personal, non-commercial use only**. See [LICENSE](LICENSE).

@@ -1,4 +1,4 @@
-"""Persistent configuration for Veil."""
+"""Persistent configuration, profile.md management, and per-CLI permission mapping for Veil."""
 
 from __future__ import annotations
 
@@ -17,119 +17,206 @@ def default_config_dir() -> Path:
     return base / "Veil"
 
 
+def profile_md_path(config_dir: Path | None = None) -> Path:
+    """Return the user-editable local profile.md path (%APPDATA%\\Veil\\profile.md)."""
+    return (config_dir or default_config_dir()) / "profile.md"
+
+
+def load_profile_md(config_dir: Path | None = None) -> str:
+    """Read %APPDATA%\\Veil\\profile.md if present."""
+    p = profile_md_path(config_dir)
+    if p.is_file():
+        try:
+            return p.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return ""
+
+
+def save_profile_md(text: str, config_dir: Path | None = None) -> Path:
+    """Atomically save %APPDATA%\\Veil\\profile.md."""
+    p = profile_md_path(config_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text((text or "").strip() + ("\n" if (text or "").strip() else ""), encoding="utf-8")
+    os.replace(tmp, p)
+    return p
+
+
+def normalize_permission_mode(mode: str) -> str:
+    """Normalize legacy or current permission mode into 'auto' | 'review' | 'bypass'."""
+    low = (mode or "auto").strip().lower()
+    if low in {"bypass", "turbo", "full", "yolo"}:
+        return "bypass"
+    if low in {"review", "request_review", "manual", "ask"}:
+        return "review"
+    return "auto"
+
+
+def normalize_display_mode(mode: str) -> str:
+    """Normalize legacy or current display access mode into 'hybrid' | 'off'."""
+    low = (mode or "hybrid").strip().lower()
+    if low in {"off", "offline", "disabled", "none"}:
+        return "off"
+    return "hybrid"
+
+
+def resolve_cli_permission_flags(provider_id: str, permission_mode: str = "auto") -> list[str]:
+    """Map Veil's unified permission level ('auto' | 'review' | 'bypass') to each CLI's native flags."""
+    pid = (provider_id or "").strip().lower()
+    lvl = normalize_permission_mode(permission_mode)
+
+    if pid in {"antigravity", "agy"}:
+        if lvl == "bypass":
+            return ["--dangerously-skip-permissions"]
+        if lvl == "review":
+            return ["--mode", "plan"]
+        return ["--mode", "auto"]
+
+    if pid == "codex":
+        if lvl == "bypass":
+            return ["--yolo"]
+        if lvl == "review":
+            return ["--sandbox", "read-only", "--ask-for-approval", "on-request"]
+        return ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
+
+    if pid in {"claude_cli", "claude"}:
+        if lvl == "bypass":
+            return ["--permission-mode", "bypassPermissions"]
+        if lvl == "review":
+            return ["--permission-mode", "default"]
+        return ["--permission-mode", "auto"]
+
+    if pid in {"opencode_cli", "opencode"}:
+        if lvl == "review":
+            return []  # OpenCode uses permissions: "ask" in opencode.json(c)
+        return ["--auto"]
+
+    return []
+
+
+def format_cli_permission_preview(provider_id: str, permission_mode: str = "auto") -> str:
+    """Human-readable flag preview shown next to the Permission dropdown in Settings."""
+    pid = (provider_id or "").strip().lower()
+    lvl = normalize_permission_mode(permission_mode)
+    flags = resolve_cli_permission_flags(pid, lvl)
+    if flags:
+        return " ".join(flags)
+    if pid in {"opencode_cli", "opencode"} and lvl == "review":
+        return "opencode.json permissions=ask"
+    return "(handled by Veil approval gate)"
+
+
 @dataclass
 class VeilConfig:
-    config_version: int = 8
+    config_version: int = 9
     agent_name: str = "Veil"
-    user_nickname: str = ""  # Nickname Veil calls you by on startup greeting
-    greet_on_start: bool = True  # Speak "Hi <nickname>, how are you?" when Veil opens
-    wake_word_enabled: bool = True
-    wake_word: str = ""  # Blank = automatically use agent_name
-    wake_word_aliases: list[str] = field(default_factory=list)  # Trained phonetic aliases from voice enrollment
-    wake_grace_sec: int = 18  # Seconds Veil stays awake for follow-ups when conversation_mode is off
-    conversation_mode: bool = True  # Continuous listening conversation mode after waking
-    conversation_timeout_sec: int = 300  # 5-minute idle countdown before returning to wake-word standby
-    conversation_warning_sec: int = 30  # Warn user before shutting down continuous listening
+    user_nickname: str = ""
+    greet_on_start: bool = True
 
-    provider: str = "auto"  # auto | codex | claude_cli | opencode_cli | antigravity | gemini | openai | openrouter | ollama
+    # Provider & CLI settings
+    provider: str = "auto"  # auto | antigravity | codex | claude_cli | opencode_cli | gemini | openai | openrouter | ollama
     model: str = ""
-    fast_model: str = ""  # Optional Tier-1 lightweight model (e.g. gemini-2.5-flash) for routine steps
+    fast_model: str = ""
     thinking_effort: str = "medium"  # low | medium | high | extra_high
-    codex_profiles: list[dict[str, str]] = field(default_factory=list)  # [{name, codex_home, command}]
-    codex_active_profile: str = ""  # Blank = default ~/.codex
-    codex_command_override: str = ""  # Optional e.g. "docker exec -i codex-2 codex"
-    codex_auto_failover: bool = True  # Auto-rotate to next Codex profile on rate/usage limit
-    agent_mode: bool = False  # Continuous autonomous screen-capture loop until task completes
+    codex_profiles: list[dict[str, str]] = field(default_factory=list)
+    codex_active_profile: str = ""
+    codex_command_override: str = ""
+    codex_auto_failover: bool = True
+    agent_mode: bool = False
     api_key: str = ""
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5vl:7b"
     antigravity_mode: str = "auto"  # auto | agy_cli | sdk | conversation_service
 
-    # Voice (STT & TTS)
+    # Native-first voice (local voice OFF by default)
+    local_voice_enabled: bool = False
+    voice_backend: str = "auto"  # auto | cli_native | veil_local
+    wake_word_enabled: bool = False
+    wake_word: str = ""
+    wake_word_aliases: list[str] = field(default_factory=list)
+    wake_grace_sec: int = 18
+    conversation_mode: bool = True
+    conversation_timeout_sec: int = 300
+    conversation_warning_sec: int = 30
     stt_engine: str = "faster-whisper"  # faster-whisper | openai | gemini
-    whisper_model: str = "base"  # tiny | base | base.en | small | medium | distil-large-v3 | large-v3-turbo
-    whisper_device: str = "auto"  # auto | cpu | cuda
-    custom_vocabulary: str = ""  # Comma-separated custom glossary terms for Whisper STT
+    whisper_model: str = "base"
+    whisper_device: str = "auto"
+    custom_vocabulary: str = ""
     streaming_stt: bool = True
     dictation_mode: bool = False
-    context_cleanup_dictation: bool = True  # App-aware formatting & casing cleanup
-    clipboard_paste_dictation: bool = True  # Fast save->paste->restore for longer chunks
+    context_cleanup_dictation: bool = True
+    clipboard_paste_dictation: bool = True
     vad_engine: str = "silero"  # silero | rms
     vad_rms_threshold: float = 0.012
     vad_silence_ms: int = 750
     barge_in_enabled: bool = True
-    tts_enabled: bool = True
-    speech_mode: str = "all"  # all (Full Convo) | questions_only (Quiet actions, speak only if asking) | silent (Complete mute)
+    tts_enabled: bool = False
+    speech_mode: str = "all"  # all | questions_only | silent
     tts_engine: str = "edge"  # elevenlabs | chatterbox | edge | kokoro | sapi | fast | off
-    tts_preset: str = "jarvis"  # female | male | jarvis | custom
+    tts_preset: str = "jarvis"
     tts_voice: str = "en-GB-RyanNeural"
     kokoro_voice: str = "bm_george"
     elevenlabs_api_key: str = ""
-    elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"  # George (expressive warm British AI)
-    tts_rate: int = 1  # -10..10 for SAPI
-    tts_natural_breathing: bool = True  # Soft intake breaths & natural pauses between sentences
-    tts_stream_live: bool = True  # Stream audio chunks live as they arrive instead of waiting for full sentence
-    voice_profile: str = "lightweight"  # lightweight | normal | custom
-    voice_pack_tier: str = "tier1"  # tier1 (CPU sherpa-onnx ~815MB) | tier2_studio (+ZONOS3-Mini 1.16GB)
+    elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
+    tts_rate: int = 1
+    tts_natural_breathing: bool = True
+    tts_stream_live: bool = True
+    voice_profile: str = "lightweight"
+
+    # CallVeil phone remote
     callveil_enabled: bool = True
     callveil_url: str = "https://callveil.zymore.tech"
     callveil_device_id: str = ""
     callveil_secret: str = ""
-    away_phone_alerts: bool = False  # Forward approvals & questions to CallVeil phone when away
-    callveil_notify_mode: str = "call"  # call (ring phone) | notify (silent phone notification)
-    smart_turn_enabled: bool = True  # Smart Turn v3.2 CPU turn detection
-    webrtc_aec3_enabled: bool = True  # WebRTC AEC3 echo cancellation with WASAPI loopback
+    away_phone_alerts: bool = False
+    callveil_notify_mode: str = "call"  # call | notify
 
-    # Personal Context & Autofill Profile (shared with attached CLIs)
+    # Personal Context (synced with %APPDATA%\Veil\profile.md)
     profile_first_name: str = ""
     profile_last_name: str = ""
     profile_email: str = ""
     profile_phone: str = ""
     personal_context: str = ""
 
-    # Vision, Screenshot Quality, Meeting audio & context
-    screenshot_quality: str = "balanced"  # eco (960px/65) | balanced (1280px/80) | sharp (1600px/88)
+    # Display Access (2 modes: 'hybrid' | 'off') & Meet Mode
+    execution_mode: str = "hybrid"  # hybrid | off
     use_som_overlay: bool = True
-    continuous_screen_stream: bool = False  # Background 2.5 FPS ring buffer for instant live visual context
-    share_screen_in_conversation: bool = True  # Turn off for pure 1-on-1 voice/text chat without screenshots
-    execution_mode: str = "hybrid"  # hybrid (auto-decide display) | streaming (always screen share) | offline (CLI-only, never touch display)
-    screen_stream_fps: float = 2.5  # 2-3 FPS default live capture rate when streaming screen to CLI
-    delta_uia_trees: bool = True  # Send changed UIA elements between consecutive steps
     listen_meeting_audio: bool = False
-    meet_act_on_commands: bool = True  # Act on actionable commands spoken by the meeting host/speaker
-    allow_internal_browser: bool = False  # User toggle allowing Veil to act inside its built-in browser
-    show_browser_pane: bool = False  # Whether the built-in browser pane opens beside the workspace chat
-    enable_cdp: bool = True  # Attach to external Chrome/Edge CDP debugging port when open
+    allow_internal_browser: bool = False
+    show_browser_pane: bool = False
+    enable_cdp: bool = True
     cdp_port: int = 9222
     history_window: int = 20
     low_token_mode: bool = True
-    save_screenshots_in_history: bool = True
+    save_screenshots_in_history: bool = False
     redact_pii_in_history: bool = True
 
-    # Window, display, stealth, safety & updates
+    # Window, display, stealth, permissions & updates
     target_monitor: int = 1
     hotkey: str = "Ctrl+Space"
     stealth_capture: bool = True
     start_hidden: bool = False
-    open_dashboard_on_start: bool = True  # Open full chat/workspace dashboard when Veil launches
+    open_dashboard_on_start: bool = True
     dashboard_width: int = 980
     dashboard_height: int = 700
-    workspace_dir: str = ""  # Active project/workspace folder for Veil harness & CLIs
+    workspace_dir: str = ""
     recent_workspaces: list[str] = field(default_factory=list)
-    ui_style: str = "obsidian"  # obsidian (Dark B&W) | paper (Light B&W) | midnight (Slate Dark) | contrast (OLED Black)
-    bar_style: str = "pet"  # island (Zymore Capsule) | pet (Zymore Buddy)
-    permission_mode: str = "auto"  # turbo | auto | request_review
+    ui_style: str = "obsidian"
+    bar_style: str = "pet"
+    permission_mode: str = "auto"  # auto | review | bypass
     confirm_risky_actions: bool = True
-    hardware_override_pause: bool = True  # Abort loop immediately if physical mouse/double-Esc intervenes
+    hardware_override_pause: bool = True
     max_agent_steps: int = 12
-    max_agent_minutes: int = 60  # Up to 60-minute continuous autonomous missions in Agent Mode
     bar_x: int | None = None
     bar_y: int | None = None
     update_manifest_url: str = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
     auto_check_updates: bool = True
-    install_id: str = ""
-    telemetry_enabled: bool = True
     terms_accepted: bool = False
+
+    @property
+    def display_access_enabled(self) -> bool:
+        return normalize_display_mode(self.execution_mode) != "off"
 
     @classmethod
     def load(cls, path: Path | None = None) -> "VeilConfig":
@@ -149,22 +236,18 @@ class VeilConfig:
                     continue
             if raw is None:
                 return cls()
-            valid_fields = {f for f in cls.__dataclass_fields__}
+            valid_fields = set(cls.__dataclass_fields__)
             filtered = {k: v for k, v in raw.items() if k in valid_fields}
             cfg = cls(**filtered)
-            # Upgrade older configs once to fluent Edge neural voice, snappy VAD & GitHub updater defaults.
-            if raw.get("config_version", 1) < 8:
-                if cfg.tts_engine == "sapi":
-                    cfg.tts_engine = "edge"
-                if not cfg.tts_voice:
-                    cfg.tts_voice = "en-GB-OliverNeural"
-                if cfg.whisper_model == "small" and raw.get("config_version", 1) == 2:
-                    cfg.whisper_model = "base"
-                if cfg.vad_silence_ms == 1500:
-                    cfg.vad_silence_ms = 750
-                if not cfg.update_manifest_url:
-                    cfg.update_manifest_url = "https://api.github.com/repos/jaymehta-ai/zymore-veil/releases/latest"
-                cfg.config_version = 8
+            cfg.execution_mode = normalize_display_mode(cfg.execution_mode)
+            cfg.permission_mode = normalize_permission_mode(cfg.permission_mode)
+            if cfg.voice_backend not in {"auto", "cli_native", "veil_local"}:
+                cfg.voice_backend = "auto"
+            if raw.get("config_version", 1) < 9:
+                # Migrate legacy configs cleanly: local voice opted out by default unless explicitly opted in
+                if "local_voice_enabled" not in raw:
+                    cfg.local_voice_enabled = False
+                cfg.config_version = 9
                 try:
                     cfg.save(target)
                 except OSError:
@@ -175,8 +258,15 @@ class VeilConfig:
     def effective_wake_word(self) -> str:
         return (self.wake_word or "").strip() or (self.agent_name or "").strip() or "Veil"
 
+    @property
+    def display_user_name(self) -> str:
+        """Best display name for greetings and profile header."""
+        for cand in (self.user_nickname, self.profile_first_name):
+            if (cand or "").strip():
+                return cand.strip()
+        return ""
+
     def resolve_codex_target(self) -> tuple[str, str, str]:
-        """Return (profile_name, codex_home, command_override) for the active Codex profile."""
         active = (self.codex_active_profile or "").strip()
         global_cmd = (self.codex_command_override or "").strip()
         if active:
@@ -194,25 +284,16 @@ class VeilConfig:
         return "", "", global_cmd
 
     def active_listen_timeout_sec(self) -> int:
-        """Return active listening window in seconds (5 min in conversation mode)."""
         if self.conversation_mode:
             return max(30, int(self.conversation_timeout_sec or 300))
         return max(5, int(self.wake_grace_sec or 18))
-
-    def screenshot_profile(self) -> tuple[int, int]:
-        """Return (max_edge, jpeg_quality) based on screenshot_quality & low_token_mode."""
-        q = (self.screenshot_quality or "balanced").lower().strip()
-        if q == "sharp":
-            return (1600, 88)
-        if q == "eco":
-            return (960, 65)
-        # balanced (default) gives sharp text/icons without burning excessive tokens
-        return (1280, 78) if self.low_token_mode else (1440, 84)
 
     def save(self, path: Path | None = None) -> Path:
         with _CONFIG_LOCK:
             target = path or (default_config_dir() / "config.json")
             target.parent.mkdir(parents=True, exist_ok=True)
+            self.execution_mode = normalize_display_mode(self.execution_mode)
+            self.permission_mode = normalize_permission_mode(self.permission_mode)
             payload = json.dumps(asdict(self), indent=2)
             if target.exists():
                 try:
@@ -226,30 +307,30 @@ class VeilConfig:
             os.replace(tmp, target)
             return target
 
-    def format_personal_context(self) -> str:
-        """Build a concise user profile & personal context block for attached CLIs and autofill."""
+    def format_personal_context(self, config_dir: Path | None = None) -> str:
+        """Return user personal context from %APPDATA%\\Veil\\profile.md (falling back to config fields)."""
+        md = load_profile_md(config_dir)
         parts: list[str] = []
         full_name = " ".join(
             x.strip() for x in (self.profile_first_name, self.profile_last_name) if (x or "").strip()
         ).strip()
-        if self.profile_first_name.strip():
-            parts.append(f"First Name: {self.profile_first_name.strip()}")
-        if self.profile_last_name.strip():
-            parts.append(f"Last Name: {self.profile_last_name.strip()}")
+        if self.user_nickname.strip():
+            parts.append(f"Preferred Name: {self.user_nickname.strip()}")
         if full_name:
             parts.append(f"Full Name: {full_name}")
         if self.profile_email.strip():
             parts.append(f"Email: {self.profile_email.strip()}")
         if self.profile_phone.strip():
             parts.append(f"Phone: {self.profile_phone.strip()}")
-        notes = (self.personal_context or "").strip()
+
+        notes = md or (self.personal_context or "").strip()
         if not parts and not notes:
             return ""
-        lines = ["[User Personal Profile & Context — autofill forms with these details when relevant]"]
+        lines = ["[User Profile]"]
         if parts:
             lines.append(" | ".join(parts))
         if notes:
-            lines.append(f"Personal Context: {notes}")
+            lines.append(notes)
         return "\n".join(lines)
 
     def resolve_api_key(self, provider: str) -> str:

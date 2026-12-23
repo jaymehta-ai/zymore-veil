@@ -16,8 +16,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSizeGrip, QSplitter, QVBoxLayout, QWidget
 
 from ..history import ActivityStore
-from ..macros import MacroStore
-from ..plugins import MARKETPLACE_CATALOG, PluginStore
+from ..plugins import PluginStore, inspect_install_spec
 from ..win32.stealth import set_capture_excluded
 from .browser_pane import VeilBrowserPane
 from .dashboard_html import DASHBOARD_HTML
@@ -280,7 +279,6 @@ class DashboardDialog(QWidget):
         self,
         store: ActivityStore,
         plugin_store: PluginStore | None = None,
-        macro_store: MacroStore | None = None,
         stealth_enabled: bool = True,
         agent_name: str = "Veil",
         allow_browser_control: bool = False,
@@ -292,7 +290,6 @@ class DashboardDialog(QWidget):
         super().__init__(parent)
         self._store = store
         self.plugin_store = plugin_store or PluginStore()
-        self.macro_store = macro_store or MacroStore()
         self._stealth = stealth_enabled
         self._agent_name = (agent_name or "").strip() or "Veil"
         self._page_ready = False
@@ -389,9 +386,6 @@ class DashboardDialog(QWidget):
         self._bridge.install_catalog_req.connect(self._on_install_catalog_plugin)
         self._bridge.toggle_plugin_req.connect(self._on_toggle_plugin)
         self._bridge.delete_plugin_req.connect(self._on_delete_plugin)
-        self._bridge.run_macro_req.connect(self.run_macro_requested.emit)
-        self._bridge.delete_macro_req.connect(self._on_delete_macro)
-        self._bridge.save_macro_req.connect(self.save_macro_requested.emit)
         self._bridge.dragged.connect(self._on_dragged)
         self._bridge.pick_workspace_req.connect(self._on_pick_workspace)
         self._bridge.select_workspace_req.connect(self._on_select_workspace)
@@ -445,7 +439,6 @@ class DashboardDialog(QWidget):
         if getattr(self, "_discovered_models", None):
             self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)})")
         self.refresh_plugins()
-        self.refresh_macros()
         self.refresh()
 
     def _on_browser_control_toggled(self, allowed: bool) -> None:
@@ -602,53 +595,35 @@ class DashboardDialog(QWidget):
     def _on_add_plugin(self, payload: str) -> None:
         try:
             data = json.loads(payload)
-            self.plugin_store.upsert_plugin(
-                name=str(data.get("name") or ""),
-                description=str(data.get("description") or ""),
-                instructions=str(data.get("instructions") or ""),
-                command=str(data.get("command") or ""),
-                enabled=True,
-            )
-            if getattr(self, "_ui_style", None):
-                pass
-            self.refresh_plugins()
-            self.plugins_changed.emit()
+            spec = str(data.get("command") or data.get("name") or "").strip()
+            if spec:
+                self._on_install_github_plugin(spec)
         except Exception:
             pass
 
     def _on_install_github_plugin(self, spec: str) -> None:
         try:
-            plug = self.plugin_store.install_from_github_or_mcp(spec)
-            if getattr(self, "_ui_style", None):
-                pass
+            from .approval import ApprovalDialog
+
+            plan = inspect_install_spec(spec)
+            dlg = ApprovalDialog(
+                f"Install third-party plugin/MCP '{plan.name}'?\nCommand: {plan.preview_command()}",
+                stealth_enabled=self._stealth,
+            )
+            if dlg.exec() != ApprovalDialog.DialogCode.Accepted:
+                self.github_plugin_status.emit("Install cancelled.")
+                return
+            self.plugin_store.execute_install_plan(plan, confirmed=True)
             self.refresh_plugins()
             self.plugins_changed.emit()
-            self.github_plugin_status.emit(f"Installed '{plug.name}' across all Veil CLIs.")
+            self.github_plugin_status.emit(f"Installed '{plan.name}'.")
         except Exception as exc:
             self.github_plugin_status.emit(f"Install failed: {exc}")
 
     def _on_install_catalog_plugin(self, pack_id: str) -> None:
-        pack = next((c for c in MARKETPLACE_CATALOG if c["id"] == pack_id), None)
-        if pack is None:
-            return
-        if pack.get("mcp_command"):
-            from ..mcp_installer import register_external_mcp
-
-            mcp_args = [a for a in (pack.get("mcp_args") or "").split(",") if a]
-            register_external_mcp(pack["id"], pack["mcp_command"], mcp_args)
-        self.plugin_store.upsert_plugin(
-            name=pack["name"],
-            description=pack["description"],
-            instructions=pack.get("instructions", ""),
-            command=pack.get("command", ""),
-            enabled=True,
-            plugin_id=pack["id"],
-        )
-        self.refresh_plugins()
-        self.plugins_changed.emit()
+        return
 
     def _on_toggle_plugin(self, plugin_id: str) -> None:
-        self.plugin_store.toggle_plugin(plugin_id)
         self.refresh_plugins()
         self.plugins_changed.emit()
 
@@ -661,17 +636,7 @@ class DashboardDialog(QWidget):
         if not self._page_ready:
             return
         data = [asdict(p) for p in self.plugin_store.list_plugins()]
-        self.view.page().runJavaScript(f"setPlugins({json.dumps(data)}, {json.dumps(MARKETPLACE_CATALOG)})")
-
-    def _on_delete_macro(self, macro_id: str) -> None:
-        self.macro_store.delete_macro(macro_id)
-        self.refresh_macros()
-
-    def refresh_macros(self) -> None:
-        if not self._page_ready:
-            return
-        data = [asdict(m) for m in self.macro_store.list_macros()]
-        self.view.page().runJavaScript(f"setMacros({json.dumps(data)})")
+        self.view.page().runJavaScript(f"setPlugins({json.dumps(data)}, [])")
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -685,7 +650,6 @@ class DashboardDialog(QWidget):
             f"setWorkspaceState({json.dumps(self._workspace_dir)}, {json.dumps(self._recent_workspaces)})"
         )
         self.refresh_plugins()
-        self.refresh_macros()
 
     def set_stealth(self, enabled: bool) -> None:
         self._stealth = enabled
