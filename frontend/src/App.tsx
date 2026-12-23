@@ -364,7 +364,9 @@ export default function App() {
                 </button>
               ) : null}
               <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-                <span className="hidden truncate text-muted sm:inline">{wsName}</span>
+                <span className="hidden truncate text-muted sm:inline" title={wsName}>
+                  {state.agent_name || "Veil"}
+                </span>
                 <span className="hidden text-muted/50 sm:inline">/</span>
                 <span className="truncate font-medium text-ink">{activeTitle}</span>
               </div>

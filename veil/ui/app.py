@@ -494,6 +494,7 @@ class VeilApplication:
                         user_name=addr,
                         voice=self.config.cli_voice,
                         greet_prompt="",
+                        wake_message="Hey",
                     )
                     if not res.get("ok"):
                         self._safe_emit(self.bridge.voice_state_changed, "idle")
@@ -1204,7 +1205,7 @@ class VeilApplication:
 
         threading.Thread(target=_bg, daemon=True).start()
 
-    def toggle_voice(self) -> None:
+    def toggle_voice(self, *, wake_message: str = "") -> None:
         """Unified live voice controller shared by companion single-click & Workspace Mic toggle."""
         if self._dictating:
             self._dictating = False
@@ -1259,6 +1260,7 @@ class VeilApplication:
                         cwd=self.config.workspace_dir,
                         user_name=self.config.resolve_preferred_address(),
                         voice=self.config.cli_voice,
+                        wake_message=wake_message,
                     )
                     if not res.get("ok"):
                         self._safe_emit(self.bridge.voice_state_changed, "idle")
@@ -2382,7 +2384,7 @@ class VeilApplication:
                 self._run_text_command(cmd)
             elif self._voice_state == "idle":
                 self.bar.show_reply(f"Heard {self.config.effective_wake_word}…")
-                self.toggle_live_voice()
+                self.toggle_live_voice(wake_message=cmd or "Hey")
         elif kind == "apply_settings_ui":
             self.bar.set_agent_name(self.config.agent_name)
             self.dashboard.set_agent_name(self.config.agent_name)

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Terminal, X } from "lucide-react";
 import type { AppState, PermissionMode, VeilSettings } from "../types";
 
@@ -40,6 +40,28 @@ const CopyButton: React.FC<{ value: string; label?: string }> = ({ value, label 
   );
 };
 
+const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void }> = ({ checked, onChange }) => (
+  <button
+    type="button"
+    onClick={() => onChange(!checked)}
+    className={`relative h-6 w-11 rounded-full transition ${checked ? "bg-blue-500" : "bg-zinc-600"}`}
+  >
+    <span
+      className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition ${checked ? "left-[22px]" : "left-0.5"}`}
+    />
+  </button>
+);
+
+const Row: React.FC<{ title: string; desc?: string; children: React.ReactNode }> = ({ title, desc, children }) => (
+  <div className="flex items-center justify-between gap-4 border-b border-line py-3.5 last:border-b-0">
+    <div className="min-w-0">
+      <div className="text-[13.5px] font-medium text-ink">{title}</div>
+      {desc ? <div className="text-[12px] text-muted">{desc}</div> : null}
+    </div>
+    <div className="shrink-0">{children}</div>
+  </div>
+);
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialSection = "appearance",
@@ -55,8 +77,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [sec, setSec] = useState<SectionId>(initialSection);
   const [agentName, setAgentName] = useState(state.agent_name || "Veil");
+  const [wakeWord, setWakeWord] = useState(state.settings.wake_word || "");
   const [nickname, setNickname] = useState(state.settings.user_nickname || "");
   const [personalCtx, setPersonalCtx] = useState(state.settings.personal_context || "");
+  const [savedKey, setSavedKey] = useState<string>("");
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setSec(initialSection);
+      setAgentName(state.agent_name || "Veil");
+      setWakeWord(state.settings.wake_word || "");
+      setNickname(state.settings.user_nickname || "");
+      setPersonalCtx(state.settings.personal_context || "");
+      setSavedKey("");
+    }
+    // Intentionally sync only when modal opens so background WS updates never clobber typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialSection]);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    };
+  }, []);
+
+  const flashSaved = (key: string) => {
+    setSavedKey(key);
+    if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => setSavedKey(""), 1800);
+  };
 
   if (!open) return null;
 
@@ -84,28 +134,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       items: [{ id: "system", label: "System & Updates" }],
     },
   ];
-
-  const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void }> = ({ checked, onChange }) => (
-    <button
-      type="button"
-      onClick={() => onChange(!checked)}
-      className={`relative h-6 w-11 rounded-full transition ${checked ? "bg-blue-500" : "bg-zinc-600"}`}
-    >
-      <span
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition ${checked ? "left-[22px]" : "left-0.5"}`}
-      />
-    </button>
-  );
-
-  const Row: React.FC<{ title: string; desc?: string; children: React.ReactNode }> = ({ title, desc, children }) => (
-    <div className="flex items-center justify-between gap-4 border-b border-line py-3.5 last:border-b-0">
-      <div className="min-w-0">
-        <div className="text-[13.5px] font-medium text-ink">{title}</div>
-        {desc ? <div className="text-[12px] text-muted">{desc}</div> : null}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -164,10 +192,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={() => onUpdateSettings({ agent_name: agentName.trim() || "Veil" })}
-                      className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-ink)]"
+                      onClick={() => {
+                        const nextName = agentName.trim() || "Veil";
+                        setAgentName(nextName);
+                        setWakeWord("");
+                        onUpdateSettings({ agent_name: nextName });
+                        flashSaved("agent");
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-ink)]"
                     >
-                      Save
+                      {savedKey === "agent" ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" /> Saved
+                        </>
+                      ) : (
+                        "Save"
+                      )}
                     </button>
                   </div>
                 </Row>
@@ -235,13 +275,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Toggle checked={Boolean(s.wake_word_enabled)} onChange={(v) => onUpdateSettings({ wake_word_enabled: v })} />
                 </Row>
                 <Row title="Wake phrase" desc="Automatically follows your Agent Name unless overridden">
-                  <input
-                    type="text"
-                    value={s.wake_word || ""}
-                    placeholder={state.agent_name || "Veil"}
-                    onChange={(e) => onUpdateSettings({ wake_word: e.target.value })}
-                    className="w-[180px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-muted"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={wakeWord}
+                      placeholder={state.agent_name || "Veil"}
+                      onChange={(e) => setWakeWord(e.target.value)}
+                      className="w-[150px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-muted"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({ wake_word: wakeWord.trim() });
+                        flashSaved("wake");
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--pill)] px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-[var(--pill-hover)]"
+                    >
+                      {savedKey === "wake" ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-400" /> Saved
+                        </>
+                      ) : (
+                        "Save"
+                      )}
+                    </button>
+                  </div>
                 </Row>
                 <Row
                   title="Train wake word audio (5 samples)"
@@ -425,15 +483,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     onUpdateSettings({
                       user_nickname: nickname.trim(),
                       personal_context: personalCtx,
-                    })
-                  }
-                  className="rounded-xl bg-[var(--accent)] px-4 py-2 text-[13px] font-medium text-[var(--accent-ink)]"
+                    });
+                    flashSaved("context");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-[13px] font-medium text-[var(--accent-ink)]"
                 >
-                  Save Personal Context
+                  {savedKey === "context" ? (
+                    <>
+                      <Check className="h-4 w-4" /> Saved
+                    </>
+                  ) : (
+                    "Save Personal Context"
+                  )}
                 </button>
               </div>
             ) : null}

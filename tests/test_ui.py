@@ -198,6 +198,7 @@ def test_startup_skips_greeting_and_wake_word_standby_hands_off(tmp_path, monkey
         veil_app._startup_warmup()
         veil_app.pty_voice.start_live_voice.assert_called_once()
         assert veil_app.pty_voice.start_live_voice.call_args.kwargs.get("greet_prompt") == ""
+        assert veil_app.pty_voice.start_live_voice.call_args.kwargs.get("wake_message") == "Hey"
 
         # 2. Wake-word standby ignores non-wake speech and triggers live voice on "Hey JARVIS"
         veil_app.config.agent_name = "JARVIS"

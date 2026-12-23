@@ -786,6 +786,7 @@ class HiddenConPTYVoice:
         user_name: str = "",
         voice: str = "",
         greet_prompt: str = "",
+        wake_message: str = "",
         ready_timeout: float = 10.0,
         handshake_timeout: float = 8.0,
     ) -> dict[str, Any]:
@@ -904,6 +905,13 @@ class HiddenConPTYVoice:
                 self._seen_screen_lines.add(line_buf)
             time.sleep(0.25)
             self._write(clean_greet + "\r")
+
+        # Natural short wake check-in (e.g. "Hey") sent after voice connects on boot/wake-word
+        # so the agent responds aloud naturally without any meta-instruction readback.
+        clean_wake = (wake_message or "").strip()
+        if clean_wake:
+            time.sleep(0.25)
+            self._write(clean_wake + "\r")
 
         self._emit_status("Listening…")
         self._emit_voice_state("listening")
