@@ -188,6 +188,10 @@ class FloatingBar(QWidget):
         self._thinking = False
         self._speaking = False
         self._has_subtitle = False
+        self._subtitles_enabled = False
+        self._subtitle_timer = QTimer(self)
+        self._subtitle_timer.setSingleShot(True)
+        self._subtitle_timer.timeout.connect(self.clear_subtitle)
         self._mode = "island"
         self._bar_style = "pet"
         self._card_opened_by_user = False
@@ -416,11 +420,16 @@ class FloatingBar(QWidget):
     def _on_drag_ended(self) -> None:
         self.position_changed.emit(self.x(), self.y())
 
-    def set_stealth_state(self, enabled: bool) -> None:
-        self._stealth = enabled
+    def set_stealth(self, enabled: bool) -> bool:
+        self._stealth = bool(enabled)
+        ok = True
         if self.isVisible():
-            set_capture_excluded(int(self.winId()), enabled)
+            ok = set_capture_excluded(int(self.winId()), self._stealth)
         self._sync_flags()
+        return ok
+
+    def set_stealth_state(self, enabled: bool) -> bool:
+        return self.set_stealth(enabled)
 
     def set_tts_state(self, enabled: bool) -> None:
         self._tts_enabled = enabled
@@ -449,9 +458,33 @@ class FloatingBar(QWidget):
         self._idle_warning = bool(warning)
         self._sync_flags()
 
+    def set_subtitles_enabled(self, enabled: bool) -> None:
+        self._subtitles_enabled = bool(enabled)
+        self._run_js(f"setSubtitlesEnabled({json.dumps(self._subtitles_enabled)})")
+        if not self._subtitles_enabled:
+            self.clear_subtitle()
+
+    def clear_subtitle(self) -> None:
+        self._subtitle_timer.stop()
+        self._has_subtitle = False
+        self._run_js("setSpeakingSubtitle(false, '')")
+        self._resize_for_mode(self._mode)
+
+    def show_subtitle(self, text: str, *, speaking: bool = False, auto_hide_ms: int = 8000) -> None:
+        clean = (text or "").strip()
+        if not self._subtitles_enabled or not clean:
+            self.clear_subtitle()
+            return
+        self._subtitle_timer.stop()
+        self._has_subtitle = True
+        self._run_js(f"setSpeakingSubtitle({json.dumps(bool(speaking))}, {json.dumps(clean)})")
+        self._resize_for_mode(self._mode)
+        if not speaking and auto_hide_ms > 0:
+            self._subtitle_timer.start(int(auto_hide_ms))
+
     def show_live_transcript(self, text: str) -> None:
         clean = (text or "").strip()
-        if self._speaking:
+        if self._speaking or not self._subtitles_enabled:
             return
         self._has_subtitle = bool(clean)
         prefix = "Dictating: " if self._dictation else "Heard: "
@@ -462,8 +495,10 @@ class FloatingBar(QWidget):
 
     def set_speaking(self, speaking: bool, text: str = "") -> None:
         self._speaking = speaking
-        self._has_subtitle = bool(speaking and (text or "").strip())
-        self._run_js(f"setSpeakingSubtitle({json.dumps(speaking)}, {json.dumps(text)})")
+        clean = (text or "").strip()
+        show = bool(speaking and clean and self._subtitles_enabled)
+        self._has_subtitle = show
+        self._run_js(f"setSpeakingSubtitle({json.dumps(show)}, {json.dumps(clean if show else '')})")
         self._resize_for_mode(self._mode)
         self._sync_flags()
 

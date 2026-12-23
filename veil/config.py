@@ -241,6 +241,7 @@ class VeilConfig:
     execution_mode: str = "hybrid"  # hybrid | off
     use_som_overlay: bool = True
     listen_meeting_audio: bool = False
+    meet_audio_device: str = "auto"  # "auto" or exact WASAPI loopback device name
     allow_internal_browser: bool = False
     show_browser_pane: bool = False
     enable_cdp: bool = True
@@ -262,6 +263,8 @@ class VeilConfig:
     recent_workspaces: list[str] = field(default_factory=list)
     ui_style: str = "obsidian"
     bar_style: str = "pet"
+    show_subtitles: bool = False  # Optional live subtitle pill above companion (off when idle)
+    one_way_subtitles: bool = False  # Speak -> show replies only as subtitles above companion (no spoken TTS)
     permission_mode: str = "auto"  # auto | review | bypass
     confirm_risky_actions: bool = True
     hardware_override_pause: bool = True

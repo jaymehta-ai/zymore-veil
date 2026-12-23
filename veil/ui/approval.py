@@ -71,6 +71,12 @@ class ApprovalDialog(QDialog):
         layout.addWidget(body)
         layout.addLayout(buttons)
 
+    def set_stealth(self, enabled: bool) -> bool:
+        self._stealth = bool(enabled)
+        if self.isVisible():
+            return set_capture_excluded(int(self.winId()), self._stealth)
+        return True
+
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         set_capture_excluded(int(self.winId()), self._stealth)

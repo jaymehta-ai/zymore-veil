@@ -102,7 +102,16 @@ def test_batched_desktop_act_safety_cap_risky_and_kill_switch():
     assert res_ks["changed_bbox"] == [10, 10, 20, 20]
     assert bool(res_ks.get("image_b64")) is True
 
-    # 3. Display Access OFF hard-blocks batch immediately
+    # 3. Mid-turn cancel_active() is NOT overwritten by a follow-up execute_batch_actions() call
+    router.cancel_active()
+    res_cancel = router.execute_batch_actions([{"action": "wait_ms", "ms": 10}], return_frame=False)
+    assert res_cancel["ok"] is False
+    assert "cancelled" in res_cancel["aborted_reason"].lower()
+    assert len(res_cancel["executed"]) == 0
+    # Resetting via new user turn clears the cancel flag cleanly
+    router._cancel_requested = False
+
+    # 4. Display Access OFF hard-blocks batch immediately
     router.config.execution_mode = "off"
     res_off = router.execute_batch_actions([{"action": "wait_ms", "ms": 10}])
     assert res_off["blocked"] is True

@@ -23,3 +23,14 @@ def test_wake_word_matching():
     assert "open notes" in res.command.lower()
     miss = match_wake_word("random background speech", "Veil", enabled=True)
     assert miss.matched is False
+
+
+def test_loopback_recorder_device_selection_and_enumeration():
+    from veil.voice.audio import LoopbackRecorder, list_loopback_devices
+
+    rec = LoopbackRecorder(on_utterance=lambda _b: None, device_name="auto")
+    assert rec.preferred_device == "auto"
+    rec.set_device("Speakers (USB Audio) [Loopback]")
+    assert rec.preferred_device == "Speakers (USB Audio) [Loopback]"
+    devices = list_loopback_devices()
+    assert isinstance(devices, list)

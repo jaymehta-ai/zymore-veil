@@ -233,9 +233,15 @@ class SettingsDialog(QWidget):
         md_profile = load_profile_md()
         if md_profile:
             cfg_dict["personal_context"] = md_profile
+        try:
+            from ..voice.audio import list_loopback_devices
+            loopback_devices = list_loopback_devices()
+        except Exception:
+            loopback_devices = []
         payload = {
             "app_version": __version__,
             "config": cfg_dict,
+            "loopback_devices": loopback_devices,
             "permission_preview": format_cli_command_preview(
                 self._config.provider,
                 self._config.model,
@@ -293,6 +299,12 @@ class SettingsDialog(QWidget):
         except json.JSONDecodeError:
             data = {}
         self.login_codex.emit(data)
+
+    def set_stealth(self, enabled: bool) -> bool:
+        self._config.stealth_capture = bool(enabled)
+        if self.isVisible():
+            return set_capture_excluded(int(self.winId()), bool(enabled))
+        return True
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -353,6 +365,8 @@ class SettingsDialog(QWidget):
 
         # Native-first voice (local voice OFF by default)
         cfg.local_voice_enabled = bool(d.get("local_voice_enabled", False))
+        cfg.show_subtitles = bool(d.get("show_subtitles", False))
+        cfg.one_way_subtitles = bool(d.get("one_way_subtitles", False))
         vb = str(d.get("voice_backend") or "auto").strip().lower()
         cfg.voice_backend = vb if vb in {"auto", "cli_native", "veil_local"} else "auto"
         cfg.stt_engine = str(d.get("stt_engine") or "faster-whisper")
@@ -402,6 +416,7 @@ class SettingsDialog(QWidget):
         except OSError:
             pass
         cfg.listen_meeting_audio = bool(d.get("listen_meeting_audio", False))
+        cfg.meet_audio_device = str(d.get("meet_audio_device") or "auto").strip() or "auto"
         cfg.stealth_capture = bool(d.get("stealth_capture", True))
         cfg.open_dashboard_on_start = bool(d.get("open_dashboard_on_start", True))
         cfg.start_hidden = bool(d.get("start_hidden", False))

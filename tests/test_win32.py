@@ -76,6 +76,8 @@ def test_win32_input_struct_size_64bit_and_shortcut_validation():
     import ctypes
     import sys
     import pytest
+    from unittest.mock import patch
+    from veil.win32.cdp import CDPClient
     from veil.win32.input import INPUT, Win32Input
 
     if sys.maxsize > 2**32:
@@ -83,6 +85,17 @@ def test_win32_input_struct_size_64bit_and_shortcut_validation():
     inp = Win32Input()
     with pytest.raises(ValueError):
         inp.press_shortcut("ctrl+nonexistentkey123")
+    # Issue 2: "page down" / "pgdn" / "page_up" must work in both Win32Input and CDPClient
+    with patch.object(inp, "_send") as mock_send:
+        inp.press_shortcut("page down")
+        inp.press_shortcut("pgdn")
+        inp.press_shortcut("page_up")
+        assert mock_send.call_count == 3
+    cdp = CDPClient()
+    with patch.object(cdp, "send_cdp") as mock_cdp:
+        assert "PageDown" in cdp.press_key("page down")
+        assert "PageUp" in cdp.press_key("pgup")
+        assert mock_cdp.call_count == 4
 
 
 def test_no_window_kwargs_suppresses_console_flashes():

@@ -145,10 +145,11 @@ class AnnotateOverlay(QWidget):
         )
         return float(lx), float(ly)
 
-    def set_stealth(self, enabled: bool) -> None:
+    def set_stealth(self, enabled: bool) -> bool:
         self._stealth = bool(enabled)
         if self.isVisible():
-            set_capture_excluded(int(self.winId()), self._stealth)
+            return set_capture_excluded(int(self.winId()), self._stealth)
+        return True
 
     def draw_annotations(
         self,

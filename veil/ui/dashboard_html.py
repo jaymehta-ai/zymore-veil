@@ -975,7 +975,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
               <div class="harness-strip">
                 <span class="harness-item" title="Running locally on this PC">🖥 This Computer</span>
-                <button class="harness-btn" id="wsPickerBtn" onclick="togglePopover('wsPopover', event)" title="Select or switch workspace folder">
+                <button class="harness-btn" id="wsPickerBtn" onclick="toggleDashPopover('wsPopover', event)" title="Select or switch workspace folder">
                   <span>📁</span>
                   <span id="wsLabel">No Workspace</span>
                   <span style="opacity:0.6;">▾</span>
@@ -1003,7 +1003,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 </div>
                 <div class="comp-right">
                   <button class="agent-pill active" id="screenShareBtn" title="Hard Kill Switch: Toggle Display Access (Hybrid ON / Blocked OFF)" onclick="dashBridge.on_cycle_exec_mode()">👁 Display ON</button>
-                  <button class="sel-pill" id="permBtn" onclick="togglePopover('permPopover', event)">
+                  <button class="sel-pill" id="permBtn" onclick="toggleDashPopover('permPopover', event)">
                     <span id="permLabel">🛡 Auto</span>
                     <span style="opacity:0.6;">▾</span>
                   </button>
@@ -1497,7 +1497,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     dashBridge.on_select_effort(level);
   }
 
-  function togglePopover(id, ev) {
+  function toggleDashPopover(id, ev) {
     if (ev) ev.stopPropagation();
     document.getElementById('modelPopover').classList.remove('open');
     document.getElementById('effortPopover').classList.remove('open');

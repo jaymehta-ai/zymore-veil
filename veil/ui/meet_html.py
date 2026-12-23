@@ -122,13 +122,60 @@ MEET_HTML = r"""<!DOCTYPE html>
     line-height: 1.38;
     color: #E0E7FF;
   }
+  .heard-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 5px;
+  }
   .heard-label {
     font-size: 10px;
     font-weight: 700;
     letter-spacing: 0.07em;
     text-transform: uppercase;
     color: #A5B4FC;
-    margin-bottom: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .device-sel {
+    max-width: 175px;
+    height: 22px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(15, 23, 42, 0.88);
+    color: #E2E8F0;
+    font-size: 10.5px;
+    padding: 0 6px;
+    outline: none;
+  }
+  .device-sel option { background: #0F172A; color: #F8FAFC; }
+  .rms-wrap {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.10);
+    overflow: hidden;
+    margin-bottom: 6px;
+  }
+  .rms-fill {
+    width: 0%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #38BDF8, #34D399);
+    transition: width 80ms linear;
+  }
+  .stt-banner {
+    display: none;
+    margin: 8px 14px 0;
+    padding: 7px 10px;
+    border-radius: 10px;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.42);
+    color: #FDE68A;
+    font-size: 11.5px;
+    line-height: 1.38;
   }
 
   .body {
@@ -257,8 +304,16 @@ MEET_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <div class="stt-banner" id="sttBanner"></div>
+
   <div class="heard-box">
-    <div class="heard-label">Speaker Output Audio</div>
+    <div class="heard-top">
+      <div class="heard-label" id="heardDeviceLabel">Listening to: Auto</div>
+      <select class="device-sel" id="meetDeviceSel" title="Select WASAPI loopback output device">
+        <option value="auto">Auto (Default Output)</option>
+      </select>
+    </div>
+    <div class="rms-wrap"><div class="rms-fill" id="rmsFill"></div></div>
     <div id="heardText">Waiting for speech on speakers/headset…</div>
   </div>
 
@@ -328,6 +383,44 @@ function setHeard(text) {
   document.getElementById("heardText").textContent = (text || "").trim() || "Waiting for speech on speakers/headset…";
 }
 
+function setAudioDevices(devices, selected) {
+  const sel = document.getElementById("meetDeviceSel");
+  if (!sel) return;
+  const list = Array.isArray(devices) ? devices : [];
+  sel.innerHTML = `<option value="auto">Auto (Default Output)</option>` + list.map(d => {
+    const name = String(d.name || "");
+    const label = d.is_default ? `${name} ★` : name;
+    return `<option value="${esc(name)}">${esc(label)}</option>`;
+  }).join("");
+  const want = selected || "auto";
+  if ([...sel.options].some(o => o.value === want)) sel.value = want;
+}
+
+function setAudioLevel(level, deviceName) {
+  const fill = document.getElementById("rmsFill");
+  if (fill) {
+    const pct = Math.max(0, Math.min(100, Math.round((Number(level) || 0) * 100)));
+    fill.style.width = `${pct}%`;
+  }
+  if (deviceName) {
+    const lbl = document.getElementById("heardDeviceLabel");
+    if (lbl) lbl.textContent = `Listening to: ${deviceName}`;
+  }
+}
+
+function setSttNotice(text) {
+  const el = document.getElementById("sttBanner");
+  if (!el) return;
+  const clean = (text || "").trim();
+  if (clean) {
+    el.textContent = clean;
+    el.style.display = "block";
+  } else {
+    el.textContent = "";
+    el.style.display = "none";
+  }
+}
+
 function setStatus(text, busy) {
   const b = document.getElementById("statusBadge");
   b.textContent = text || (busy ? "Answering…" : "Listening Audio");
@@ -366,6 +459,9 @@ function setDisplayAccess(enabled) {
   b.style.color = enabled ? "#86EFAC" : "#FCA5A5";
 }
 
+document.getElementById("meetDeviceSel")?.addEventListener("change", (e) => {
+  if (bridge && bridge.on_select_device) bridge.on_select_device(e.target.value || "auto");
+});
 document.getElementById("btnDisplay").addEventListener("click", () => bridge && bridge.on_toggle_display());
 document.getElementById("btnClear").addEventListener("click", () => setAnswer("", ""));
 document.getElementById("btnHide").addEventListener("click", () => bridge && bridge.on_hide());

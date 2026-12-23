@@ -54,13 +54,19 @@ VK_MAP: dict[str, int] = {
     "esc": 0x1B,
     "space": 0x20,
     "pageup": 0x21,
+    "pgup": 0x21,
     "pagedown": 0x22,
+    "pgdn": 0x22,
     "end": 0x23,
     "home": 0x24,
     "left": 0x25,
+    "arrowleft": 0x25,
     "up": 0x26,
+    "arrowup": 0x26,
     "right": 0x27,
+    "arrowright": 0x27,
     "down": 0x28,
+    "arrowdown": 0x28,
     "printscreen": 0x2C,
     "insert": 0x2D,
     "delete": 0x2E,
@@ -362,9 +368,11 @@ class Win32Input:
             raise ValueError("Empty shortcut.")
         vks: list[int] = []
         for part in parts:
-            if part not in VK_MAP:
+            norm = part.replace(" ", "").replace("_", "").replace("-", "")
+            vk = VK_MAP.get(part) or VK_MAP.get(norm)
+            if vk is None:
                 raise ValueError(f"Unsupported key in shortcut: {part}")
-            vks.append(VK_MAP[part])
+            vks.append(vk)
         if self._u32 is None:
             return
         events: list[INPUT] = []

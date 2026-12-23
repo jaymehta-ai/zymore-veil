@@ -117,14 +117,17 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   }
 
   .subtitle-pill {
+    display: none;
     max-width: 344px;
     padding: 6px 12px;
     border-radius: 14px;
-    background: rgba(15, 23, 42, 0.9);
+    background: rgba(15, 23, 42, 0.92);
     border: 1px solid rgba(148, 163, 184, 0.25);
-    display: inline-flex;
     align-items: center;
     gap: 8px;
+  }
+  .subtitle-pill.visible {
+    display: inline-flex;
   }
   .subtitle-text {
     font-size: 11.5px;
@@ -1026,13 +1029,26 @@ function updateFlags(flags) {
   }
 }
 
+let subtitlesEnabled = false;
+function setSubtitlesEnabled(enabled) {
+  subtitlesEnabled = !!enabled;
+  if (!subtitlesEnabled) {
+    setSpeakingSubtitle(false, "");
+  }
+}
+
 function setSpeakingSubtitle(speaking, text) {
   const pill = document.getElementById("subtitlePill");
   const txt = document.getElementById("subtitleText");
-  if (speaking && (text || "").trim()) {
-    txt.textContent = text.trim();
-    pill.style.display = "flex";
+  const bars = pill ? pill.querySelector(".speak-bars") : null;
+  const clean = (text || "").trim();
+  if (subtitlesEnabled && clean) {
+    txt.textContent = clean;
+    if (bars) bars.style.display = speaking ? "flex" : "none";
+    pill.classList.add("visible");
+    pill.style.display = "inline-flex";
   } else {
+    pill.classList.remove("visible");
     pill.style.display = "none";
     txt.textContent = "";
   }

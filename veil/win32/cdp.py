@@ -186,7 +186,11 @@ class CDPClient:
     def send_cdp(self, method: str, params: dict[str, Any] | None = None, timeout: float = 3.0) -> dict[str, Any]:
         target = self.active_page_ws(timeout=0.35)
         if target is None:
-            raise RuntimeError(f"No CDP debug browser listening on {self.host}:{self.port}.")
+            raise RuntimeError(
+                f"Chrome DevTools (CDP) is not attached on {self.host}:{self.port}. "
+                "Use veil_desktop_act (click/type/press/scroll) for normal desktop/browser control, "
+                "or launch Chrome with --remote-debugging-port=9222 for CDP."
+            )
         ws_url, _, _ = target
         parsed = urllib.parse.urlparse(ws_url)
         host = parsed.hostname or self.host
@@ -293,30 +297,47 @@ class CDPClient:
         return ""
 
     def press_key(self, key: str) -> str:
-        norm = (key or "").strip().lower()
+        norm = (key or "").strip().lower().replace("_", "").replace("-", "").replace(" ", "")
         key_map = {
-            "enter": ("Enter", 13),
-            "return": ("Enter", 13),
-            "escape": ("Escape", 27),
-            "esc": ("Escape", 27),
-            "tab": ("Tab", 9),
-            "backspace": ("Backspace", 8),
+            "enter": ("Enter", "Enter", 13),
+            "return": ("Enter", "Enter", 13),
+            "escape": ("Escape", "Escape", 27),
+            "esc": ("Escape", "Escape", 27),
+            "tab": ("Tab", "Tab", 9),
+            "backspace": ("Backspace", "Backspace", 8),
+            "space": (" ", "Space", 32),
+            "delete": ("Delete", "Delete", 46),
+            "del": ("Delete", "Delete", 46),
+            "pagedown": ("PageDown", "PageDown", 34),
+            "pgdn": ("PageDown", "PageDown", 34),
+            "pageup": ("PageUp", "PageUp", 33),
+            "pgup": ("PageUp", "PageUp", 33),
+            "home": ("Home", "Home", 36),
+            "end": ("End", "End", 35),
+            "up": ("ArrowUp", "ArrowUp", 38),
+            "arrowup": ("ArrowUp", "ArrowUp", 38),
+            "down": ("ArrowDown", "ArrowDown", 40),
+            "arrowdown": ("ArrowDown", "ArrowDown", 40),
+            "left": ("ArrowLeft", "ArrowLeft", 37),
+            "arrowleft": ("ArrowLeft", "ArrowLeft", 37),
+            "right": ("ArrowRight", "ArrowRight", 39),
+            "arrowright": ("ArrowRight", "ArrowRight", 39),
         }
         if norm not in key_map:
             raise RuntimeError(f"CDP press_key unsupported for '{key}'.")
-        k_name, vk = key_map[norm]
+        k_name, k_code, vk = key_map[norm]
         for ev_type in ("keyDown", "keyUp"):
             self.send_cdp(
                 "Input.dispatchKeyEvent",
                 {
                     "type": ev_type,
                     "key": k_name,
-                    "code": k_name,
+                    "code": k_code,
                     "windowsVirtualKeyCode": vk,
                     "nativeVirtualKeyCode": vk,
                 },
             )
-        return f"Pressed {k_name} via Chrome CDP."
+        return f"Pressed {k_code} via Chrome CDP."
 
     def scroll(self, delta: int) -> str:
         dy = -int((delta or 3) * 140)

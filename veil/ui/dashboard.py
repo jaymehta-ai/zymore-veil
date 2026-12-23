@@ -651,10 +651,11 @@ class DashboardDialog(QWidget):
         )
         self.refresh_plugins()
 
-    def set_stealth(self, enabled: bool) -> None:
-        self._stealth = enabled
+    def set_stealth(self, enabled: bool) -> bool:
+        self._stealth = bool(enabled)
         if self.isVisible():
-            set_capture_excluded(int(self.winId()), enabled)
+            return set_capture_excluded(int(self.winId()), self._stealth)
+        return True
 
     def refresh(self) -> None:
         if not self._page_ready:

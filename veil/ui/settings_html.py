@@ -611,6 +611,15 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
+            <div class="row-label">Meeting audio device (WASAPI Loopback)</div>
+            <div class="row-sub">Auto follows active call speakers/headset, or pin a specific output device</div>
+          </div>
+          <select id="meet_audio_device">
+            <option value="auto">Auto (Default Output)</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
             <div class="row-label">Act on meeting host commands</div>
             <div class="row-sub">Execute desktop &amp; browser commands spoken by the meeting host</div>
           </div>
@@ -770,10 +779,24 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
+            <div class="row-label">Show live subtitles above companion</div>
+            <div class="row-sub">Optional floating caption pill above the companion (always hidden when idle)</div>
+          </div>
+          <label class="switch"><input id="show_subtitles" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">One-way subtitle mode (No TTS)</div>
+            <div class="row-sub">Speak to Veil and see replies only as subtitles above the companion with zero spoken audio</div>
+          </div>
+          <label class="switch"><input id="one_way_subtitles" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div>
             <div class="row-label">CLI Debug Terminal (Optional)</div>
             <div class="row-sub">Normal voice &amp; agent runs stay 100% hidden in ConPTY; open a terminal only for debugging</div>
           </div>
-          <button class="btn-secondary" type="button" onclick="settingsBridge && settingsBridge.on_open_debug_terminal()">Open Debug Terminal</button>
+          <button class="btn" id="btnOpenDebugTerminal" type="button" style="height:34px; padding:0 12px;" onclick="bridge && bridge.on_open_debug_terminal()">Open Debug Terminal</button>
         </div>
         <div class="row">
           <div>
@@ -923,7 +946,21 @@ function updateStatuses(payload) {
 
 function hydrate(payload) {
   const c = payload.config || {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","thinking_effort","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  const loopDevs = payload.loopback_devices || [];
+  const meetSel = document.getElementById("meet_audio_device");
+  if (meetSel) {
+    meetSel.innerHTML = `<option value="auto">Auto (Default Output)</option>`;
+    for (const d of loopDevs) {
+      const opt = document.createElement("option");
+      opt.value = String(d.name || "");
+      opt.textContent = d.is_default ? `${d.name} ★` : String(d.name || "");
+      meetSel.appendChild(opt);
+    }
+    const wantDev = c.meet_audio_device || "auto";
+    if ([...meetSel.options].some(o => o.value === wantDev)) meetSel.value = wantDev;
+  }
+
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","thinking_effort","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","meet_audio_device","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
@@ -945,7 +982,7 @@ function hydrate(payload) {
     const ct = document.getElementById("conversation_timeout_sec");
     if (ct) ct.value = String(c.conversation_timeout_sec);
   }
-  for (const id of ["greet_on_start","local_voice_enabled","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["greet_on_start","local_voice_enabled","show_subtitles","one_way_subtitles","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -980,7 +1017,7 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 
 function collect() {
   const data = {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","thinking_effort","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","thinking_effort","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","meet_audio_device","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el) data[id] = el.value;
   }
@@ -990,7 +1027,7 @@ function collect() {
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 750);
   data.conversation_timeout_sec = Number(document.getElementById("conversation_timeout_sec").value || 300);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["greet_on_start","local_voice_enabled","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
+  for (const id of ["greet_on_start","local_voice_enabled","show_subtitles","one_way_subtitles","wake_word_enabled","conversation_mode","low_token_mode","codex_auto_failover","use_som_overlay","barge_in_enabled","tts_enabled","tts_stream_live","listen_meeting_audio","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","redact_pii_in_history","save_screenshots_in_history","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) data[id] = el.checked;
   }

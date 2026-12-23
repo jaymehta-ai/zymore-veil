@@ -84,6 +84,8 @@ class _Bridge(QObject):
     meet_heard = Signal(str)
     meet_status = Signal(str, bool)
     meet_answer_ready = Signal(str, str)
+    meet_audio_level = Signal(float, str)
+    meet_stt_notice = Signal(str)
     update_checked = Signal(object, str, bool)
     update_progress = Signal(int, str)
     update_downloaded = Signal(object, str)
@@ -229,6 +231,7 @@ class VeilApplication:
             agent_name=self.config.agent_name,
         )
         self.bar.set_bar_style(self.config.bar_style)
+        self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or self.config.one_way_subtitles))
         self.bar.place_at(self.config.bar_x, self.config.bar_y, monitor_index=self.config.target_monitor)
 
         self.router = AgentRouter(
@@ -516,6 +519,7 @@ class VeilApplication:
 
         self.meet_win.ask_question.connect(self._run_meet_question)
         self.meet_win.toggle_display_access.connect(self.toggle_display_access)
+        self.meet_win.audio_device_changed.connect(self._on_meet_audio_device_changed)
         self.meet_win.quit_requested.connect(self.quit_completely)
 
         self.settings_win.saved.connect(self._apply_saved_settings)
@@ -538,6 +542,8 @@ class VeilApplication:
         self.bridge.meet_heard.connect(self.meet_win.set_heard)
         self.bridge.meet_status.connect(self.meet_win.set_status)
         self.bridge.meet_answer_ready.connect(self.meet_win.show_answer)
+        self.bridge.meet_audio_level.connect(self.meet_win.set_audio_level)
+        self.bridge.meet_stt_notice.connect(self.meet_win.set_stt_notice)
         self.bridge.update_checked.connect(self._on_update_checked)
         self.bridge.update_progress.connect(self._on_update_progress)
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
@@ -603,9 +609,13 @@ class VeilApplication:
     def toggle_stealth(self) -> None:
         self.config.stealth_capture = not self.config.stealth_capture
         self.config.save()
-        for win in (self.bar, self.dashboard, self.overlay, self.annotate_overlay, self.meet_win):
+        verified_bar = self.bar.set_stealth(self.config.stealth_capture)
+        for win in (self.dashboard, self.settings_win, self.overlay, self.annotate_overlay, self.meet_win):
             win.set_stealth(self.config.stealth_capture)
-        self.bar.show_reply("Meeting stealth ON." if self.config.stealth_capture else "Meeting stealth OFF.")
+        if self.bar.isVisible() and not verified_bar:
+            self.bar.show_reply("Meeting stealth toggle could not be verified by Windows.")
+        else:
+            self.bar.show_reply("Meeting stealth ON." if self.config.stealth_capture else "Meeting stealth OFF.")
 
     def toggle_display_access(self) -> None:
         """Hard kill switch between Hybrid (on-demand display tools) and Off (hard-blocked in MCP bridge)."""
@@ -658,6 +668,8 @@ class VeilApplication:
             redact=self.config.redact_pii_in_history,
         )
         self.router.history.append({"role": role, "content": clean})
+        if role == "assistant" and (self.config.show_subtitles or self.config.one_way_subtitles):
+            self.bar.show_subtitle(clean, speaking=not self.config.one_way_subtitles)
         self._sync_workspace_ui()
 
     def _on_models_loaded(self, models) -> None:
@@ -691,6 +703,23 @@ class VeilApplication:
             self.bar.set_mic_active(False)
             self.bar.set_listening(False)
             self.bar.show_reply("Local mic stopped.")
+            return
+
+        if self.config.one_way_subtitles:
+            if not self.config.local_voice_enabled:
+                self.bar.show_reply("One-way subtitle mode needs Local Voice enabled in Settings (STT only, no TTS).")
+                return
+            stt_ok, stt_msg = self._check_stt_available()
+            if not stt_ok:
+                self.bar.show_reply(stt_msg)
+                return
+            if self._ensure_local_voice() and self.mic is not None:
+                self.mic.start()
+                self.bar.set_mic_active(True)
+                self.bar.set_listening(True)
+                self.bar.show_subtitle("One-way subtitle mode listening…", speaking=False, auto_hide_ms=3500)
+                return
+            self.bar.show_reply("Could not start local microphone for one-way subtitle mode.")
             return
 
         try:
@@ -740,11 +769,81 @@ class VeilApplication:
 
         self.bar.show_reply(notice)
 
+    def _check_stt_available(self) -> tuple[bool, str]:
+        """Check whether either local faster-whisper or a configured cloud STT API key is available."""
+        import importlib.util
+
+        eng = (self.config.stt_engine or "faster-whisper").strip().lower()
+        if eng in {"openai", "gemini"} and self.config.resolve_api_key(eng):
+            return True, ""
+        if importlib.util.find_spec("faster_whisper") is not None:
+            return True, ""
+        # Check cloud fallback keys even if stt_engine defaulted to faster-whisper
+        for cloud in ("openai", "gemini"):
+            if self.config.resolve_api_key(cloud):
+                return True, ""
+        return (
+            False,
+            "No STT engine available. Install faster-whisper (pip install faster-whisper) or add an OpenAI/Gemini API key in Settings for live transcription.",
+        )
+
+    def _ensure_meet_audio(self) -> str:
+        """Lazily initialize WASAPI LoopbackRecorder + on-demand STT for Meet Mode (decoupled from local_voice_enabled)."""
+        from ..voice.audio import LoopbackRecorder
+
+        if self.loopback is None:
+            self.loopback = LoopbackRecorder(
+                on_utterance=lambda data: self._safe_emit(self.bridge.meeting_utterance_ready, data),
+                on_error=lambda err: self._safe_emit(self.bridge.meet_stt_notice, err),
+                on_level=lambda lvl: self._safe_emit(
+                    self.bridge.meet_audio_level,
+                    lvl,
+                    self.loopback.device_name if self.loopback is not None else "",
+                ),
+                on_device_changed=lambda dev: self._safe_emit(self.bridge.meet_audio_level, 0.0, dev),
+                device_name=self.config.meet_audio_device,
+            )
+        else:
+            if self.loopback.preferred_device != (self.config.meet_audio_device or "auto"):
+                self.loopback.set_device(self.config.meet_audio_device)
+
+        stt_ok, stt_msg = self._check_stt_available()
+        if stt_ok and self.stt is None:
+            import importlib.util
+            from ..voice.stt import SpeechToText
+
+            eff_engine = (self.config.stt_engine or "faster-whisper").strip().lower()
+            if eff_engine == "faster-whisper" and importlib.util.find_spec("faster_whisper") is None:
+                eff_engine = "openai" if self.config.resolve_api_key("openai") else "gemini"
+            self.stt = SpeechToText(
+                engine=eff_engine,
+                model_size=self.config.whisper_model,
+                device=self.config.whisper_device,
+                api_key=self.config.resolve_api_key(eff_engine),
+                agent_name=self.config.effective_wake_word,
+                custom_vocabulary=self.config.custom_vocabulary,
+            )
+            if eff_engine == "faster-whisper":
+                threading.Thread(target=self.stt.warmup, daemon=True, name="veil-meet-stt-warmup").start()
+        return "" if stt_ok else stt_msg
+
+    def _on_meet_audio_device_changed(self, device_name: str) -> None:
+        clean = (device_name or "auto").strip() or "auto"
+        self.config.meet_audio_device = clean
+        self.config.save()
+        if self.loopback is not None:
+            self.loopback.set_device(clean)
+
     def _start_meet_mode(self) -> None:
+        from ..voice.audio import list_loopback_devices
+
         self.meet_win.set_display_access(self.config.display_access_enabled)
+        self.meet_win.set_audio_devices(list_loopback_devices(), self.config.meet_audio_device)
+        stt_notice = self._ensure_meet_audio()
+        self.meet_win.set_stt_notice(stt_notice)
         self.meet_win.show()
         self.meet_win.raise_()
-        if self.config.local_voice_enabled and self._ensure_local_voice() and self.loopback is not None:
+        if self.loopback is not None:
             self.loopback.start()
         threading.Thread(target=self.router.send_meet_context, args=(True,), daemon=True).start()
 
@@ -782,7 +881,12 @@ class VeilApplication:
         threading.Thread(target=_bg, daemon=True).start()
 
     def _on_meeting_utterance_ready(self, wav_bytes: bytes) -> None:
-        if self._meeting_transcribing or self.stt is None:
+        if self._meeting_transcribing:
+            return
+        if self.stt is None:
+            _, msg = self._check_stt_available()
+            if msg:
+                self._safe_emit(self.bridge.meet_stt_notice, msg)
             return
         self._meeting_transcribing = True
 
@@ -800,8 +904,8 @@ class VeilApplication:
                             self._safe_emit(self.bridge.meet_answer_ready, tagged, res.reply)
                         finally:
                             self._meet_answering = False
-            except Exception:
-                pass
+            except Exception as exc:
+                self._safe_emit(self.bridge.meet_stt_notice, f"Transcription error: {exc}")
             finally:
                 self._meeting_transcribing = False
 
@@ -882,8 +986,17 @@ class VeilApplication:
 
         if result.reply:
             self.bar.show_reply(result.reply)
-            if self.config.local_voice_enabled and self.config.tts_enabled and self.tts is not None and not self.config.listen_meeting_audio:
-                self.tts.speak(result.reply)
+            if self.config.one_way_subtitles:
+                self.bar.show_subtitle(result.reply, speaking=False, auto_hide_ms=9000)
+            else:
+                if self.config.show_subtitles:
+                    self.bar.show_subtitle(
+                        result.reply,
+                        speaking=bool(self.config.local_voice_enabled and self.config.tts_enabled and self.tts is not None),
+                        auto_hide_ms=9000,
+                    )
+                if self.config.local_voice_enabled and self.config.tts_enabled and self.tts is not None and not self.config.listen_meeting_audio:
+                    self.tts.speak(result.reply)
         self._sync_workspace_ui()
 
     def cancel_active_task(self) -> None:
@@ -933,6 +1046,7 @@ class VeilApplication:
 
     def _on_workspace_permission_changed(self, mode: str) -> None:
         self.config.permission_mode = normalize_permission_mode(mode)
+        self.config.confirm_risky_actions = self.config.permission_mode != "bypass"
         self.config.save()
         self.router.update_config(self.config)
         self._sync_workspace_ui()
@@ -997,6 +1111,9 @@ class VeilApplication:
         self.config = updated
         self.config.save()
         self.router.update_config(self.config)
+        self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or self.config.one_way_subtitles))
+        if self.loopback is not None and self.loopback.preferred_device != (self.config.meet_audio_device or "auto"):
+            self.loopback.set_device(self.config.meet_audio_device)
         self._sync_display_access_ui()
         self._sync_workspace_ui()
         self._sync_pty_voice_config()

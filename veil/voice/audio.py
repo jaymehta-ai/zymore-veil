@@ -376,18 +376,65 @@ class MicRecorder:
                 pass
 
 
+def list_loopback_devices() -> list[dict[str, object]]:
+    """Return all Windows WASAPI loopback output devices via PyAudioWPatch."""
+    pa = None
+    try:
+        import pyaudiowpatch as pyaudio
+
+        pa = pyaudio.PyAudio()
+        default_name = ""
+        try:
+            default_dev = pa.get_default_wasapi_loopback()
+            default_name = str(default_dev.get("name") or "")
+        except Exception:
+            default_name = ""
+
+        devices: list[dict[str, object]] = []
+        seen: set[str] = set()
+        for dev in pa.get_loopback_device_info_generator():
+            name = str(dev.get("name") or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            devices.append(
+                {
+                    "index": int(dev["index"]),
+                    "name": name,
+                    "is_default": bool(default_name and name == default_name),
+                    "sample_rate": int(dev.get("defaultSampleRate") or 48000),
+                    "channels": max(1, int(dev.get("maxInputChannels") or 2)),
+                }
+            )
+        return devices
+    except Exception:
+        return []
+    finally:
+        if pa is not None:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
+
+
 class LoopbackRecorder:
-    """Captures Windows system output audio via WASAPI loopback (hear meeting participants)."""
+    """Non-blocking callback-based Windows WASAPI loopback capture with live device switching."""
 
     def __init__(
         self,
         on_utterance: Callable[[bytes], None],
         on_error: Callable[[str], None] | None = None,
+        on_level: Callable[[float], None] | None = None,
+        on_device_changed: Callable[[str], None] | None = None,
+        device_name: str = "auto",
         rms_threshold: float = 0.008,
         silence_ms: int = 900,
     ) -> None:
         self.on_utterance = on_utterance
         self.on_error = on_error
+        self.on_level = on_level
+        self.on_device_changed = on_device_changed
+        self._preferred_device = (device_name or "auto").strip() or "auto"
         self.detector = VoiceDetector(
             rms_threshold=rms_threshold,
             silence_ms=silence_ms,
@@ -395,14 +442,20 @@ class LoopbackRecorder:
             use_silero=True,
         )
         self._lock = threading.Lock()
+        self._stop_evt = threading.Event()
         self._running = False
         self._paused = False
         self._thread: threading.Thread | None = None
         self.device_name: str = ""
+        self._level_tick = 0
 
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def preferred_device(self) -> str:
+        return self._preferred_device
 
     def set_paused(self, paused: bool) -> None:
         """Pause while Veil itself is speaking so Veil doesn't transcribe its own TTS output."""
@@ -411,6 +464,15 @@ class LoopbackRecorder:
             if paused:
                 self.detector.reset()
 
+    def set_device(self, device_name: str) -> None:
+        """Switch the active loopback device live without restarting Veil."""
+        clean = (device_name or "auto").strip() or "auto"
+        was_running = self._running
+        self._preferred_device = clean
+        if was_running:
+            self.stop()
+            self.start()
+
     def start(self) -> None:
         with self._lock:
             if self._running:
@@ -418,8 +480,18 @@ class LoopbackRecorder:
             self.detector.reset()
             self._paused = False
             self._running = True
-            self._thread = threading.Thread(target=self._run_loop, daemon=True)
+            self._stop_evt.clear()
+            self._thread = threading.Thread(target=self._run_loop, daemon=True, name="veil-loopback")
             self._thread.start()
+
+    def _resolve_device(self, pa) -> dict:
+        pref = self._preferred_device
+        if pref and pref.lower() != "auto":
+            for dev in pa.get_loopback_device_info_generator():
+                name = str(dev.get("name") or "").strip()
+                if name == pref or pref.lower() in name.lower():
+                    return dev
+        return pa.get_default_wasapi_loopback()
 
     def _run_loop(self) -> None:
         pa = None
@@ -428,31 +500,76 @@ class LoopbackRecorder:
             import pyaudiowpatch as pyaudio
 
             pa = pyaudio.PyAudio()
-            dev = pa.get_default_wasapi_loopback()
-            self.device_name = str(dev.get("name") or "Default Output")
-            src_rate = int(dev.get("defaultSampleRate") or 48000)
-            src_channels = max(1, int(dev.get("maxInputChannels") or 2))
-            chunk_frames = max(256, int(src_rate * 0.02))  # ~20ms
+            active_idx = -1
 
-            stream = pa.open(
-                format=pyaudio.paInt16,
-                channels=src_channels,
-                rate=src_rate,
-                input=True,
-                input_device_index=int(dev["index"]),
-                frames_per_buffer=chunk_frames,
-            )
+            def _open_for_device(dev: dict):
+                nonlocal stream, active_idx
+                if stream is not None:
+                    try:
+                        stream.stop_stream()
+                        stream.close()
+                    except Exception:
+                        pass
+                    stream = None
 
-            while self._running:
-                raw = stream.read(chunk_frames, exception_on_overflow=False)
-                if not self._running or self._paused:
-                    continue
-                mono_16k = resample_pcm16_to_16k_mono(raw, src_rate, src_channels)
-                if not mono_16k:
-                    continue
-                _, wav_bytes, _ = self.detector.push(mono_16k)
-                if wav_bytes is not None:
-                    self.on_utterance(wav_bytes)
+                dev_name = str(dev.get("name") or "Default Output")
+                src_rate = int(dev.get("defaultSampleRate") or 48000)
+                src_channels = max(1, int(dev.get("maxInputChannels") or 2))
+                chunk_frames = max(256, int(src_rate * 0.02))  # ~20ms
+                self.device_name = dev_name
+                active_idx = int(dev["index"])
+                self._level_tick = 0
+                self.detector.reset()
+                if self.on_device_changed:
+                    try:
+                        self.on_device_changed(dev_name)
+                    except Exception:
+                        pass
+
+                def _cb(in_data, _frame_count, _time_info, _status):
+                    if not self._running or self._stop_evt.is_set():
+                        return (None, pyaudio.paComplete)
+                    if self._paused or not in_data:
+                        return (None, pyaudio.paContinue)
+                    mono_16k = resample_pcm16_to_16k_mono(in_data, src_rate, src_channels)
+                    if not mono_16k:
+                        return (None, pyaudio.paContinue)
+                    level, wav_bytes, started = self.detector.push(mono_16k)
+                    self._level_tick += 1
+                    if self.on_level and (self._level_tick % 5 == 0 or started):
+                        try:
+                            self.on_level(level)
+                        except Exception:
+                            pass
+                    if wav_bytes is not None:
+                        try:
+                            self.on_utterance(wav_bytes)
+                        except Exception:
+                            pass
+                    return (None, pyaudio.paContinue)
+
+                stream = pa.open(
+                    format=pyaudio.paInt16,
+                    channels=src_channels,
+                    rate=src_rate,
+                    input=True,
+                    input_device_index=active_idx,
+                    frames_per_buffer=chunk_frames,
+                    stream_callback=_cb,
+                )
+                stream.start_stream()
+
+            _open_for_device(self._resolve_device(pa))
+
+            # Non-blocking monitor loop: in "auto" mode, follow default output changes (e.g. headset/call join)
+            while self._running and not self._stop_evt.wait(timeout=2.5):
+                if self._preferred_device.lower() == "auto":
+                    try:
+                        cur_def = pa.get_default_wasapi_loopback()
+                        if int(cur_def["index"]) != active_idx:
+                            _open_for_device(cur_def)
+                    except Exception:
+                        pass
         except Exception as exc:
             self._running = False
             if self.on_error:
@@ -473,4 +590,9 @@ class LoopbackRecorder:
     def stop(self) -> None:
         with self._lock:
             self._running = False
+            self._stop_evt.set()
             self.detector.reset()
+            thr = self._thread
+            self._thread = None
+        if thr is not None and thr.is_alive() and thr is not threading.current_thread():
+            thr.join(timeout=1.5)

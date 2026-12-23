@@ -56,10 +56,11 @@ class StealthOverlay(QWidget):
         self._target_monitor = max(1, int(monitor_index or 1))
         self._apply_screen_geometry()
 
-    def set_stealth(self, enabled: bool) -> None:
-        self._stealth = enabled
+    def set_stealth(self, enabled: bool) -> bool:
+        self._stealth = bool(enabled)
         if self.isVisible():
-            set_capture_excluded(int(self.winId()), enabled)
+            return set_capture_excluded(int(self.winId()), self._stealth)
+        return True
 
     def show_numbers(self, controls: list[UIAControl], duration_ms: int = 8000) -> None:
         self._controls = controls

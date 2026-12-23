@@ -21,6 +21,7 @@ class _MeetBridge(QObject):
     ready = Signal()
     ask_req = Signal(str)
     toggle_display_req = Signal()
+    select_device_req = Signal(str)
     hide_req = Signal()
     quit_req = Signal()
     dragged = Signal(int, int)
@@ -36,6 +37,10 @@ class _MeetBridge(QObject):
     @Slot()
     def on_toggle_display(self) -> None:
         self.toggle_display_req.emit()
+
+    @Slot(str)
+    def on_select_device(self, device_name: str) -> None:
+        self.select_device_req.emit(device_name)
 
     @Slot()
     def on_hide(self) -> None:
@@ -55,6 +60,7 @@ class MeetWindow(QWidget):
 
     ask_question = Signal(str)
     toggle_display_access = Signal()
+    audio_device_changed = Signal(str)
     quit_requested = Signal()
 
     def __init__(
@@ -98,6 +104,7 @@ class MeetWindow(QWidget):
         self._bridge.ready.connect(self._on_ready)
         self._bridge.ask_req.connect(self.ask_question.emit)
         self._bridge.toggle_display_req.connect(self.toggle_display_access.emit)
+        self._bridge.select_device_req.connect(self.audio_device_changed.emit)
         self._bridge.hide_req.connect(self.hide)
         self._bridge.quit_req.connect(self.quit_requested.emit)
         self._bridge.dragged.connect(lambda dx, dy: self.move(self.x() + dx, self.y() + dy))
@@ -134,10 +141,11 @@ class MeetWindow(QWidget):
         self._target_monitor = max(1, int(monitor_index or 1))
         self._place_corner()
 
-    def set_stealth(self, enabled: bool) -> None:
-        self._stealth = enabled
+    def set_stealth(self, enabled: bool) -> bool:
+        self._stealth = bool(enabled)
         if self.isVisible():
-            set_capture_excluded(int(self.winId()), enabled)
+            return set_capture_excluded(int(self.winId()), self._stealth)
+        return True
 
     def set_agent_name(self, name: str) -> None:
         self._agent_name = (name or "").strip() or "Veil"
@@ -145,6 +153,15 @@ class MeetWindow(QWidget):
 
     def set_heard(self, text: str) -> None:
         self._run_js(f"setHeard({json.dumps(text)})")
+
+    def set_audio_devices(self, devices: list[dict], selected: str = "auto") -> None:
+        self._run_js(f"setAudioDevices({json.dumps(devices or [])}, {json.dumps(selected or 'auto')})")
+
+    def set_audio_level(self, level: float, device_name: str = "") -> None:
+        self._run_js(f"setAudioLevel({float(level):.3f}, {json.dumps(device_name or '')})")
+
+    def set_stt_notice(self, text: str) -> None:
+        self._run_js(f"setSttNotice({json.dumps(text or '')})")
 
     def set_display_access(self, enabled: bool) -> None:
         self._run_js(f"setDisplayAccess({json.dumps(bool(enabled))})")

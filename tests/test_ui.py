@@ -85,19 +85,57 @@ def test_veil_app_display_access_toggle_and_zero_local_voice_on_start(tmp_path, 
         # Permission normalization on workspace switch
         veil_app._on_workspace_permission_changed("bypass")
         assert veil_app.config.permission_mode == "bypass"
+        assert veil_app.config.confirm_risky_actions is False
         veil_app._on_workspace_permission_changed("review")
         assert veil_app.config.permission_mode == "review"
+        assert veil_app.config.confirm_risky_actions is True
         veil_app._on_workspace_permission_changed("auto")
         assert veil_app.config.permission_mode == "auto"
+
+        # Issue 1: toggle_stealth works cleanly on FloatingBar + all top-level windows
+        for win in (veil_app.bar, veil_app.dashboard, veil_app.settings_win, veil_app.overlay, veil_app.annotate_overlay, veil_app.meet_win):
+            assert hasattr(win, "set_stealth")
+        veil_app.bar.show()
+        veil_app.qt_app.processEvents()
+        assert is_capture_excluded(int(veil_app.bar.winId())) is True
+        veil_app.toggle_stealth()
+        veil_app.qt_app.processEvents()
+        assert veil_app.config.stealth_capture is False
+        assert is_capture_excluded(int(veil_app.bar.winId())) is False
+        veil_app.toggle_stealth()
+        veil_app.qt_app.processEvents()
+        assert veil_app.config.stealth_capture is True
+        assert is_capture_excluded(int(veil_app.bar.winId())) is True
+
+        # Issue 3: missing STT notice when neither faster-whisper nor cloud STT key is configured
+        stt_ok, stt_msg = veil_app._check_stt_available()
+        if not stt_ok:
+            assert "faster-whisper" in stt_msg
     finally:
         veil_app.cleanup()
 
 
 def test_dashboard_html_has_no_stale_surreal_or_macros():
     from veil.ui.dashboard_html import DASHBOARD_HTML
+    from veil.ui.island_html import ISLAND_HTML
+    from veil.ui.settings_html import SETTINGS_HTML
 
     assert "SurrealDB" not in DASHBOARD_HTML
     assert "Automations &amp; Recorded Macros" not in DASHBOARD_HTML
     assert "Display ON" in DASHBOARD_HTML
     assert "Display OFF" in DASHBOARD_HTML
     assert "on_install_github_plugin" in DASHBOARD_HTML
+    # Issue 1: must NOT collide with Chromium HTMLElement.prototype.togglePopover()
+    assert "onclick=\"togglePopover(" not in DASHBOARD_HTML
+    assert "toggleDashPopover(" in DASHBOARD_HTML
+    # Issue 4: subtitle pill hidden by default, gated by subtitlesEnabled
+    assert ".subtitle-pill {" in ISLAND_HTML
+    assert "display: none;" in ISLAND_HTML
+    assert "function setSubtitlesEnabled(" in ISLAND_HTML
+    # Issue 2, 3 & 5: zero leftover settingsBridge. calls, .btn styling, plus subtitle & meet device controls
+    assert "settingsBridge." not in SETTINGS_HTML
+    assert 'class="btn" id="btnOpenDebugTerminal"' in SETTINGS_HTML
+    assert "bridge.on_open_debug_terminal()" in SETTINGS_HTML
+    assert 'id="show_subtitles"' in SETTINGS_HTML
+    assert 'id="one_way_subtitles"' in SETTINGS_HTML
+    assert 'id="meet_audio_device"' in SETTINGS_HTML
