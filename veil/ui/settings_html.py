@@ -457,7 +457,7 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="footer">
-      <span style="font-size:11.5px; color:var(--sub);">Veil v0.3.0 · Zymore Technologies</span>
+      <span style="font-size:11.5px; color:var(--sub);">Veil v0.4.0 · Zymore Technologies</span>
       <div style="display:flex; gap:8px;">
         <button class="btn" id="btnCancel" type="button">Cancel</button>
         <button class="btn btn-primary" id="btnSave" type="button">Save Changes</button>

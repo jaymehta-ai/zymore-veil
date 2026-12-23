@@ -11,12 +11,12 @@ from veil.resources import find_resource
 from veil.updater import UpdateInfo, _safe_extract_zip, can_use_patch, is_newer_version
 
 
-def test_version_is_synced_to_0_3_0():
-    assert __version__ == "0.3.0"
-    assert is_newer_version("0.3.1", "0.3.0") is True
-    assert is_newer_version("0.3.0", "0.3.0") is False
-    assert is_newer_version("0.2.27", "0.3.0") is False
-    assert is_newer_version("0.3.0-rc1", "0.3.0") is False
+def test_version_is_synced_to_0_4_0():
+    assert __version__ == "0.4.0"
+    assert is_newer_version("0.4.1", "0.4.0") is True
+    assert is_newer_version("0.4.0", "0.4.0") is False
+    assert is_newer_version("0.3.0", "0.4.0") is False
+    assert is_newer_version("0.4.0-rc1", "0.4.0") is False
 
 
 def test_zip_slip_blocked(tmp_path):
