@@ -368,21 +368,58 @@ class VeilConfig:
         return self.resolve_preferred_address()
 
     def resolve_preferred_address(self, config_dir: Path | None = None) -> str:
-        """Resolve preferred address/name from profile.md first, then config fields."""
+        """Resolve a short clean display name/address (<=3 words, <=30 chars, zero bio text)."""
+        import re
+
+        def _clean_short(raw: str) -> str:
+            # Split at bio/clause delimiters without truncating honorifics like "Mr.", "Mrs.", "Ms.", "Dr.", "Prof."
+            orig = re.sub(r"\([^)]*\)", "", str(raw or "")).strip().strip("\"'")
+            orig = re.split(
+                r"(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bProf)\.|[,;|\n—–]|(?<=\s)-(?=\s)",
+                orig,
+                maxsplit=1,
+            )[0].strip()
+            s_clean = " ".join(orig.split())
+            if not s_clean:
+                return ""
+            words = s_clean.split()
+            if len(words) > 3:
+                words = words[:2]
+            out = " ".join(words)
+            if len(out) > 30:
+                out = out[:30].rsplit(" ", 1)[0].strip() or out[:30].strip()
+            # Reject obvious non-name fragments (file paths, URLs, resume lines)
+            if any(ch in out for ch in ("/", "\\", "_", "@")):
+                return ""
+            return out
+
+        for cand in (self.user_nickname,):
+            cleaned = _clean_short(cand)
+            if cleaned:
+                return cleaned
+
         md = load_profile_md(config_dir)
         if md:
+            preferred_keys = {"preferred name", "address me as", "address as", "call me", "address", "nickname"}
+            fallback_name = ""
             for raw_ln in md.splitlines():
                 ln = raw_ln.strip().lstrip("-*# ").strip()
-                if ":" in ln:
-                    k, v = ln.split(":", 1)
-                    if k.strip().lower() in {"preferred name", "address me as", "call me", "address", "nickname", "name"}:
-                        val = v.strip().strip("\"'")
-                        if val:
-                            return val
-        for cand in (self.user_nickname, self.profile_first_name):
-            if (cand or "").strip():
-                return cand.strip()
-        return ""
+                if ":" not in ln:
+                    continue
+                k, v = ln.split(":", 1)
+                kl = k.strip().lower()
+                if kl in preferred_keys:
+                    cleaned = _clean_short(v)
+                    if cleaned:
+                        return cleaned
+                elif kl == "name" and not fallback_name:
+                    cleaned = _clean_short(v)
+                    if cleaned:
+                        fallback_name = cleaned
+            if fallback_name:
+                return fallback_name
+
+        return _clean_short(self.profile_first_name)
 
     def resolve_codex_target(self) -> tuple[str, str, str]:
         active = (self.codex_active_profile or "").strip()

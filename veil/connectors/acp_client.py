@@ -144,6 +144,9 @@ def classify_acp_tool_kind(raw_kind: str, title: str) -> str:
     return "analyze"
 
 
+_RAW_MODE_STRINGS = frozenset({"accept-edits", "default", "auto", "plan"})
+
+
 def _extract_chunk_text(update: dict[str, Any]) -> str:
     content = update.get("content")
     if isinstance(content, dict):
@@ -588,6 +591,14 @@ class ACPConnector:
             return
         kind = str(upd.get("sessionUpdate") or "").strip()
 
+        if kind in {"current_mode_update", "mode_update", "config_option_update"}:
+            mode_id = str(upd.get("currentModeId") or upd.get("modeId") or upd.get("mode") or "").strip().lower()
+            if mode_id == "default":
+                self.permission_mode = "review"
+            elif mode_id in {"auto", "accept-edits"}:
+                self.permission_mode = "auto"
+            return
+
         if kind == "agent_thought_chunk":
             txt = _extract_chunk_text(upd)
             if txt:
@@ -602,6 +613,8 @@ class ACPConnector:
         if kind == "agent_message_chunk":
             txt = _extract_chunk_text(upd)
             if txt:
+                if not self._message_chunks and txt.strip().lower() in _RAW_MODE_STRINGS:
+                    return
                 self._close_thinking()
                 if self._first_token_ms is None and self._turn_t0:
                     self._first_token_ms = round((time.monotonic() - self._turn_t0) * 1000.0, 1)

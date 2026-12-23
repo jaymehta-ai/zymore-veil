@@ -92,10 +92,33 @@ _TUI_CHROME_RE = re.compile(
     r"|signing\s+in(?:\.\.\.|…)"
     r"|type\s+/help"
     r"|/voice\s+(?:live|stop)"
+    r"|^voice\s+(?:live|stop)$"
     r"|\[veil\s+context\]"
+    r"|do\s+not\s+narrate,\s*announce"
+    r"|say\s+only\s+this\s+greeting"
     r")",
     flags=re.IGNORECASE,
 )
+
+
+def _is_partial_or_internal_prompt(text: str) -> bool:
+    """Reject internal `[Veil Context]` prefixes, greeting instructions, and dropped slash commands."""
+    s = (text or "").strip()
+    if not s:
+        return True
+    low = s.lower()
+    if low in {"voice", "voice live", "voice stop", "/voice", "/voice live", "/voice stop"}:
+        return True
+    if low.startswith("voice live") or low.startswith("voice stop"):
+        return True
+    if "[veil context]" in low or "do not narrate" in low or "say only this greeting" in low:
+        return True
+    # Partial keystroke redraw prefixes of "[Veil Context]" (e.g. "[V", "[Veil Conte")
+    if s.startswith("[") and len(s) <= len("[veil context]") and "[veil context]".startswith(low):
+        return True
+    if s in {"[", "]", ">"}:
+        return True
+    return False
 
 # Tool/action step bullet lines: `● Calling veil_screenshot (ctrl+o to expand)` / `○ Explored workspace`
 _TOOL_STEP_RE = re.compile(
@@ -415,10 +438,11 @@ class HiddenConPTYVoice:
         clean_body = (body or "").strip()
         if not clean_body or clean_body.startswith("/"):
             return
-        if "[veil context]" in clean_body.lower():
+        if _is_partial_or_internal_prompt(clean_body):
             self.finalize_turn()
             self._seen_screen_lines.add(raw_line)
-            self._turn_is_bootstrap = True
+            if "[veil context]" in clean_body.lower() or "do not narrate" in clean_body.lower() or "say only this greeting" in clean_body.lower():
+                self._turn_is_bootstrap = True
             return
         if clean_body in self._seen_user_lines:
             return
@@ -747,11 +771,13 @@ class HiddenConPTYVoice:
 
         clean_voice = (voice or "").strip()
         if provider == "antigravity":
-            self._write("\x1b")
-            time.sleep(0.15)
+            # Wait cleanly for prompt to be ready before writing leading "/" command so it never drops to "voice live"
+            if not self._ready_evt.is_set():
+                self._ready_evt.wait(timeout=2.0)
+            time.sleep(0.35)
             if clean_voice:
                 self._write(f"/voice {clean_voice}\r")
-                time.sleep(0.2)
+                time.sleep(0.3)
             self._write("/voice live\r")
         elif provider == "codex":
             self._write("/voice\r")
@@ -773,12 +799,14 @@ class HiddenConPTYVoice:
                 "recent": self.recent_lines(8),
             }
 
-        # Direct startup greeting without creating a junk conversation entry before the user speaks
+        # Suppress internal startup greeting instruction from visible transcript/Workspace UI
         clean_greet = (greet_prompt or "").strip()
         if clean_greet:
             self._turn_is_bootstrap = True
-            time.sleep(0.25)
-            self._write(clean_greet + "\r")
+            self._seen_screen_lines.add(clean_greet)
+            if connected:
+                time.sleep(0.25)
+                self._write(clean_greet + "\r")
 
         self._emit_status("Listening…")
         self._emit_voice_state("listening")

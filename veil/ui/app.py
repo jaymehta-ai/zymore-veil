@@ -940,8 +940,14 @@ class VeilApplication:
         return True, ""
 
     def _on_pty_transcript(self, role: str, text: str) -> None:
+        from ..connectors.pty_voice import _is_partial_or_internal_prompt
+
         clean = (text or "").strip()
         if not clean:
+            return
+        if role == "user" and _is_partial_or_internal_prompt(clean):
+            return
+        if role == "assistant" and ("do not narrate" in clean.lower() or "say only this greeting" in clean.lower()):
             return
         if not self.router.active_conversation_id:
             self.router.active_conversation_id = self.router.conversations.create_conversation(

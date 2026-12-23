@@ -868,40 +868,59 @@ class DashboardDialog(QWidget):
                 return
             self._resize_save_timer.start()
 
-    def _hit_test_point(self, x: int, y: int) -> int:
-        """Pure coordinate hit-tester for Win11 Snap Layouts & Aero Snap (unit-testable)."""
-        w, h = self.width(), self.height()
+    def _hit_test_physical(
+        self,
+        gx: int,
+        gy: int,
+        *,
+        rect: tuple[int, int, int, int],
+        dpr: float,
+    ) -> int:
+        """Hit-test Win32 physical screen coords (gx, gy) against physical window rect (l, t, r, b) & DPR.
+
+        Returns Win32 HT* code: 1=HTCLIENT, 2=HTCAPTION, 9=HTMAXBUTTON, 10..17=resize edges/corners.
+        """
+        left_px, top_px, right_px, bottom_px = rect
+        eff_dpr = max(0.5, float(dpr or 1.0))
+
         if not self.isMaximized():
-            b = 8
-            left = x < b
-            right = x >= w - b
-            top = y < b
-            bottom = y >= h - b
-            if top and left:
+            b = max(4, int(round(6 * eff_dpr)))
+            on_left = left_px <= gx < left_px + b
+            on_right = right_px - b <= gx < right_px
+            on_top = top_px <= gy < top_px + b
+            on_bottom = bottom_px - b <= gy < bottom_px
+            if on_top and on_left:
                 return 13  # HTTOPLEFT
-            if top and right:
+            if on_top and on_right:
                 return 14  # HTTOPRIGHT
-            if bottom and left:
+            if on_bottom and on_left:
                 return 16  # HTBOTTOMLEFT
-            if bottom and right:
+            if on_bottom and on_right:
                 return 17  # HTBOTTOMRIGHT
-            if left:
+            if on_left:
                 return 10  # HTLEFT
-            if right:
+            if on_right:
                 return 11  # HTRIGHT
-            if top:
+            if on_top:
                 return 12  # HTTOP
-            if bottom:
+            if on_bottom:
                 return 15  # HTBOTTOM
 
-        if 0 <= y < self._titlebar.height():
+        # Convert physical coords to local Qt logical DIPs strictly for the top 36px native titlebar
+        lx = (gx - left_px) / eff_dpr
+        ly = (gy - top_px) / eff_dpr
+        if 0.0 <= ly < float(self._titlebar.height()):
             max_geo = self._btn_max.geometry()
-            if max_geo.contains(x, y):
-                return 9  # HTMAXBUTTON -> triggers Windows 11 Snap Layouts popup on hover!
-            if self._btn_min.geometry().contains(x, y) or self._btn_close.geometry().contains(x, y):
-                return 1  # HTCLIENT (let Qt buttons handle click)
-            return 2  # HTCAPTION (native drag / Aero Snap / dblclick maximize)
-        return 1  # HTCLIENT
+            if max_geo.contains(int(lx), int(ly)):
+                return 9  # HTMAXBUTTON -> triggers Windows 11 Snap Layouts popup on hover
+            if self._btn_min.geometry().contains(int(lx), int(ly)) or self._btn_close.geometry().contains(int(lx), int(ly)):
+                return 1  # HTCLIENT -> Close/Minimize always clickable by Qt
+            return 2  # HTCAPTION -> empty draggable space on top 36px native titlebar
+        return 1  # HTCLIENT -> entire QWebEngineView body & inner UI controls always clickable
+
+    def _hit_test_point(self, x: int, y: int) -> int:
+        """Logical-coordinate convenience wrapper around `_hit_test_physical` (dpr=1.0)."""
+        return self._hit_test_physical(x, y, rect=(0, 0, self.width(), self.height()), dpr=1.0)
 
     def nativeEvent(self, event_type, message):  # noqa: N802
         if event_type in (b"windows_generic_MSG", "windows_generic_MSG"):
@@ -911,13 +930,19 @@ class DashboardDialog(QWidget):
                     return True, 0
                 if msg.message == 0x0084:  # WM_NCHITTEST
                     lp = int(msg.lParam)
+                    # Signed 16-bit coords so multi-monitor negative origins work accurately
                     gx = ctypes.c_short(lp & 0xFFFF).value
                     gy = ctypes.c_short((lp >> 16) & 0xFFFF).value
-                    from PySide6.QtCore import QPoint
-
-                    pt = self.mapFromGlobal(QPoint(gx, gy))
-                    ht = self._hit_test_point(pt.x(), pt.y())
-                    if ht != 1:
+                    hwnd = int(self.winId())
+                    rc = ctypes.wintypes.RECT()
+                    if ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rc)):
+                        dpr = float(self.devicePixelRatioF() or 1.0)
+                        ht = self._hit_test_physical(
+                            gx,
+                            gy,
+                            rect=(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
+                            dpr=dpr,
+                        )
                         return True, ht
                 if msg.message == 0x00A1 and int(msg.wParam) == 9:  # WM_NCLBUTTONDOWN on HTMAXBUTTON
                     return True, 0
