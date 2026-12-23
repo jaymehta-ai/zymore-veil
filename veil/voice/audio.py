@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import collections
 import io
+import json
 import os
+import subprocess
+import sys
 import threading
+import time
 import wave
 from typing import Callable
 
 import numpy as np
 
 from ..resources import find_resource
+from ..win32.subprocess_util import no_window_kwargs
+
+_PA_LOCK = threading.Lock()
+_LOOPBACK_CACHE: tuple[float, list[dict[str, object]]] | None = None
+_LOOPBACK_CACHE_TTL_SEC = 10.0
 
 SAMPLE_RATE = 16000
 BLOCK_SAMPLES = 320  # 20 ms at 16 kHz
@@ -376,45 +385,94 @@ class MicRecorder:
                 pass
 
 
-def list_loopback_devices() -> list[dict[str, object]]:
-    """Return all Windows WASAPI loopback output devices via PyAudioWPatch."""
-    pa = None
-    try:
-        import pyaudiowpatch as pyaudio
+def list_loopback_devices(*, force_refresh: bool = False) -> list[dict[str, object]]:
+    """Return all Windows WASAPI loopback output devices safely (cached + isolated from PortAudio aborts)."""
+    global _LOOPBACK_CACHE
+    now = time.monotonic()
+    if not force_refresh and _LOOPBACK_CACHE is not None and (now - _LOOPBACK_CACHE[0]) < _LOOPBACK_CACHE_TTL_SEC:
+        return [dict(d) for d in _LOOPBACK_CACHE[1]]
 
-        pa = pyaudio.PyAudio()
-        default_name = ""
+    devices: list[dict[str, object]] = []
+    # Isolate PortAudio enumeration in a child process when unfrozen so a C-level
+    # PortAudio assert (pa_front.c:232) cannot abort the Veil GUI process.
+    if sys.platform == "win32" and not getattr(sys, "frozen", False):
+        probe_code = (
+            "import json, pyaudiowpatch as pyaudio\n"
+            "pa = pyaudio.PyAudio()\n"
+            "try:\n"
+            "    try:\n"
+            "        def_name = str(pa.get_default_wasapi_loopback().get('name') or '')\n"
+            "    except Exception:\n"
+            "        def_name = ''\n"
+            "    out, seen = [], set()\n"
+            "    for dev in pa.get_loopback_device_info_generator():\n"
+            "        name = str(dev.get('name') or '').strip()\n"
+            "        if not name or name in seen:\n"
+            "            continue\n"
+            "        seen.add(name)\n"
+            "        out.append({'index': int(dev['index']), 'name': name, "
+            "'is_default': bool(def_name and name == def_name), "
+            "'sample_rate': int(dev.get('defaultSampleRate') or 48000), "
+            "'channels': max(1, int(dev.get('maxInputChannels') or 2))})\n"
+            "    print(json.dumps(out))\n"
+            "finally:\n"
+            "    pa.terminate()\n"
+        )
         try:
-            default_dev = pa.get_default_wasapi_loopback()
-            default_name = str(default_dev.get("name") or "")
-        except Exception:
-            default_name = ""
-
-        devices: list[dict[str, object]] = []
-        seen: set[str] = set()
-        for dev in pa.get_loopback_device_info_generator():
-            name = str(dev.get("name") or "").strip()
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            devices.append(
-                {
-                    "index": int(dev["index"]),
-                    "name": name,
-                    "is_default": bool(default_name and name == default_name),
-                    "sample_rate": int(dev.get("defaultSampleRate") or 48000),
-                    "channels": max(1, int(dev.get("maxInputChannels") or 2)),
-                }
+            proc = subprocess.run(
+                [sys.executable, "-c", probe_code],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                **no_window_kwargs(),
             )
-        return devices
-    except Exception:
-        return []
-    finally:
-        if pa is not None:
+            if proc.returncode == 0 and proc.stdout.strip():
+                parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+                if isinstance(parsed, list):
+                    devices = [d for d in parsed if isinstance(d, dict) and d.get("name")]
+        except Exception:
+            devices = []
+        _LOOPBACK_CACHE = (now, devices)
+        return [dict(d) for d in devices]
+
+    pa = None
+    with _PA_LOCK:
+        try:
+            import pyaudiowpatch as pyaudio
+
+            pa = pyaudio.PyAudio()
+            default_name = ""
             try:
-                pa.terminate()
+                default_dev = pa.get_default_wasapi_loopback()
+                default_name = str(default_dev.get("name") or "")
             except Exception:
-                pass
+                default_name = ""
+
+            seen: set[str] = set()
+            for dev in pa.get_loopback_device_info_generator():
+                name = str(dev.get("name") or "").strip()
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                devices.append(
+                    {
+                        "index": int(dev["index"]),
+                        "name": name,
+                        "is_default": bool(default_name and name == default_name),
+                        "sample_rate": int(dev.get("defaultSampleRate") or 48000),
+                        "channels": max(1, int(dev.get("maxInputChannels") or 2)),
+                    }
+                )
+        except Exception:
+            devices = []
+        finally:
+            if pa is not None:
+                try:
+                    pa.terminate()
+                except Exception:
+                    pass
+    _LOOPBACK_CACHE = (now, devices)
+    return [dict(d) for d in devices]
 
 
 class LoopbackRecorder:
@@ -499,7 +557,8 @@ class LoopbackRecorder:
         try:
             import pyaudiowpatch as pyaudio
 
-            pa = pyaudio.PyAudio()
+            with _PA_LOCK:
+                pa = pyaudio.PyAudio()
             active_idx = -1
 
             def _open_for_device(dev: dict):
@@ -582,10 +641,11 @@ class LoopbackRecorder:
                 except Exception:
                     pass
             if pa is not None:
-                try:
-                    pa.terminate()
-                except Exception:
-                    pass
+                with _PA_LOCK:
+                    try:
+                        pa.terminate()
+                    except Exception:
+                        pass
 
     def stop(self) -> None:
         with self._lock:

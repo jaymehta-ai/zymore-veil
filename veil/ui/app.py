@@ -274,6 +274,7 @@ class VeilApplication:
         self._voice_state: str = "idle"
         self._dictating: bool = False
         self._discovered_models: list[dict[str, Any]] = []
+        self._meet_audio_devices: list[str] = []
         self._update_status_text: str = ""
         self._update_available: bool = False
         self._pending_approval_events: set[threading.Event] = set()
@@ -1157,8 +1158,10 @@ class VeilApplication:
     def _start_meet_mode(self) -> None:
         from ..voice.audio import list_loopback_devices
 
+        devs = list_loopback_devices()
+        self._meet_audio_devices = [str(d.get("name") or "") for d in devs if isinstance(d, dict) and d.get("name")]
         self.meet_win.set_display_access(self.config.display_access_enabled)
-        self.meet_win.set_audio_devices(list_loopback_devices(), self.config.meet_audio_device)
+        self.meet_win.set_audio_devices(devs, self.config.meet_audio_device)
         stt_notice = self._ensure_meet_audio()
         self.meet_win.set_stt_notice(stt_notice)
         self.meet_win.show()
@@ -1701,12 +1704,6 @@ class VeilApplication:
             displays = [{"index": d.index, "name": d.name, "is_primary": d.is_primary} for d in ScreenCapture.list_displays()]
         except Exception:
             displays = []
-        try:
-            from ..voice.audio import list_loopback_devices
-
-            meet_devs = list_loopback_devices()
-        except Exception:
-            meet_devs = []
 
         return {
             "conversations": self.router.conversations.list_conversations(),
@@ -1736,7 +1733,7 @@ class VeilApplication:
             ),
             "cli_voice_presets": get_cli_voice_presets(self.config.provider),
             "displays": displays,
-            "meet_audio_devices": meet_devs,
+            "meet_audio_devices": list(self._meet_audio_devices),
             "update_status": self._update_status_text,
             "update_available": self._update_available,
             "version": __version__,
