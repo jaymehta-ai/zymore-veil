@@ -17,6 +17,33 @@ ISLAND_HTML = r"""<!DOCTYPE html>
   }
 
   * { box-sizing: border-box; user-select: none; -webkit-font-smoothing: antialiased; }
+  select { color-scheme: dark; }
+  select option { background-color: #0B0E17; color: #F8FAFC; }
+  .pill-select-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 2px 0 8px 0;
+  }
+  .pill-select {
+    appearance: none;
+    -webkit-appearance: none;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    color: #E2E8F0;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 5px 10px;
+    outline: none;
+    cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease;
+  }
+  .pill-select:hover, .pill-select:focus {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #FFFFFF;
+  }
 
   html, body {
     margin: 0;
@@ -787,6 +814,18 @@ ISLAND_HTML = r"""<!DOCTYPE html>
       </button>
     </div>
 
+    <div class="pill-select-row">
+      <select id="pillModelSel" class="pill-select" style="flex:1;min-width:0;" title="Switch active Model">
+        <option value="antigravity::">Antigravity (Default)</option>
+      </select>
+      <select id="pillEffortSel" class="pill-select" style="width:84px;" title="Switch Reasoning Effort">
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+        <option value="xhigh">XHigh</option>
+      </select>
+    </div>
+
     <div class="input-wrap">
       <textarea id="cmdInput" rows="1" placeholder="Ask anything…"></textarea>
       <button class="send-btn" id="btnSend" title="Send">↑</button>
@@ -1118,6 +1157,42 @@ function setDisplayAccess(enabled) {
   b.style.color = enabled ? "" : "#FCA5A5";
   if (lbl) lbl.textContent = enabled ? "Display" : "Blocked";
 }
+
+let _pillModels = [];
+function setPillModels(list) {
+  _pillModels = Array.isArray(list) ? list : [];
+  const sel = document.getElementById("pillModelSel");
+  if (!sel || !_pillModels.length) return;
+  const cur = sel.value;
+  sel.innerHTML = _pillModels.map(m => {
+    const val = `${m.provider}::${m.model || ""}`;
+    const lbl = (m.title || m.model || m.provider || "").slice(0, 32);
+    return `<option value="${val.replace(/"/g, "&quot;")}">${lbl}</option>`;
+  }).join("");
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
+function setPillModelState(provider, model, effort) {
+  const ms = document.getElementById("pillModelSel");
+  const es = document.getElementById("pillEffortSel");
+  const key = `${provider || "antigravity"}::${model || ""}`;
+  if (ms && [...ms.options].some(o => o.value === key)) ms.value = key;
+  const item = _pillModels.find(m => m.provider === provider && (m.model === model || m.family === model));
+  if (es) {
+    const levels = (item && Array.isArray(item.supported_efforts) && item.supported_efforts.length)
+      ? item.supported_efforts : ["low", "medium", "high", "xhigh"];
+    es.innerHTML = levels.map(l => `<option value="${l}">${l.charAt(0).toUpperCase() + l.slice(1)}</option>`).join("");
+    es.value = levels.includes(effort) ? effort : levels[0];
+  }
+}
+
+document.getElementById("pillModelSel")?.addEventListener("change", (e) => {
+  const [prov, ...rest] = String(e.target.value || "antigravity::").split("::");
+  if (bridge && bridge.on_select_model) bridge.on_select_model(prov, rest.join("::"));
+});
+document.getElementById("pillEffortSel")?.addEventListener("change", (e) => {
+  if (bridge && bridge.on_select_effort) bridge.on_select_effort(e.target.value || "low");
+});
 
 document.getElementById("btnMic")?.addEventListener("click", () => bridge && bridge.on_toggle_voice());
 document.getElementById("btnMeet")?.addEventListener("click", () => bridge && bridge.on_toggle_meeting());

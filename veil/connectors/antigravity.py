@@ -17,6 +17,7 @@ from typing import Any, Callable
 from ..config import normalize_permission_mode, resolve_cli_permission_flags
 from ..win32.subprocess_util import no_window_kwargs
 from .base import ProviderStatus
+from .model_catalog import fetch_agy_catalog, resolve_agy_model_and_effort
 
 _AGY_MODELS_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
 _EFFORT_SUFFIX_RE = re.compile(r"-(?:none|low|medium|high|xhigh|max)$", flags=re.IGNORECASE)
@@ -40,54 +41,8 @@ def find_agy_cli() -> str | None:
 
 
 def list_agy_models(force_refresh: bool = False, timeout: float = 8.0) -> list[dict[str, Any]]:
-    """Query `agy models` directly so Veil never invents unsupported Antigravity model IDs."""
-    global _AGY_MODELS_CACHE
-    now = time.monotonic()
-    if not force_refresh and _AGY_MODELS_CACHE[1] and (now - _AGY_MODELS_CACHE[0]) < 60.0:
-        return list(_AGY_MODELS_CACHE[1])
-
-    cli = find_agy_cli()
-    if not cli:
-        return []
-    try:
-        proc = subprocess.run(
-            [cli, "models"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            **no_window_kwargs(),
-        )
-        raw = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    except Exception:
-        return list(_AGY_MODELS_CACHE[1])
-
-    found: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for line in raw.splitlines():
-        s = line.strip()
-        if not s or "\t" not in s:
-            continue
-        model_id, label = s.split("\t", 1)
-        model_id, label = model_id.strip(), label.strip()
-        if not model_id or model_id in seen or "fetching" in model_id.lower():
-            continue
-        seen.add(model_id)
-        has_baked_effort = bool(_EFFORT_SUFFIX_RE.search(model_id))
-        found.append(
-            {
-                "provider": "antigravity",
-                "model": model_id,
-                "title": label or model_id,
-                "sub": "agy CLI (effort built into model)" if has_baked_effort else "agy CLI",
-                "available": True,
-                "supports_effort": not has_baked_effort,
-            }
-        )
-    if found:
-        _AGY_MODELS_CACHE = (now, found)
-    return found
+    """Query `agy models` dynamically into grouped families with exact supported efforts."""
+    return fetch_agy_catalog(find_agy_cli(), force_refresh=force_refresh, timeout=timeout)
 
 
 class _PersistentAgySession:
@@ -371,14 +326,14 @@ class AntigravityConnector:
         self,
         model: str = "",
         permission_mode: str = "auto",
-        effort: str = "medium",
+        effort: str = "low",
         workspace_dir: str = "",
         extra_env: dict[str, str] | None = None,
         timeout_sec: float = 95.0,
     ) -> None:
         self.model = model
         self.permission_mode = normalize_permission_mode(permission_mode)
-        self.effort = (effort or "medium").lower().strip()
+        self.effort = (effort or "low").lower().strip()
         self.workspace_dir = (workspace_dir or "").strip()
         self.extra_env = dict(extra_env or {})
         self.timeout_sec = max(15.0, float(timeout_sec))
@@ -398,16 +353,12 @@ class AntigravityConnector:
 
     def _build_flags(self, *, force_accept_edits: bool = False) -> list[str]:
         flags: list[str] = []
-        model_arg = (self.model or "").strip()
-        effort_map = {"low": "low", "medium": "medium", "high": "high", "extra_high": "xhigh", "xhigh": "xhigh"}
-        cli_effort = effort_map.get(self.effort, "medium")
-
-        if model_arg:
-            flags.extend(["--model", model_arg])
-            if not _EFFORT_SUFFIX_RE.search(model_arg):
-                flags.extend(["--effort", cli_effort])
-        else:
-            flags.extend(["--effort", cli_effort])
+        catalog = list_agy_models(force_refresh=False)
+        resolved_model, resolved_eff = resolve_agy_model_and_effort(self.model, self.effort, catalog=catalog)
+        if resolved_model:
+            flags.extend(["--model", resolved_model])
+        if resolved_eff:
+            flags.extend(["--effort", resolved_eff])
 
         if force_accept_edits or (self.permission_mode == "auto" and self._auto_mode_rejected):
             flags.extend(["--mode", "accept-edits"])

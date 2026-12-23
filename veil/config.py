@@ -68,7 +68,7 @@ def resolve_cli_permission_flags(provider_id: str, permission_mode: str = "auto"
 
     if pid in {"antigravity", "agy"}:
         if lvl == "bypass":
-            return ["--dangerously-skip-permissions"]
+            return ["--mode", "accept-edits", "--dangerously-skip-permissions"]
         if lvl == "review":
             return ["--mode", "plan"]
         return ["--mode", "auto"]
@@ -95,6 +95,64 @@ def resolve_cli_permission_flags(provider_id: str, permission_mode: str = "auto"
     return []
 
 
+def clamp_effort(effort: str, supported: list[str] | tuple[str, ...]) -> str:
+    """Clamp requested effort to the closest supported level (preferring lowest supported if 'low' is unsupported)."""
+    clean = (effort or "low").strip().lower().replace("extra_high", "xhigh")
+    levels = [str(x).strip().lower().replace("extra_high", "xhigh") for x in (supported or []) if str(x).strip()]
+    if not levels:
+        return clean if clean != "none" else "low"
+    if clean in levels:
+        return clean
+    order = ("low", "medium", "high", "xhigh", "max", "ultra")
+    for cand in order:
+        if cand in levels:
+            return cand
+    return levels[0]
+
+
+def format_cli_command_preview(
+    provider_id: str,
+    model: str = "",
+    effort: str = "low",
+    permission_mode: str = "auto",
+    supported_efforts: list[str] | None = None,
+) -> str:
+    """Human-readable preview of the exact CLI flags resolved for Settings."""
+    pid = (provider_id or "antigravity").strip().lower()
+    if pid == "auto":
+        pid = "antigravity"
+    eff = clamp_effort(effort, supported_efforts or [])
+    perm = resolve_cli_permission_flags(pid, permission_mode)
+    parts: list[str] = []
+    if pid == "antigravity":
+        if model:
+            parts.extend(["--model", model])
+            if not any(model.lower().endswith(f"-{s}") for s in ("none", "low", "medium", "high", "xhigh", "max")):
+                parts.extend(["--effort", eff])
+        else:
+            parts.extend(["--effort", eff])
+        parts.extend(perm)
+        return "agy " + " ".join(parts)
+    if pid == "codex":
+        if model:
+            parts.extend(["-m", model])
+        if supported_efforts is None or eff in supported_efforts:
+            parts.extend(["-c", f"model_reasoning_effort={eff}"])
+        parts.extend(perm)
+        return "codex " + " ".join(parts)
+    if pid == "claude_cli":
+        if model:
+            parts.extend(["--model", model])
+        parts.extend(["--effort", eff, *perm])
+        return "claude " + " ".join(parts)
+    if pid == "opencode_cli":
+        if model:
+            parts.extend(["--model", model])
+        parts.extend(perm)
+        return "opencode " + " ".join(parts)
+    return format_cli_permission_preview(pid, permission_mode)
+
+
 def format_cli_permission_preview(provider_id: str, permission_mode: str = "auto") -> str:
     """Human-readable flag preview shown next to the Permission dropdown in Settings."""
     pid = (provider_id or "").strip().lower()
@@ -118,7 +176,7 @@ class VeilConfig:
     provider: str = "auto"  # auto | antigravity | codex | claude_cli | opencode_cli | gemini | openai | openrouter | ollama
     model: str = ""
     fast_model: str = ""
-    thinking_effort: str = "medium"  # low | medium | high | extra_high
+    thinking_effort: str = "low"  # low (default) | medium | high | xhigh | max | ultra
     codex_profiles: list[dict[str, str]] = field(default_factory=list)
     codex_active_profile: str = ""
     codex_command_override: str = ""

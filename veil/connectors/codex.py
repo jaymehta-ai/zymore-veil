@@ -13,6 +13,7 @@ from typing import Any, Callable
 from ..config import normalize_permission_mode, resolve_cli_permission_flags
 from ..win32.subprocess_util import no_window_kwargs
 from .base import ProviderStatus
+from .model_catalog import fetch_codex_catalog, resolve_codex_model_and_effort
 
 
 def find_codex_command(command_override: str = "") -> list[str] | None:
@@ -58,7 +59,7 @@ class CodexConnector:
         self,
         model: str = "",
         permission_mode: str = "auto",
-        effort: str = "medium",
+        effort: str = "low",
         workspace_dir: str = "",
         codex_home: str = "",
         command_override: str = "",
@@ -67,7 +68,7 @@ class CodexConnector:
     ) -> None:
         self.model = model
         self.permission_mode = normalize_permission_mode(permission_mode)
-        self.effort = (effort or "medium").lower().strip()
+        self.effort = (effort or "low").lower().strip()
         self.workspace_dir = (workspace_dir or "").strip()
         self.codex_home = (codex_home or "").strip()
         self.command_override = (command_override or "").strip()
@@ -94,18 +95,22 @@ class CodexConnector:
             env["CODEX_HOME"] = self.codex_home
         return env
 
-    def _build_cmd(self, prompt: str, *, resume_id: str = "") -> list[str]:
+    def _build_cmd(self, prompt: str, *, resume_id: str = "", catalog: list[dict[str, Any]] | None = None) -> list[str]:
         base = find_codex_command(self.command_override)
         if not base:
             raise RuntimeError("Codex CLI is not installed on PATH.")
         perm_flags = resolve_cli_permission_flags("codex", self.permission_mode)
-        self.last_flags = list(perm_flags)
+        cat = catalog if catalog is not None else fetch_codex_catalog(base, force_refresh=False)
+        res_model, res_eff = resolve_codex_model_and_effort(self.model, self.effort, catalog=cat)
         args = [*base, "exec"]
         if resume_id:
             args.extend(["resume", resume_id])
         args.extend(["--json", *perm_flags])
-        if self.model:
-            args.extend(["--model", self.model])
+        if res_model:
+            args.extend(["-m", res_model])
+        if res_eff:
+            args.extend(["-c", f"model_reasoning_effort={res_eff}"])
+        self.last_flags = list(args[len(base) + 1 :])
         args.append(prompt)
         return args
 

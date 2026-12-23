@@ -17,6 +17,8 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
   }
 
   * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+  select { color-scheme: dark; }
+  select option { background-color: #0B0E17; color: #F8FAFC; }
 
   html, body {
     margin: 0;
@@ -743,14 +745,35 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="row">
           <div>
+            <div class="row-label">Default Reasoning Effort</div>
+            <div class="row-sub">Default is Low for fast turns; clamped automatically to each model's supported levels</div>
+          </div>
+          <select id="thinking_effort">
+            <option value="low">Low (Default)</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="xhigh">XHigh</option>
+            <option value="max">Max</option>
+            <option value="ultra">Ultra</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
             <div class="row-label">Action permission mode</div>
-            <div class="row-sub">Mapped to active CLI native flags: <code id="permFlagPreview" style="color:#38BDF8;">--mode auto</code></div>
+            <div class="row-sub">Resolved CLI command: <code id="permFlagPreview" style="color:#38BDF8;">agy --effort low --mode auto</code></div>
           </div>
           <select id="permission_mode">
             <option value="auto">Auto (Default)</option>
             <option value="review">Review / Manual</option>
             <option value="bypass">Bypass / Full</option>
           </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">CLI Debug Terminal (Optional)</div>
+            <div class="row-sub">Normal voice &amp; agent runs stay 100% hidden in ConPTY; open a terminal only for debugging</div>
+          </div>
+          <button class="btn-secondary" type="button" onclick="settingsBridge && settingsBridge.on_open_debug_terminal()">Open Debug Terminal</button>
         </div>
         <div class="row">
           <div>
@@ -900,7 +923,7 @@ function updateStatuses(payload) {
 
 function hydrate(payload) {
   const c = payload.config || {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","thinking_effort","api_key","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el && c[id] !== undefined) el.value = c[id];
   }
@@ -957,7 +980,7 @@ document.getElementById("vad_silence_ms").addEventListener("input", (e) => updat
 
 function collect() {
   const data = {};
-  for (const id of ["agent_name","user_nickname","wake_word","provider","model","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
+  for (const id of ["agent_name","user_nickname","wake_word","provider","model","thinking_effort","api_key","codex_active_profile","codex_command_override","antigravity_mode","ollama_url","ollama_model","voice_backend","stt_engine","whisper_model","whisper_device","vad_engine","speech_mode","tts_preset","tts_engine","tts_voice","kokoro_voice","permission_mode","execution_mode","ui_style","bar_style","update_manifest_url","callveil_url","callveil_notify_mode","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context"]) {
     const el = document.getElementById(id);
     if (el) data[id] = el.value;
   }

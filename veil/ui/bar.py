@@ -26,6 +26,8 @@ class _JsBridge(QObject):
     toggle_meeting = Signal()
     toggle_stealth = Signal()
     toggle_display = Signal()
+    select_model = Signal(str, str)
+    select_effort = Signal(str)
     toggle_tts = Signal()
     pin_reference_requested = Signal()
     toggle_agent_requested = Signal()
@@ -72,6 +74,14 @@ class _JsBridge(QObject):
     @Slot()
     def on_toggle_display(self) -> None:
         self.toggle_display.emit()
+
+    @Slot(str, str)
+    def on_select_model(self, provider: str, model: str) -> None:
+        self.select_model.emit(provider, model)
+
+    @Slot(str)
+    def on_select_effort(self, effort: str) -> None:
+        self.select_effort.emit(effort)
 
     @Slot()
     def on_toggle_tts(self) -> None:
@@ -140,6 +150,8 @@ class FloatingBar(QWidget):
     toggle_meeting_audio = Signal()
     toggle_stealth = Signal()
     toggle_display_access = Signal()
+    model_changed = Signal(str, str)
+    effort_changed = Signal(str)
     toggle_tts = Signal()
     pin_reference_requested = Signal()
     toggle_agent_requested = Signal()
@@ -222,6 +234,8 @@ class FloatingBar(QWidget):
         self._bridge.toggle_meeting.connect(self.toggle_meeting_audio.emit)
         self._bridge.toggle_stealth.connect(self.toggle_stealth.emit)
         self._bridge.toggle_display.connect(self.toggle_display_access.emit)
+        self._bridge.select_model.connect(self.model_changed.emit)
+        self._bridge.select_effort.connect(self.effort_changed.emit)
         self._bridge.toggle_tts.connect(self.toggle_tts.emit)
         self._bridge.pin_reference_requested.connect(self.pin_reference_requested.emit)
         self._bridge.toggle_agent_requested.connect(self.toggle_agent_requested.emit)
@@ -263,6 +277,12 @@ class FloatingBar(QWidget):
 
     def set_display_access(self, enabled: bool) -> None:
         self._run_js(f"setDisplayAccess({json.dumps(bool(enabled))})")
+
+    def set_model_state(self, provider: str, model: str, effort: str) -> None:
+        self._run_js(f"setPillModelState({json.dumps(provider)}, {json.dumps(model)}, {json.dumps(effort)})")
+
+    def set_discovered_models(self, models: list[dict]) -> None:
+        self._run_js(f"setPillModels({json.dumps(models or [])})")
 
     def _sync_flags(self) -> None:
         payload = json.dumps(

@@ -45,12 +45,14 @@ class ClaudeCLIConnector:
         self,
         model: str = "",
         permission_mode: str = "auto",
+        effort: str = "low",
         workspace_dir: str = "",
         extra_env: dict[str, str] | None = None,
         timeout_sec: float = 120.0,
     ) -> None:
         self.model = model
         self.permission_mode = normalize_permission_mode(permission_mode)
+        self.effort = (effort or "low").lower().strip()
         self.workspace_dir = (workspace_dir or "").strip()
         self.extra_env = dict(extra_env or {})
         self.timeout_sec = max(15.0, float(timeout_sec))
@@ -75,10 +77,12 @@ class ClaudeCLIConnector:
         if not cli:
             raise RuntimeError("Claude CLI is not installed on PATH.")
         perm_flags = resolve_cli_permission_flags("claude_cli", self.permission_mode)
-        self.last_flags = list(perm_flags)
         args = [cli, "-p", prompt, "--output-format", "json", *perm_flags]
         if self.model:
             args.extend(["--model", self.model])
+        if self.effort:
+            args.extend(["--effort", self.effort.replace("extra_high", "xhigh")])
+        self.last_flags = list(args[4:])
         sid = (resume_id or self.last_session_id).strip()
         if sid:
             args.extend(["--resume", sid])

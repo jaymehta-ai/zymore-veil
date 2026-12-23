@@ -57,7 +57,7 @@ def test_profile_md_roundtrip(tmp_path):
 def test_per_cli_permission_flag_mapping():
     assert resolve_cli_permission_flags("antigravity", "auto") == ["--mode", "auto"]
     assert resolve_cli_permission_flags("antigravity", "review") == ["--mode", "plan"]
-    assert resolve_cli_permission_flags("antigravity", "bypass") == ["--dangerously-skip-permissions"]
+    assert resolve_cli_permission_flags("antigravity", "bypass") == ["--mode", "accept-edits", "--dangerously-skip-permissions"]
 
     assert resolve_cli_permission_flags("codex", "auto") == ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
     assert resolve_cli_permission_flags("codex", "review") == ["--sandbox", "read-only", "--ask-for-approval", "on-request"]

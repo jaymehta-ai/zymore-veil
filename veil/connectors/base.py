@@ -43,23 +43,19 @@ def build_session_context_header(
     display_mode: str = "hybrid",
     agent_name: str = "Veil",
     user_name: str = "",
-    startup_greeting: bool = False,
 ) -> str:
-    """Build a minimal ~5-line context header sent ONCE per CLI session (no tool schemas or rigid rules)."""
+    """Minimal context header sent ONCE per CLI session (user name + personal context + natural execution)."""
     who = (agent_name or "Veil").strip()
     mode_label = "OFF (display tools blocked)" if display_mode == "off" else "HYBRID (call Veil MCP tools only if needed)"
     lines = [
-        f"[Veil Session] Assistant: {who} (calm, concise JARVIS-like tone). Display Access: {mode_label}.",
+        f"[Veil Context] Assistant: {who}. Display Access: {mode_label}.",
+        "Keep conversation natural: do not narrate internal steps, tool checks, or actions while executing; just perform the task and reply cleanly when done.",
+        "Complete every requested step end-to-end and verify the actual post-action state (foreground window / focused element) before finishing.",
     ]
     if user_name.strip():
-        lines.append(f"User: {user_name.strip()}.")
+        lines.append(f"Address the user as: {user_name.strip()}.")
     if profile_text.strip():
         lines.append(profile_text.strip())
-    if startup_greeting:
-        target = user_name.strip() or "there"
-        lines.append(
-            f"Session start: greet {target} briefly in a calm, capable JARVIS style."
-        )
     return "\n".join(lines)
 
 

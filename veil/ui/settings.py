@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from .. import __version__
 from ..config import (
     VeilConfig,
+    format_cli_command_preview,
     format_cli_permission_preview,
     load_profile_md,
     normalize_display_mode,
@@ -35,6 +36,7 @@ class _SettingsBridge(QObject):
     apply_voice_profile_req = Signal(str)
     test_callveil_req = Signal(str)
     login_codex_req = Signal(str)
+    open_debug_terminal_req = Signal()
     check_updates_req = Signal(str)
     install_update_req = Signal()
     cancel_req = Signal()
@@ -82,6 +84,10 @@ class _SettingsBridge(QObject):
     def on_login_codex(self, payload: str) -> None:
         self.login_codex_req.emit(payload)
 
+    @Slot()
+    def on_open_debug_terminal(self) -> None:
+        self.open_debug_terminal_req.emit()
+
     @Slot(str)
     def on_check_updates(self, manifest_url: str) -> None:
         self.check_updates_req.emit(manifest_url)
@@ -109,6 +115,7 @@ class SettingsDialog(QWidget):
     apply_voice_profile = Signal(str)
     test_callveil = Signal(str)
     login_codex = Signal(dict)
+    open_debug_terminal = Signal()
     check_updates = Signal(str)  # emits manifest_url
     install_update = Signal()
 
@@ -159,6 +166,7 @@ class SettingsDialog(QWidget):
         self._bridge.apply_voice_profile_req.connect(self.apply_voice_profile.emit)
         self._bridge.test_callveil_req.connect(self.test_callveil.emit)
         self._bridge.login_codex_req.connect(self._on_login_codex)
+        self._bridge.open_debug_terminal_req.connect(self.open_debug_terminal.emit)
         self._bridge.check_updates_req.connect(self.check_updates.emit)
         self._bridge.install_update_req.connect(self.install_update.emit)
         self._bridge.cancel_req.connect(self.hide)
@@ -228,7 +236,12 @@ class SettingsDialog(QWidget):
         payload = {
             "app_version": __version__,
             "config": cfg_dict,
-            "permission_preview": format_cli_permission_preview(self._config.provider, self._config.permission_mode),
+            "permission_preview": format_cli_command_preview(
+                self._config.provider,
+                self._config.model,
+                self._config.thinking_effort,
+                self._config.permission_mode,
+            ),
             "statuses": [
                 {"id": s.id, "name": s.name, "available": s.available, "detail": s.detail}
                 for s in self._statuses
@@ -314,6 +327,7 @@ class SettingsDialog(QWidget):
         # AI provider, model & Codex profiles
         cfg.provider = str(d.get("provider") or "auto")
         cfg.model = str(d.get("model") or "").strip()
+        cfg.thinking_effort = str(d.get("thinking_effort") or "low").strip().lower()
         cfg.api_key = str(d.get("api_key") or "").strip()
         if isinstance(d.get("codex_profiles"), list):
             cfg.codex_profiles = [

@@ -1196,15 +1196,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   function switchView(view) {
     currentView = view;
-    ['chat', 'plugins', 'automations', 'context'].forEach(v => {
-      document.getElementById('view' + v.charAt(0).toUpperCase() + v.slice(1)).classList.toggle('active', v === view);
+    ['chat', 'plugins', 'context'].forEach(v => {
+      document.getElementById('view' + v.charAt(0).toUpperCase() + v.slice(1))?.classList.toggle('active', v === view);
     });
-    document.getElementById('navChat').classList.toggle('active', view === 'chat');
-    document.getElementById('navPlugins').classList.toggle('active', view === 'plugins');
-    document.getElementById('navAutomations').classList.toggle('active', view === 'automations');
-    document.getElementById('navContext').classList.toggle('active', view === 'context');
-    const labels = { chat: 'Workspace Chat', plugins: 'Plugins', automations: 'Automations & Macros', context: 'Personal Context' };
-    document.getElementById('crumbView').textContent = labels[view] || 'Workspace';
+    document.getElementById('navChat')?.classList.toggle('active', view === 'chat');
+    document.getElementById('navPlugins')?.classList.toggle('active', view === 'plugins');
+    document.getElementById('navContext')?.classList.toggle('active', view === 'context');
+    const labels = { chat: 'Workspace Chat', plugins: 'Plugins', context: 'Personal Context' };
+    const crumb = document.getElementById('crumbView');
+    if (crumb) crumb.textContent = labels[view] || 'Workspace';
   }
 
   let currentSpeechMode = 'all';
@@ -1608,11 +1608,19 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     const listThreads = (memoryThreads || []).filter(t => !q || String(t.title || '').toLowerCase().includes(q));
     if (listThreads.length) {
       idleHost.innerHTML = listThreads.slice(0, 30).map((t) => {
-        const isSel = activeThreadId && (t.tid === activeThreadId);
+        const tid = t.tid || t.id || '';
+        const isSel = activeThreadId && (tid === activeThreadId);
+        let age = '';
+        if (typeof t.updated_at === 'number' && t.updated_at > 0) {
+          const d = new Date(t.updated_at * 1000);
+          age = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        } else if (t.updated_at) {
+          age = String(t.updated_at);
+        }
         return `
-          <div class="thread-row ${isSel ? 'selected' : ''}" onclick="selectThread('${esc(t.tid)}')">
+          <div class="thread-row ${isSel ? 'selected' : ''}" onclick="selectThread('${esc(tid)}')">
             <span class="thread-title">${esc(t.title || 'Conversation')}</span>
-            <span class="thread-age">${esc(t.updated_at || '')}</span>
+            <span class="thread-age">${esc(age)}</span>
           </div>
         `;
       }).join('');
