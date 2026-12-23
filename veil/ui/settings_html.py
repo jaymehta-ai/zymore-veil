@@ -270,6 +270,30 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
             </select>
           </div>
         </div>
+
+        <div class="group-title">CallVeil Phone Remote (Direct Audio Stream)</div>
+        <div class="card">
+          <div class="row">
+            <div><div class="row-label">Enable CallVeil Phone Link</div><div class="row-sub" id="callveilHint">Pair your phone at callveil.zymore.tech for two-way remote voice calls</div></div>
+            <label class="switch"><input id="callveil_enabled" type="checkbox" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">CallVeil Server URL</div><div class="row-sub">Default: https://callveil.zymore.tech</div></div>
+            <input id="callveil_url" type="text" placeholder="https://callveil.zymore.tech" />
+          </div>
+          <div class="row">
+            <div><div class="row-label">Pair Phone &amp; Test Ring</div><div class="row-sub" id="cvDeviceHint" style="font-family:Consolas,monospace;">Generating…</div></div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <button class="btn" id="btnCopyPairLink" type="button">Copy Pair Link</button>
+              <button class="btn" id="btnTestCallVeil" type="button">Ring</button>
+              <button class="btn" id="btnRegenCallVeil" type="button">New Keys</button>
+            </div>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Away Phone Approval Alerts</div><div class="row-sub">Forward risky action prompts to your paired phone</div></div>
+            <label class="switch"><input id="away_phone_alerts" type="checkbox" /><span class="slider"></span></label>
+          </div>
+        </div>
       </div>
 
       <!-- Models -->
@@ -509,9 +533,14 @@ function hydrate(payload) {
     provEl.addEventListener("change", (e) => renderCliVoices(e.target.value, ""));
   }
 
+  window._cvDevice = c.callveil_device_id || "";
+  window._cvSecret = c.callveil_secret || "";
+  const cvDevEl = document.getElementById("cvDeviceHint");
+  if (cvDevEl) cvDevEl.textContent = window._cvDevice ? `ID: ${window._cvDevice}` : "Not generated yet";
+
   for (const id of [
     "provider","model","thinking_effort","permission_mode","api_key","ollama_url","ollama_model",
-    "execution_mode","meet_audio_device","cli_voice","whisper_model","whisper_device",
+    "execution_mode","meet_audio_device","cli_voice","whisper_model","whisper_device","callveil_url",
     "agent_name","user_nickname","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context",
     "ui_style","bar_style","hotkey"
   ]) {
@@ -522,7 +551,7 @@ function hydrate(payload) {
   if (pf && payload.permission_preview) pf.textContent = payload.permission_preview;
   const vadEl = document.getElementById("vad_silence_ms");
   if (vadEl) { vadEl.value = c.vad_silence_ms || 1000; updateVadLabel(vadEl.value); }
-  for (const id of ["sound_enabled","show_subtitles","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
+  for (const id of ["sound_enabled","show_subtitles","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -536,16 +565,18 @@ function collect() {
   const data = {};
   for (const id of [
     "provider","model","thinking_effort","permission_mode","api_key","ollama_url","ollama_model",
-    "execution_mode","meet_audio_device","cli_voice","whisper_model","whisper_device",
+    "execution_mode","meet_audio_device","cli_voice","whisper_model","whisper_device","callveil_url",
     "agent_name","user_nickname","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context",
     "ui_style","bar_style","hotkey"
   ]) {
     const el = document.getElementById(id);
     if (el) data[id] = el.value;
   }
+  data.callveil_device_id = window._cvDevice || "";
+  data.callveil_secret = window._cvSecret || "";
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 1000);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["sound_enabled","show_subtitles","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
+  for (const id of ["sound_enabled","show_subtitles","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) data[id] = el.checked;
   }
@@ -568,6 +599,26 @@ function setUpdateStatus(text, canInstall, pct) {
   }
 }
 
+document.getElementById("btnCopyPairLink")?.addEventListener("click", () => {
+  const base = (document.getElementById("callveil_url")?.value || "https://callveil.zymore.tech").trim().replace(/\/+$/, "");
+  const link = `${base}/?device=${encodeURIComponent(window._cvDevice || "")}&secret=${encodeURIComponent(window._cvSecret || "")}`;
+  if (bridge && bridge.on_copy_text) bridge.on_copy_text(link);
+  const h = document.getElementById("callveilHint");
+  if (h) h.textContent = "Copied pair link! Open on your phone browser to pair & install.";
+});
+document.getElementById("btnTestCallVeil")?.addEventListener("click", () => {
+  if (bridge && bridge.on_test_callveil) bridge.on_test_callveil("Test ring from Veil Settings");
+  const h = document.getElementById("callveilHint");
+  if (h) h.textContent = "Test ring sent to CallVeil!";
+});
+document.getElementById("btnRegenCallVeil")?.addEventListener("click", () => {
+  const hex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, "0")).join("");
+  const b64u = (n) => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  window._cvDevice = "veil-" + hex(12);
+  window._cvSecret = b64u(24);
+  const cvDevEl = document.getElementById("cvDeviceHint");
+  if (cvDevEl) cvDevEl.textContent = `ID: ${window._cvDevice} (click Save)`;
+});
 document.getElementById("btnClose").addEventListener("click", () => bridge && bridge.on_cancel());
 document.getElementById("btnCancel").addEventListener("click", () => bridge && bridge.on_cancel());
 document.getElementById("btnSave").addEventListener("click", () => bridge && bridge.on_save(JSON.stringify(collect())));

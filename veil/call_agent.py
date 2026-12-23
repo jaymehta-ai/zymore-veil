@@ -64,6 +64,31 @@ def build_pair_url(config: Any) -> str:
     return f"{base}/?device={urllib.parse.quote(dev)}&secret={urllib.parse.quote(sec)}"
 
 
+def synthesize_mp3_bytes(text: str, voice: str = "en-US-AndrewNeural") -> bytes:
+    """Synthesize spoken MP3 bytes for direct CallVeil phone streaming (zero PC speaker playback)."""
+    import re
+
+    clean = re.sub(r"```[\s\S]*?```", " ", str(text or ""))
+    clean = re.sub(r"[`*_#>\[\]()]", " ", clean)
+    clean = " ".join(clean.split()).strip()[:1600]
+    if not clean:
+        return b""
+    try:
+        import edge_tts
+
+        async def _gen() -> bytes:
+            comm = edge_tts.Communicate(clean, voice or "en-US-AndrewNeural")
+            chunks: list[bytes] = []
+            async for chunk in comm.stream():
+                if chunk.get("type") == "audio" and chunk.get("data"):
+                    chunks.append(chunk["data"])
+            return b"".join(chunks)
+
+        return asyncio.run(_gen())
+    except Exception:
+        return b""
+
+
 def decode_audio_to_wav16k(audio_bytes: bytes, mime: str = "") -> bytes:
     """Decode incoming phone WebM/Opus/Ogg/WAV audio into 16 kHz mono PCM16 WAV for Whisper STT."""
     if not audio_bytes:

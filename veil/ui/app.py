@@ -20,7 +20,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .. import __version__
-from ..call_agent import CallVeilClient, ensure_callveil_credentials
+from ..call_agent import CallVeilClient, decode_audio_to_wav16k, ensure_callveil_credentials, synthesize_mp3_bytes
 from ..config import VeilConfig, normalize_display_mode, normalize_permission_mode, save_profile_md
 from ..connectors.antigravity import find_agy_cli
 from ..connectors.claude_cli import find_claude_cli
@@ -270,6 +270,7 @@ class VeilApplication:
         ensure_callveil_credentials(self.config)
         self.callveil = CallVeilClient(
             self.config,
+            on_voice_audio=self._on_callveil_audio,
             on_voice_text=self._on_callveil_text,
             on_call_state=lambda active, info: self._safe_emit(self.bridge.status_text, info),
             on_control=self._on_callveil_control,
@@ -1235,6 +1236,12 @@ class VeilApplication:
         self.settings_win.update_statuses(statuses, displays, windows)
 
     def _apply_saved_settings(self, updated: VeilConfig) -> None:
+        prev_cv = (
+            self.config.callveil_enabled,
+            self.config.callveil_url,
+            self.config.callveil_device_id,
+            self.config.callveil_secret,
+        )
         self.config = updated
         self.config.save()
         self.router.update_config(self.config)
@@ -1249,6 +1256,15 @@ class VeilApplication:
         self._sync_display_access_ui()
         self._sync_workspace_ui()
         self._sync_pty_voice_config()
+        new_cv = (
+            self.config.callveil_enabled,
+            self.config.callveil_url,
+            self.config.callveil_device_id,
+            self.config.callveil_secret,
+        )
+        if new_cv != prev_cv:
+            self.callveil.config = self.config
+            self.callveil.reconnect()
         if self.config.local_voice_enabled:
             self._ensure_local_voice()
 
@@ -1261,12 +1277,70 @@ class VeilApplication:
     def _test_callveil(self, reason: str = "") -> None:
         threading.Thread(target=self.callveil.ring_phone, args=(reason or "Test alert from Veil.",), daemon=True).start()
 
+    def _ensure_callveil_stt(self) -> bool:
+        """Lazily initialize STT for incoming CallVeil phone audio (zero startup overhead)."""
+        if self.stt is not None:
+            return True
+        stt_ok, _ = self._check_stt_available()
+        if not stt_ok:
+            return False
+        import importlib.util
+        from ..voice.stt import SpeechToText
+
+        eff_engine = (self.config.stt_engine or "faster-whisper").strip().lower()
+        if eff_engine == "faster-whisper" and importlib.util.find_spec("faster_whisper") is None:
+            eff_engine = "openai" if self.config.resolve_api_key("openai") else "gemini"
+        self.stt = SpeechToText(
+            engine=eff_engine,
+            model_size=self.config.whisper_model,
+            device=self.config.whisper_device,
+            api_key=self.config.resolve_api_key(eff_engine),
+            agent_name=self.config.effective_wake_word,
+            custom_vocabulary=self.config.custom_vocabulary,
+        )
+        return True
+
+    def _on_callveil_audio(self, raw_audio: bytes, mime: str) -> tuple[str, str, bytes]:
+        """Decode phone WebM/Opus audio -> Whisper STT -> warm CLI -> MP3 audio streamed back to phone."""
+        wav_bytes = decode_audio_to_wav16k(raw_audio, mime)
+        if not wav_bytes or not self._ensure_callveil_stt() or self.stt is None:
+            return "", "", b""
+        user_text = (self.stt.transcribe(wav_bytes) or "").strip()
+        if not user_text:
+            return "", "", b""
+        res = self.router.run_command(user_text, source="CallVeil")
+        reply = (res.reply or "").strip()
+        mp3 = synthesize_mp3_bytes(reply, voice=self.config.tts_voice or "en-US-AndrewNeural") if reply else b""
+        self._safe_emit(self.bridge.status_text, f"CallVeil: {reply[:80]}" if reply else "CallVeil turn complete.")
+        return user_text, reply, mp3
+
     def _on_callveil_text(self, text: str) -> tuple[str, bytes]:
         res = self.router.run_command(text, source="CallVeil")
-        return res.reply, b""
+        reply = (res.reply or "").strip()
+        mp3 = synthesize_mp3_bytes(reply, voice=self.config.tts_voice or "en-US-AndrewNeural") if reply else b""
+        return reply, mp3
 
-    def _on_callveil_control(self, action: str, payload: dict) -> None:
-        self._safe_emit(self.bridge.callveil_control_action, action)
+    def _on_callveil_control(self, msg: dict[str, Any]) -> dict[str, Any]:
+        action = str(msg.get("action") or "").strip()
+        if action in {"cancel_task", "reset_session"}:
+            self._safe_emit(self.bridge.callveil_control_action, action)
+        if "exec_mode" in msg or "share_screen" in msg:
+            em = str(msg.get("exec_mode") or "").strip().lower()
+            if em == "offline" or msg.get("share_screen") is False:
+                self.config.execution_mode = "off"
+            else:
+                self.config.execution_mode = "hybrid"
+            self.config.save()
+        if "permission_mode" in msg:
+            self.config.permission_mode = normalize_permission_mode(str(msg.get("permission_mode") or "auto"))
+            self.config.confirm_risky_actions = self.config.permission_mode != "bypass"
+            self.config.save()
+            self.router.update_config(self.config)
+        if "provider" in msg and str(msg.get("provider") or "").strip():
+            self.config.provider = str(msg.get("provider") or "auto").strip()
+            self.config.save()
+            self.router.update_config(self.config)
+        return self._callveil_pc_state()
 
     def _handle_callveil_control_on_main_thread(self, action: str) -> None:
         if action == "cancel_task":
@@ -1276,7 +1350,9 @@ class VeilApplication:
 
     def _callveil_pc_state(self) -> dict[str, Any]:
         return {
-            "execution_mode": self.config.execution_mode,
+            "share_screen": self.config.display_access_enabled,
+            "exec_mode": "hybrid" if self.config.display_access_enabled else "offline",
+            "provider": self.config.provider,
             "permission_mode": self.config.permission_mode,
             "busy": self._busy,
         }
@@ -1287,12 +1363,17 @@ class VeilApplication:
         evt = threading.Event()
         box = [False]
         self._pending_approval_events.add(evt)
+        cv_req_id = ""
         try:
+            if self.config.away_phone_alerts and self.config.callveil_enabled:
+                cv_req_id = self.callveil.send_approval_request(description, evt, box)
             self._safe_emit(self.bridge.request_approval, description, evt, box)
             evt.wait(timeout=max(1.0, float(timeout)))
             evt.set()
             return False if self._shutting_down else box[0]
         finally:
+            if cv_req_id:
+                self.callveil.clear_approval_request(cv_req_id)
             self._pending_approval_events.discard(evt)
 
     def _handle_annotate_on_main_thread(
