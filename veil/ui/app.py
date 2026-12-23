@@ -26,6 +26,7 @@ from ..connectors.antigravity import find_agy_cli
 from ..connectors.claude_cli import find_claude_cli
 from ..connectors.cli_setup import launch_cli_install_and_login
 from ..connectors.codex import find_codex_command, login_codex_profile
+from ..connectors.pty_voice import HiddenConPTYVoice
 from ..connectors.router import AgentRouter, ExecutionResult
 from ..history import ActivityStore
 from ..plugins import PluginStore
@@ -40,6 +41,7 @@ from ..updater import (
     launch_patch_updater_detached,
 )
 from ..win32.dpi import ensure_dpi_aware
+from .annotate_overlay import AnnotateOverlay, DEFAULT_TTL_MS
 from .approval import ApprovalDialog
 from .bar import FloatingBar
 from .dashboard import DashboardDialog
@@ -78,6 +80,7 @@ class _Bridge(QObject):
     task_finished = Signal(object, str)
     statuses_loaded = Signal(object, object, object)
     request_approval = Signal(str, object, object)
+    request_annotate = Signal(str, object, int, int, object, object)
     meet_heard = Signal(str)
     meet_status = Signal(str, bool)
     meet_answer_ready = Signal(str, str)
@@ -86,6 +89,7 @@ class _Bridge(QObject):
     update_downloaded = Signal(object, str)
     step_event = Signal(object)
     models_loaded = Signal(object)
+    pty_transcript = Signal(str, str)
     callveil_control_action = Signal(str)
 
 
@@ -182,12 +186,20 @@ class VeilApplication:
         self.tts: Any = None
         self.mic: Any = None
         self.loopback: Any = None
-        self._native_voice_proc: subprocess.Popen[Any] | None = None
+        self.pty_voice = HiddenConPTYVoice(
+            on_status=lambda msg: self._safe_emit(self.bridge.status_text, msg),
+            on_approval=self._confirm_from_worker,
+            on_transcript=lambda role, text: self._safe_emit(self.bridge.pty_transcript, role, text),
+        )
         self._meeting_transcribing = False
         self._meet_answering = False
 
         # Core stealth UI surfaces
         self.overlay = StealthOverlay(
+            stealth_enabled=self.config.stealth_capture,
+            monitor_index=self.config.target_monitor,
+        )
+        self.annotate_overlay = AnnotateOverlay(
             stealth_enabled=self.config.stealth_capture,
             monitor_index=self.config.target_monitor,
         )
@@ -265,8 +277,9 @@ class VeilApplication:
                 self._ensure_local_voice()
             if self.config.listen_meeting_audio:
                 self._start_meet_mode()
-            # Warm-spawn active CLI in background & optional CLI-only startup greeting (no Veil TTS)
-            threading.Thread(target=self._startup_warmup_and_greet, daemon=True, name="veil-warmup").start()
+            # Warm-spawn active CLI, hidden ConPTY voice, and live model list in background (no greeting)
+            threading.Thread(target=self._startup_warmup, daemon=True, name="veil-warmup").start()
+            self._refresh_workspace_models()
             if self.config.auto_check_updates:
                 self.check_updates(self.config.update_manifest_url or DEFAULT_UPDATE_MANIFEST_URL, silent_auto=True)
 
@@ -316,21 +329,44 @@ class VeilApplication:
         threading.Thread(target=self.stt.warmup, daemon=True, name="veil-stt-warmup").start()
         return True
 
-    def _startup_warmup_and_greet(self) -> None:
+    def _startup_warmup(self) -> None:
         self.router.warmup()
-        if not self.config.greet_on_start or self.config.start_hidden:
-            return
-        # Verified: agy 1.6.2 headless stream-json emits text only (no programmatic live audio on boot).
-        # Never use Veil local TTS on startup; display a brief calm JARVIS text greeting from the warm CLI.
+        self._prewarm_pty_voice()
+
+    def _prewarm_pty_voice(self) -> None:
+        """Silently pre-warm the hidden ConPTY native voice session at the CLI prompt (zero visible window, no hot mic)."""
         try:
-            name = self.config.display_user_name
-            prompt = f"Greet {name} briefly in one calm JARVIS-style sentence." if name else "Greet the user briefly in one calm JARVIS-style sentence."
-            res = self.router.run_command(prompt, source="Startup", startup_greeting=True)
-            if res.reply:
-                self._safe_emit(self.bridge.status_text, res.reply)
+            pid, argv = self.router.build_voice_cli_argv()
+            if pid in {"antigravity", "codex"} and argv:
+                self.pty_voice.prewarm(pid, argv, cwd=self.config.workspace_dir)
         except Exception:
-            fallback = f"Good to see you, {self.config.display_user_name}." if self.config.display_user_name else "Veil is ready."
-            self._safe_emit(self.bridge.status_text, fallback)
+            pass
+
+    def _sync_pty_voice_config(self) -> None:
+        """Propagate Model/Effort/Permission/Workspace updates to the hidden ConPTY voice runner in background."""
+        def _bg():
+            try:
+                pid, argv = self.router.build_voice_cli_argv()
+                if pid in {"antigravity", "codex"} and argv:
+                    self.pty_voice.reconfigure(pid, argv, cwd=self.config.workspace_dir)
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg, daemon=True, name="veil-conpty-reconf").start()
+
+    def open_debug_terminal(self) -> None:
+        """Optional explicit debug terminal launch (available ONLY inside Settings)."""
+        pid, argv = self.router.build_voice_cli_argv()
+        if argv:
+            subprocess.Popen(
+                argv,
+                shell=False,
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                cwd=self.config.workspace_dir or None,
+            )
+            self.bar.show_reply(f"Opened debug terminal for {pid}.")
+        else:
+            self.bar.show_reply("No supported CLI installed for debug terminal.")
 
     def _start_mcp_bridge(self) -> None:
         try:
@@ -356,7 +392,7 @@ class VeilApplication:
 
     def _handle_mcp_rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Handle authenticated localhost MCP bridge calls without deadlocking or rejecting Veil's own CLI turn."""
-        if not self.config.display_access_enabled and method in {"screenshot", "ui_controls", "desktop_act", "cdp_eval"}:
+        if not self.config.display_access_enabled and method in {"screenshot", "ui_controls", "desktop_act", "cdp_eval", "annotate"}:
             return {"blocked": True, "reason": "Display access is turned off"}
 
         if method == "get_profile":
@@ -390,45 +426,28 @@ class VeilApplication:
             }
 
         if method == "desktop_act":
-            from ..connectors.base import AgentAction
+            from ..mcp_server import _normalize_desktop_steps
 
-            steps = params.get("steps") or []
-            default_space = str(params.get("coord_space") or "pixel")
-            deadline_ts = float(params.get("_deadline_ts") or 0.0)
-            results: list[dict[str, Any]] = []
-            for raw in steps:
-                if not self.config.display_access_enabled:
-                    return {"blocked": True, "reason": "Display access is turned off", "executed": results}
-                if deadline_ts and time.time() > deadline_ts:
-                    raise RuntimeError("MCP desktop_act deadline expired; aborted remaining steps.")
-                act = AgentAction(
-                    action=str(raw.get("action") or ""),
-                    x=raw.get("x"),
-                    y=raw.get("y"),
-                    coord_space=str(raw.get("coord_space") or default_space),
-                    text=str(raw.get("text") or ""),
-                    shortcut=str(raw.get("shortcut") or ""),
-                    target=str(raw.get("target") or ""),
-                    delta=int(raw.get("delta") or 0),
-                    risky=bool(raw.get("risky", False)),
-                    reason=str(raw.get("reason") or ""),
-                )
-                if self.router._needs_confirmation(act):
-                    desc = act.reason or f"{act.action} {act.target or act.text}".strip()
-                    wait_lim = min(120.0, max(1.0, deadline_ts - time.time())) if deadline_ts else 120.0
-                    if not self._confirm_from_worker(desc, timeout=wait_lim):
-                        return {"cancelled": True, "executed": results}
-                step_res = self.router.execute_verified_action(act)
-                results.append(step_res)
-                if step_res.get("blocked") or not step_res.get("ok", True):
-                    break
-            _, fg_title = self.router.uia.foreground_info()
-            return {
-                "ok": all(r.get("ok", True) for r in results),
-                "executed": results,
-                "foreground_window": fg_title,
-                "focused_element": self.router.uia.focused_element_info(),
-            }
+            steps = _normalize_desktop_steps(params)
+            return self.router.execute_batch_actions(
+                steps,
+                coord_space=str(params.get("coord_space") or "pixel"),
+                return_frame=bool(params.get("return_frame", True)),
+                frame_mode=str(params.get("frame_mode") or "full"),
+                deadline_ts=float(params.get("_deadline_ts") or 0.0),
+                confirm_fn=lambda desc: self._confirm_from_worker(desc, timeout=120.0),
+            )
+
+        if method == "annotate":
+            op = str(params.get("operation") or "draw").strip().lower()
+            shapes = params.get("shapes") or []
+            ttl_ms = int(params.get("ttl_ms") if params.get("ttl_ms") is not None else DEFAULT_TTL_MS)
+            mon = int(params.get("monitor") or self.config.target_monitor or 1)
+            evt = threading.Event()
+            box: list[dict[str, Any]] = [{}]
+            self._safe_emit(self.bridge.request_annotate, op, shapes, ttl_ms, mon, evt, box)
+            evt.wait(timeout=5.0)
+            return box[0] or {"ok": False, "error": "Annotation overlay timed out."}
 
         if method == "cdp_eval":
             act = str(params.get("action") or "dom").lower()
@@ -463,6 +482,8 @@ class VeilApplication:
         self.bar.toggle_meeting_audio.connect(self.toggle_meeting_audio)
         self.bar.toggle_stealth.connect(self.toggle_stealth)
         self.bar.toggle_display_access.connect(self.toggle_display_access)
+        self.bar.model_changed.connect(self._on_workspace_model_changed)
+        self.bar.effort_changed.connect(self._on_workspace_effort_changed)
         self.bar.open_dashboard.connect(self.open_dashboard)
         self.bar.open_settings.connect(self.open_settings)
         self.bar.hide_to_background.connect(self.hide_bar)
@@ -498,6 +519,7 @@ class VeilApplication:
         self.meet_win.quit_requested.connect(self.quit_completely)
 
         self.settings_win.saved.connect(self._apply_saved_settings)
+        self.settings_win.open_debug_terminal.connect(self.open_debug_terminal)
         self.settings_win.test_callveil.connect(self._test_callveil)
         self.settings_win.login_codex.connect(self._login_codex_profile)
         self.settings_win.check_updates.connect(lambda url: self.check_updates(manifest_url=url, silent_auto=False))
@@ -512,6 +534,7 @@ class VeilApplication:
         self.bridge.task_finished.connect(self._on_task_finished)
         self.bridge.statuses_loaded.connect(self._on_statuses_loaded)
         self.bridge.request_approval.connect(self._show_approval_dialog)
+        self.bridge.request_annotate.connect(self._handle_annotate_on_main_thread)
         self.bridge.meet_heard.connect(self.meet_win.set_heard)
         self.bridge.meet_status.connect(self.meet_win.set_status)
         self.bridge.meet_answer_ready.connect(self.meet_win.show_answer)
@@ -519,7 +542,8 @@ class VeilApplication:
         self.bridge.update_progress.connect(self._on_update_progress)
         self.bridge.update_downloaded.connect(self._on_update_downloaded)
         self.bridge.step_event.connect(self.dashboard.on_step_event)
-        self.bridge.models_loaded.connect(self.dashboard.set_discovered_models)
+        self.bridge.models_loaded.connect(self._on_models_loaded)
+        self.bridge.pty_transcript.connect(self._on_pty_transcript)
         self.bridge.callveil_control_action.connect(self._handle_callveil_control_on_main_thread)
 
     def _setup_tray(self) -> None:
@@ -579,7 +603,7 @@ class VeilApplication:
     def toggle_stealth(self) -> None:
         self.config.stealth_capture = not self.config.stealth_capture
         self.config.save()
-        for win in (self.bar, self.dashboard, self.overlay, self.meet_win):
+        for win in (self.bar, self.dashboard, self.overlay, self.annotate_overlay, self.meet_win):
             win.set_stealth(self.config.stealth_capture)
         self.bar.show_reply("Meeting stealth ON." if self.config.stealth_capture else "Meeting stealth OFF.")
 
@@ -591,6 +615,7 @@ class VeilApplication:
         if new_mode == "off":
             self.router.cancel_active()
             self.overlay.hide()
+            self.annotate_overlay.clear()
         self._sync_display_access_ui()
         self._sync_workspace_ui()
         self.bar.show_reply("Display Access ON (Hybrid)." if new_mode == "hybrid" else "Display Access OFF (Hard Blocked).")
@@ -614,6 +639,30 @@ class VeilApplication:
         self.dashboard.set_context_state(self.config)
         self.dashboard.set_workspace_state(self.config.workspace_dir, self.config.recent_workspaces)
         self.dashboard.set_threads(self.router.conversations.list_conversations(), self.router.active_conversation_id)
+        self.dashboard.set_thread_messages(list(self.router.history), self.router.active_conversation_id)
+        self.bar.set_model_state(self.config.provider, self.config.model, self.config.thinking_effort)
+
+    def _on_pty_transcript(self, role: str, text: str) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            return
+        if not self.router.active_conversation_id:
+            self.router.active_conversation_id = self.router.conversations.create_conversation(
+                provider=self.config.provider, title=clean[:52]
+            )
+        self.router.conversations.append_turn(
+            self.router.active_conversation_id,
+            role,
+            clean,
+            provider=self.config.provider,
+            redact=self.config.redact_pii_in_history,
+        )
+        self.router.history.append({"role": role, "content": clean})
+        self._sync_workspace_ui()
+
+    def _on_models_loaded(self, models) -> None:
+        self.dashboard.set_discovered_models(models)
+        self.bar.set_discovered_models(models)
 
     def open_dashboard(self) -> None:
         self.dashboard.show()
@@ -631,17 +680,11 @@ class VeilApplication:
         threading.Thread(target=_bg, daemon=True).start()
 
     def toggle_voice(self) -> None:
-        """Toggle live voice ON/OFF cleanly (native CLI voice first; Veil local voice only if opted in)."""
-        # Click again while active -> stop cleanly
-        if self._native_voice_proc is not None and self._native_voice_proc.poll() is None:
-            try:
-                self._native_voice_proc.terminate()
-            except Exception:
-                pass
-            self._native_voice_proc = None
+        """Toggle live voice ON/OFF inside the hidden ConPTY (zero visible terminal windows)."""
+        if self.pty_voice.is_live:
             self.bar.set_mic_active(False)
             self.bar.set_listening(False)
-            self.bar.show_reply("Voice session stopped.")
+            threading.Thread(target=self.pty_voice.stop_live_voice, daemon=True, name="veil-voice-stop").start()
             return
         if self.mic is not None and self.mic.is_running:
             self.mic.stop()
@@ -657,33 +700,29 @@ class VeilApplication:
         mode, notice = route_voice_backend(prov_id, self.config.voice_backend, self.config.local_voice_enabled)
 
         if mode == "cli_native":
-            new_console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-            if prov_id == "antigravity":
-                agy = find_agy_cli()
-                if agy:
-                    self._native_voice_proc = subprocess.Popen(
-                        [agy],
-                        shell=False,
-                        creationflags=new_console,
-                        cwd=self.config.workspace_dir or None,
+            pid, argv = self.router.build_voice_cli_argv()
+            if argv:
+                self.bar.set_mic_active(True)
+                self.bar.set_listening(True)
+                self.bar.show_reply("Connecting live voice…")
+
+                def _start_conpty():
+                    res = self.pty_voice.start_live_voice(
+                        pid,
+                        argv,
+                        cwd=self.config.workspace_dir,
+                        user_name=self.config.display_user_name,
                     )
-                    self.bar.set_mic_active(True)
-                    self.bar.set_listening(True)
-                    self.bar.show_reply("Antigravity opened — press F6 or run /voice live. Click pill again to stop.")
-                    return
-            elif prov_id == "codex":
-                codex = find_codex_command(self.config.codex_command_override)
-                if codex:
-                    self._native_voice_proc = subprocess.Popen(
-                        list(codex),
-                        shell=False,
-                        creationflags=new_console,
-                        cwd=self.config.workspace_dir or None,
-                    )
-                    self.bar.set_mic_active(True)
-                    self.bar.set_listening(True)
-                    self.bar.show_reply("Codex opened — press F8 or run /voice. Click pill again to stop.")
-                    return
+                    if not res.get("ok"):
+                        self._safe_emit(
+                            self.bridge.status_text,
+                            f"{res.get('error', 'Live voice failed')}. Opt into Local Voice in Settings if needed.",
+                        )
+                        self.bar.set_mic_active(False)
+                        self.bar.set_listening(False)
+
+                threading.Thread(target=_start_conpty, daemon=True, name="veil-voice-start").start()
+                return
             if self.config.local_voice_enabled:
                 mode = "veil_local"
                 notice = "Native CLI voice unavailable; switching to Veil local voice."
@@ -849,6 +888,7 @@ class VeilApplication:
 
     def cancel_active_task(self) -> None:
         self.router.cancel_active()
+        self.annotate_overlay.clear()
         self._busy = False
         self.bar.set_thinking(False, "")
         self.dashboard.set_busy(False, "")
@@ -882,17 +922,21 @@ class VeilApplication:
         self.config.save()
         self.router.update_config(self.config)
         self._sync_workspace_ui()
+        self._sync_pty_voice_config()
 
     def _on_workspace_effort_changed(self, effort: str) -> None:
-        self.config.thinking_effort = effort
+        self.config.thinking_effort = (effort or "low").strip().lower()
         self.config.save()
         self.router.update_config(self.config)
+        self._sync_workspace_ui()
+        self._sync_pty_voice_config()
 
     def _on_workspace_permission_changed(self, mode: str) -> None:
         self.config.permission_mode = normalize_permission_mode(mode)
         self.config.save()
         self.router.update_config(self.config)
         self._sync_workspace_ui()
+        self._sync_pty_voice_config()
 
     def _on_workspace_style_cycled(self) -> None:
         order = ("obsidian", "paper", "midnight", "contrast")
@@ -925,6 +969,7 @@ class VeilApplication:
         self.config.save()
         self.router.update_config(self.config)
         self._sync_workspace_ui()
+        self._sync_pty_voice_config()
 
     def _on_dashboard_resized(self, w: int, h: int) -> None:
         self.config.dashboard_width = max(640, int(w))
@@ -954,6 +999,7 @@ class VeilApplication:
         self.router.update_config(self.config)
         self._sync_display_access_ui()
         self._sync_workspace_ui()
+        self._sync_pty_voice_config()
         if self.config.local_voice_enabled:
             self._ensure_local_voice()
 
@@ -999,6 +1045,20 @@ class VeilApplication:
             return False if self._shutting_down else box[0]
         finally:
             self._pending_approval_events.discard(evt)
+
+    def _handle_annotate_on_main_thread(
+        self, op: str, shapes: Any, ttl_ms: int, mon: int, evt: threading.Event, box: list[dict[str, Any]]
+    ) -> None:
+        try:
+            if op == "clear":
+                self.annotate_overlay.clear()
+                box[0] = {"ok": True, "cleared": True}
+            else:
+                box[0] = self.annotate_overlay.draw_annotations(shapes, ttl_ms=ttl_ms, monitor_index=mon)
+        except Exception as exc:
+            box[0] = {"ok": False, "error": str(exc)}
+        finally:
+            evt.set()
 
     def _show_approval_dialog(self, description: str, evt: threading.Event, box: list[bool]) -> None:
         if evt.is_set():
@@ -1079,12 +1139,14 @@ class VeilApplication:
             evt.set()
         if self._mcp_bridge is not None:
             self._mcp_bridge.stop()
-        if self._native_voice_proc is not None and self._native_voice_proc.poll() is None:
-            try:
-                self._native_voice_proc.terminate()
-            except Exception:
-                pass
-            self._native_voice_proc = None
+        try:
+            self.annotate_overlay.clear()
+        except Exception:
+            pass
+        try:
+            self.pty_voice.close()
+        except Exception:
+            pass
         if self.mic is not None:
             try:
                 self.mic.stop()

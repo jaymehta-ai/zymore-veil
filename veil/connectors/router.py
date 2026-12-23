@@ -17,7 +17,7 @@ from ..win32.cdp import CDPClient
 from ..win32.input import Win32Input
 from ..win32.screen import ScreenCapture, ScreenShot, format_display_spec
 from ..win32.uia import UIAControl, WindowsUIA
-from .antigravity import AntigravityConnector, list_agy_models
+from .antigravity import AntigravityConnector, find_agy_cli, list_agy_models
 from .base import (
     AgentAction,
     ProviderStatus,
@@ -26,8 +26,9 @@ from .base import (
     format_controls_context,
 )
 from .claude_cli import ClaudeCLIConnector
-from .codex import CodexConnector
+from .codex import CodexConnector, find_codex_command
 from .local_commands import BROWSER_NAMES, DESKTOP_FIRST_APPS, match_local_command, resolve_web_url
+from .model_catalog import fetch_codex_catalog, resolve_codex_model_and_effort
 from .openai_compat import OpenAICompatConnector
 from .opencode_cli import OpenCodeCLIConnector, list_opencode_models
 
@@ -44,11 +45,41 @@ GUI_ACTIONS = frozenset(
         "move",
         "type",
         "press",
+        "hotkey",
         "scroll",
         "click_control",
         "click_number",
     }
 )
+MAX_BATCH_STEPS = 6
+
+
+def _get_cursor_pos() -> tuple[int, int] | None:
+    import ctypes
+    from ctypes import wintypes
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return None
+    try:
+        pt = wintypes.POINT()
+        if windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return int(pt.x), int(pt.y)
+    except Exception:
+        pass
+    return None
+
+
+def _is_escape_pressed() -> bool:
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    try:
+        return bool(windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
+    except Exception:
+        return False
 
 
 @dataclass
@@ -197,6 +228,7 @@ class AgentRouter:
             self._claude = ClaudeCLIConnector(
                 model=self.config.model,
                 permission_mode=self.config.permission_mode,
+                effort=self.config.thinking_effort,
                 workspace_dir=self.config.workspace_dir,
             )
         return self._claude
@@ -246,17 +278,70 @@ class AgentRouter:
     def discover_available_models(self, force_refresh: bool = False) -> list[dict[str, Any]]:
         models: list[dict[str, Any]] = []
         models.extend(list_agy_models(force_refresh=force_refresh))
+        _, _, cmd_override = self.config.resolve_codex_target()
+        models.extend(fetch_codex_catalog(find_codex_command(cmd_override), force_refresh=force_refresh))
         models.extend(list_opencode_models(force_refresh=force_refresh))
         for st in self.all_provider_statuses():
             if not st.available:
                 continue
-            if st.id == "codex":
-                models.append({"provider": "codex", "model": "", "title": "Codex CLI (default)", "sub": st.detail, "available": True})
-            elif st.id == "claude_cli":
-                models.append({"provider": "claude_cli", "model": "", "title": "Claude Code CLI (default)", "sub": st.detail, "available": True})
+            if st.id == "claude_cli":
+                models.append(
+                    {
+                        "provider": "claude_cli",
+                        "model": self.config.model if self.config.provider == "claude_cli" else "",
+                        "title": "Claude Code CLI",
+                        "sub": st.detail,
+                        "available": True,
+                        "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+                        "supports_effort": True,
+                    }
+                )
             elif st.id in {"gemini", "openai", "openrouter", "ollama"}:
-                models.append({"provider": st.id, "model": self.config.ollama_model if st.id == "ollama" else "", "title": st.name, "sub": st.detail, "available": True})
+                models.append(
+                    {
+                        "provider": st.id,
+                        "model": self.config.ollama_model if st.id == "ollama" else "",
+                        "title": st.name,
+                        "sub": st.detail,
+                        "available": True,
+                        "supported_efforts": [],
+                        "supports_effort": False,
+                    }
+                )
         return models
+
+    def build_voice_cli_argv(self) -> tuple[str, list[str]]:
+        """Build exact interactive CLI argv for hidden ConPTY voice using the same model/effort/permission flags."""
+        try:
+            prov = self.select_provider()
+            pid = prov.id
+        except Exception:
+            pid = (self.config.provider or "antigravity").strip().lower()
+
+        if pid == "antigravity":
+            cli = find_agy_cli()
+            if not cli:
+                return pid, []
+            agy = self._get_antigravity()
+            return pid, [cli, *agy._build_flags()]
+
+        if pid == "codex":
+            _, _, cmd_override = self.config.resolve_codex_target()
+            base = find_codex_command(cmd_override)
+            if not base:
+                return pid, []
+            from ..config import resolve_cli_permission_flags
+
+            cat = fetch_codex_catalog(base, force_refresh=False)
+            res_model, res_eff = resolve_codex_model_and_effort(self.config.model, self.config.thinking_effort, catalog=cat)
+            args = [*base, *resolve_cli_permission_flags("codex", self.config.permission_mode)]
+            if res_model:
+                args.extend(["-m", res_model])
+            if res_eff:
+                args.extend(["-c", f"model_reasoning_effort={res_eff}"])
+            return pid, args
+
+        return pid, []
 
     def select_provider(self):
         pref = (self.config.provider or "auto").strip().lower()
@@ -285,8 +370,9 @@ class AgentRouter:
     def _inspect_controls(self, max_ctrl: int = 40, timeout_sec: float = 0.45) -> tuple[str, list[UIAControl]]:
         return self.uia.list_controls(max_controls=max_ctrl, timeout_sec=timeout_sec, preferred_hwnd=self._preferred_hwnd)
 
-    def _needs_confirmation(self, act: AgentAction) -> bool:
-        if self.confirm_callback is None:
+    def _needs_confirmation(self, act: AgentAction, *, has_confirm: bool | None = None) -> bool:
+        cb_avail = (self.confirm_callback is not None) if has_confirm is None else bool(has_confirm)
+        if not cb_avail:
             return False
         perm = normalize_permission_mode(self.config.permission_mode)
         if perm == "bypass":
@@ -330,7 +416,7 @@ class AgentRouter:
         except Exception:
             pass
 
-    def run_command(self, text: str, source: str = "Text", *, startup_greeting: bool = False) -> ExecutionResult:
+    def run_command(self, text: str, source: str = "Text") -> ExecutionResult:
         """Execute a user prompt via narrow local UI trigger, direct native CLI pass-through, or REST fallback."""
         self._cancel_requested = False
         cmd_text = (text or "").strip()
@@ -338,30 +424,29 @@ class AgentRouter:
             return ExecutionResult(reply="")
 
         # 1. Explicit /slash commands and unmistakable short UI triggers only
-        if not startup_greeting:
-            local = match_local_command(cmd_text, active_window=self._active_title(), last_browser=self._last_browser)
-            if local.handled:
-                if local.ui_command == "show_numbers":
-                    if not self.config.display_access_enabled:
-                        return ExecutionResult(reply="Display access is turned off.")
-                    _, ctrls = self._inspect_controls(max_ctrl=30)
-                    self._last_numbered_controls = ctrls
-                    self._last_numbered_ts = time.monotonic()
-                    return ExecutionResult(reply=local.reply, ui_command=local.ui_command, overlay_controls=ctrls)
-                if local.actions:
-                    for act in local.actions:
-                        res = self.execute_verified_action(act)
-                        if res.get("blocked"):
-                            return ExecutionResult(reply=str(res.get("reason") or "Display access is turned off."))
-                return ExecutionResult(reply=local.reply, ui_command=local.ui_command)
+        local = match_local_command(cmd_text, active_window=self._active_title(), last_browser=self._last_browser)
+        if local.handled:
+            if local.ui_command == "show_numbers":
+                if not self.config.display_access_enabled:
+                    return ExecutionResult(reply="Display access is turned off.")
+                _, ctrls = self._inspect_controls(max_ctrl=30)
+                self._last_numbered_controls = ctrls
+                self._last_numbered_ts = time.monotonic()
+                return ExecutionResult(reply=local.reply, ui_command=local.ui_command, overlay_controls=ctrls)
+            if local.actions:
+                for act in local.actions:
+                    res = self.execute_verified_action(act)
+                    if res.get("blocked"):
+                        return ExecutionResult(reply=str(res.get("reason") or "Display access is turned off."))
+            return ExecutionResult(reply=local.reply, ui_command=local.ui_command)
 
         # 2. Route to selected provider
         prov = self.select_provider()
         if getattr(prov, "is_native_cli", False):
-            return self._run_native_cli(prov, cmd_text, source=source, startup_greeting=startup_greeting)
+            return self._run_native_cli(prov, cmd_text, source=source)
         return self._run_rest_provider(prov, cmd_text, source=source)
 
-    def _run_native_cli(self, provider, cmd_text: str, *, source: str, startup_greeting: bool = False) -> ExecutionResult:
+    def _run_native_cli(self, provider, cmd_text: str, *, source: str) -> ExecutionResult:
         """Transparent pass-through to the active CLI's warm session (zero forced screenshots or retry loops)."""
         self._task_seq += 1
         task_id = f"task-{self._task_seq}"
@@ -385,7 +470,6 @@ class AgentRouter:
                 display_mode=normalize_display_mode(self.config.execution_mode),
                 agent_name=self.config.agent_name,
                 user_name=self.config.display_user_name,
-                startup_greeting=startup_greeting,
             )
             prefix_parts.append(hdr)
             self._session_header_sent_for.add(session_key)
@@ -422,24 +506,23 @@ class AgentRouter:
         }
         self._log_perf(perf)
 
-        if not startup_greeting:
-            self.conversations.append_turn(
-                conv_id, "user", cmd_text, provider=provider.id, redact=self.config.redact_pii_in_history
+        self.conversations.append_turn(
+            conv_id, "user", cmd_text, provider=provider.id, redact=self.config.redact_pii_in_history
+        )
+        self.conversations.append_turn(
+            conv_id, "assistant", reply, provider=provider.id, redact=self.config.redact_pii_in_history
+        )
+        self.history.append({"role": "user", "content": cmd_text})
+        self.history.append({"role": "assistant", "content": reply})
+        if self.activity_store is not None:
+            self.activity_store.add(
+                source,
+                provider.name,
+                cmd_text,
+                reply,
+                redact=self.config.redact_pii_in_history,
+                save_screenshot=False,
             )
-            self.conversations.append_turn(
-                conv_id, "assistant", reply, provider=provider.id, redact=self.config.redact_pii_in_history
-            )
-            self.history.append({"role": "user", "content": cmd_text})
-            self.history.append({"role": "assistant", "content": reply})
-            if self.activity_store is not None:
-                self.activity_store.add(
-                    source,
-                    provider.name,
-                    cmd_text,
-                    reply,
-                    redact=self.config.redact_pii_in_history,
-                    save_screenshot=False,
-                )
 
         notice = str(getattr(provider, "last_notice", "") or "")
         self._emit_step(task_id, title, "done", reply[:120] or "Done.", started)
@@ -590,6 +673,11 @@ class AgentRouter:
             time.sleep(0.45)
             return "Waited 450ms."
 
+        if kind == "wait_ms":
+            ms = max(10, min(5000, int(act.delta or 250)))
+            time.sleep(ms / 1000.0)
+            return f"Waited {ms}ms."
+
         if kind == "open_in_browser" and act.target:
             url = resolve_web_url(act.target) or act.target
             if self.config.allow_internal_browser and self.internal_browser is not None and self.internal_browser.isVisible():
@@ -627,7 +715,7 @@ class AgentRouter:
             self.input.type_text(act.text)
             return f"Typed {len(act.text)} chars."
 
-        if kind == "press" and (act.shortcut or act.text):
+        if kind in {"press", "hotkey"} and (act.shortcut or act.text):
             chord = act.shortcut or act.text
             if self._preferred_hwnd:
                 self.input.focus_window(self._preferred_hwnd)
@@ -674,8 +762,144 @@ class AgentRouter:
 
         raise ValueError(f"Unsupported or incomplete action: {kind!r}")
 
+    def execute_batch_actions(
+        self,
+        raw_steps: list[dict[str, Any]],
+        *,
+        coord_space: str = "pixel",
+        return_frame: bool = True,
+        frame_mode: str = "full",
+        deadline_ts: float = 0.0,
+        confirm_fn: Callable[[str], bool] | None = None,
+        mouse_abort_px: int = 90,
+        settle_min_ms: int = 120,
+        settle_stable_ms: int = 180,
+        settle_max_ms: int = 1400,
+    ) -> dict[str, Any]:
+        """Execute 1..6 desktop actions with kill-switch safety, local settle detection, and optional inline fresh frame."""
+        if not self.config.display_access_enabled:
+            return {"ok": False, "blocked": True, "reason": "Display access is turned off", "executed": []}
+
+        steps = list(raw_steps or [])[:MAX_BATCH_STEPS]
+        if not steps:
+            return {"ok": False, "error": "No actions provided.", "executed": []}
+
+        mon_idx = int(self.config.target_monitor or 1)
+        before_frame = None
+        try:
+            before_frame, _, _ = self.screen.grab_array(monitor_index=mon_idx)
+        except Exception:
+            before_frame = None
+
+        executed: list[dict[str, Any]] = []
+        aborted_reason = ""
+        last_veil_cursor = _get_cursor_pos()
+        esc_taps = 0
+        esc_was_down = False
+        eff_confirm = confirm_fn or self.confirm_callback
+
+        for idx, raw in enumerate(steps):
+            if not self.config.display_access_enabled:
+                aborted_reason = "Display access is turned off"
+                return {"ok": False, "blocked": True, "reason": aborted_reason, "executed": executed}
+            if self._cancel_requested:
+                aborted_reason = "Cancelled by user"
+                break
+            if deadline_ts and time.time() > deadline_ts:
+                aborted_reason = "Batch deadline expired"
+                break
+
+            # Instant kill switch: double-Esc or physical mouse move between steps
+            if idx > 0 and self.config.hardware_override_pause:
+                esc_down = _is_escape_pressed()
+                if esc_down and not esc_was_down:
+                    esc_taps += 1
+                esc_was_down = esc_down
+                if esc_taps >= 2:
+                    aborted_reason = "Aborted by double-Esc kill switch"
+                    break
+                now_cur = _get_cursor_pos()
+                if now_cur is not None and last_veil_cursor is not None:
+                    if abs(now_cur[0] - last_veil_cursor[0]) > mouse_abort_px or abs(now_cur[1] - last_veil_cursor[1]) > mouse_abort_px:
+                        aborted_reason = "Aborted by physical mouse movement"
+                        break
+
+            act_name = str(raw.get("action") or "").strip().lower()
+            act = AgentAction(
+                action=act_name,
+                x=raw.get("x"),
+                y=raw.get("y"),
+                coord_space=str(raw.get("coord_space") or coord_space),
+                text=str(raw.get("text") or ""),
+                shortcut=str(raw.get("shortcut") or raw.get("keys") or ""),
+                target=str(raw.get("target") or ""),
+                delta=int(raw.get("ms") or raw.get("wait_ms") or raw.get("delta") or 0),
+                risky=bool(raw.get("risky", False)),
+                reason=str(raw.get("reason") or ""),
+            )
+            if self._needs_confirmation(act, has_confirm=(eff_confirm is not None)) and eff_confirm is not None:
+                desc = act.reason or f"{act.action} {act.target or act.text or act.shortcut}".strip()
+                if not eff_confirm(desc):
+                    aborted_reason = "Action cancelled by user"
+                    break
+
+            step_res = self.execute_verified_action(act)
+            executed.append(step_res)
+            last_veil_cursor = _get_cursor_pos()
+
+            if step_res.get("blocked"):
+                return {"ok": False, "blocked": True, "reason": str(step_res.get("reason") or "Display access is turned off"), "executed": executed}
+            if not step_res.get("ok", True) or int(step_res.get("win32_error") or 0) != 0:
+                aborted_reason = str(step_res.get("message") or "Step failed")
+                break
+
+        # Local settle + changed_bbox detection (zero LLM tokens)
+        settle_info = self.screen.wait_for_settle(
+            before_frame=before_frame,
+            monitor_index=mon_idx,
+            min_wait_ms=settle_min_ms,
+            stable_ms=settle_stable_ms,
+            max_wait_ms=settle_max_ms,
+        )
+        shot = settle_info["shot"]
+        changed_bbox = settle_info["changed_bbox"]
+        _, fg_title = self.uia.foreground_info()
+        focused = self.uia.focused_element_info()
+
+        result: dict[str, Any] = {
+            "ok": (not aborted_reason) and all(r.get("ok", True) for r in executed),
+            "executed": executed,
+            "foreground_window": fg_title,
+            "focused_element": focused,
+            "settled": bool(settle_info["settled"]),
+            "settle_ms": float(settle_info["settle_ms"]),
+            "changed_bbox": changed_bbox,
+        }
+        if aborted_reason:
+            result["aborted_reason"] = aborted_reason
+
+        fmode = (frame_mode or "full").strip().lower()
+        if return_frame and fmode != "none" and shot is not None:
+            out_shot = shot
+            if fmode == "changed_crop" and changed_bbox is not None:
+                out_shot = shot.crop_pixel_rect(changed_bbox, pad=48)
+            result["image_b64"] = out_shot.jpeg_base64
+            result["monitor"] = out_shot.monitor_index
+            result["width"] = out_shot.width
+            result["height"] = out_shot.height
+            result["origin"] = [out_shot.left, out_shot.top]
+            result["dpi_scale_pct"] = out_shot.dpi_scale_pct
+            result["coord_space"] = "pixel"
+            result["backend"] = out_shot.backend
+            result["frame_mode"] = fmode
+        return result
+
     def close(self) -> None:
         self.reset_session()
+        try:
+            self.screen.close()
+        except Exception:
+            pass
         for conn in (self._antigravity, self._codex, self._claude, self._opencode):
             if conn is not None:
                 conn.close()

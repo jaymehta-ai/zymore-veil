@@ -11,13 +11,14 @@ from veil.mcp_installer import register_veil_mcp
 from veil.mcp_server import TOOLS, handle_rpc_request
 
 
-def test_mcp_exposes_exact_six_raw_tools_no_memory():
+def test_mcp_exposes_exact_seven_raw_tools_no_memory():
     names = [t["name"] for t in TOOLS]
     assert names == [
         "veil_screenshot",
         "veil_ui_controls",
         "veil_desktop_act",
         "veil_cdp_eval",
+        "veil_annotate",
         "veil_get_profile",
         "veil_call_user",
     ]
@@ -34,8 +35,12 @@ def test_display_access_off_hard_blocks_in_bridge(tmp_path):
     )
     bridge.start()
     try:
-        for tool in ("veil_screenshot", "veil_ui_controls", "veil_desktop_act", "veil_cdp_eval"):
-            args = {"steps": [{"action": "wait"}]} if tool == "veil_desktop_act" else {"action": "dom"}
+        for tool in ("veil_screenshot", "veil_ui_controls", "veil_desktop_act", "veil_cdp_eval", "veil_annotate"):
+            args = (
+                {"operation": "draw", "shapes": [{"type": "dot", "x": 10, "y": 10}]}
+                if tool == "veil_annotate"
+                else ({"steps": [{"action": "wait"}]} if tool == "veil_desktop_act" else {"action": "dom"})
+            )
             resp = handle_rpc_request(
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}},
                 bridge_file=bf,

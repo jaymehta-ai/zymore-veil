@@ -20,6 +20,8 @@ hiddenimports = [
     "PySide6.QtNetwork",
     "comtypes.stream",
     "pyaudiowpatch",
+    "winpty",
+    "dxcam",
     "faster_whisper",
     "kokoro_onnx",
     "edge_tts",

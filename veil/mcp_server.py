@@ -1,7 +1,7 @@
 """Built-in Veil MCP stdio server (`Veil --mcp` / `python -m veil --mcp`).
 
-Zero Qt, Whisper, CUDA, or GUI imports. Stdout is strictly JSON-RPC 2.0; any diagnostics go to stderr.
-Exposes 6 raw desktop/profile/phone tools and enforces the Display Access kill switch in code.
+Zero Qt, Whisper, CUDA, or GUI imports. Stdout is strictly JSON-RPC 2.0; diagnostics go to stderr.
+Exposes 7 raw desktop/annotation/profile/phone tools and enforces Display Access == off in code.
 """
 
 from __future__ import annotations
@@ -19,14 +19,16 @@ from . import __version__
 from .config import VeilConfig, default_config_dir
 
 PROTOCOL_VERSION = "2024-11-05"
-DISPLAY_TOOLS = frozenset({"veil_screenshot", "veil_ui_controls", "veil_desktop_act", "veil_cdp_eval"})
+DISPLAY_TOOLS = frozenset(
+    {"veil_screenshot", "veil_ui_controls", "veil_desktop_act", "veil_cdp_eval", "veil_annotate"}
+)
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "veil_screenshot",
         "description": (
             "Capture the user's current Windows screen at native full resolution (Veil stealth-hidden). "
-            "Returns monitor origin, physical dimensions, and DPI scale so pixel coordinates align 1:1."
+            "Returns monitor origin, physical dimensions, DPI scale, and backend so pixel coordinates align 1:1."
         ),
         "inputSchema": {
             "type": "object",
@@ -51,21 +53,28 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "veil_desktop_act",
         "description": (
-            "Execute desktop/browser actions (open, open_in_browser, click, double_click, right_click, move, "
-            "click_control, type, press, scroll, wait). Defaults to native physical pixel coordinates "
-            "(pass coord_space='norm' only for 0..1000). Returns verified post-action foreground window, "
-            "focused element, and any Win32 error."
+            "Execute a single action or short batch (`actions`/`steps`, max 6: open, open_in_browser, click, "
+            "double_click, right_click, move, click_control, type, press, hotkey, scroll, wait_ms). "
+            "Waits locally for UI settle and returns foreground window, focused element, changed_bbox, "
+            "and a fresh native-resolution screenshot in the same response."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "coord_space": {
-                    "type": "string",
-                    "enum": ["pixel", "absolute", "norm"],
-                    "description": "Coordinate system for x/y (default 'pixel' = native image pixels).",
-                },
-                "steps": {
+                "action": {"type": "string", "description": "Single-action shorthand (optional if actions/steps provided)."},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "target": {"type": "string"},
+                "text": {"type": "string"},
+                "shortcut": {"type": "string"},
+                "delta": {"type": "integer"},
+                "ms": {"type": "integer"},
+                "coord_space": {"type": "string", "enum": ["pixel", "absolute", "norm"]},
+                "return_frame": {"type": "boolean", "description": "Attach fresh post-settle frame (default true)."},
+                "frame_mode": {"type": "string", "enum": ["full", "changed_crop", "none"]},
+                "actions": {
                     "type": "array",
+                    "maxItems": 6,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -77,14 +86,19 @@ TOOLS: list[dict[str, Any]] = [
                             "y": {"type": "number"},
                             "coord_space": {"type": "string", "enum": ["pixel", "absolute", "norm"]},
                             "delta": {"type": "integer"},
+                            "ms": {"type": "integer"},
                             "risky": {"type": "boolean"},
                             "reason": {"type": "string"},
                         },
                         "required": ["action"],
                     },
                 },
+                "steps": {
+                    "type": "array",
+                    "maxItems": 6,
+                    "items": {"type": "object"},
+                },
             },
-            "required": ["steps"],
         },
     },
     {
@@ -99,6 +113,45 @@ TOOLS: list[dict[str, Any]] = [
                 "text": {"type": "string"},
             },
             "required": ["action"],
+        },
+    },
+    {
+        "name": "veil_annotate",
+        "description": (
+            "Draw or clear stealth click-through visual guidance overlays on screen "
+            "(circle, rect, arrow, dot, label in physical pixels; invisible to screen shares)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "operation": {"type": "string", "enum": ["draw", "clear"]},
+                "ttl_ms": {"type": "integer", "description": "Auto-fade duration in ms (default 6000; 0 to persist)."},
+                "monitor": {"type": "integer", "description": "1-based monitor index (default active monitor)."},
+                "shapes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["circle", "rect", "arrow", "dot", "pointer", "label"]},
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                            "r": {"type": "number"},
+                            "w": {"type": "number"},
+                            "h": {"type": "number"},
+                            "x1": {"type": "number"},
+                            "y1": {"type": "number"},
+                            "x2": {"type": "number"},
+                            "y2": {"type": "number"},
+                            "label": {"type": "string"},
+                            "text": {"type": "string"},
+                            "color": {"type": "string"},
+                            "width": {"type": "integer"},
+                        },
+                        "required": ["type"],
+                    },
+                },
+            },
+            "required": ["operation"],
         },
     },
     {
@@ -121,6 +174,15 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _normalize_desktop_steps(args: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_list = args.get("actions") if isinstance(args.get("actions"), list) else args.get("steps")
+    if isinstance(raw_list, list) and raw_list:
+        return [s for s in raw_list if isinstance(s, dict)][:6]
+    if args.get("action"):
+        return [dict(args)]
+    return []
+
+
 def _call_bridge(method: str, params: dict[str, Any], bridge_file: Path | None = None) -> dict[str, Any] | None:
     bf = bridge_file or (default_config_dir() / "mcp_bridge.json")
     if not bf.is_file():
@@ -132,7 +194,7 @@ def _call_bridge(method: str, params: dict[str, Any], bridge_file: Path | None =
         if not url or not token:
             return None
         if method == "desktop_act":
-            n_steps = max(1, len(params.get("steps") or []))
+            n_steps = max(1, len(_normalize_desktop_steps(params)))
             req_timeout = 135.0 * n_steps
         else:
             req_timeout = 30.0
@@ -170,21 +232,28 @@ def _standalone_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "veil_get_profile":
         return {"profile": cfg.format_personal_context(), "agent_name": cfg.agent_name}
 
+    if name == "veil_annotate":
+        return {"ok": False, "gui_required": True, "reason": "Veil GUI must be running to draw stealth annotations."}
+
     if name == "veil_screenshot":
         from .win32.screen import ScreenCapture, format_display_spec
 
         cap = ScreenCapture()
-        shot = cap.capture(monitor_index=int(args.get("monitor") or cfg.target_monitor or 1))
-        return {
-            "image_b64": shot.jpeg_base64,
-            "monitor": shot.monitor_index,
-            "width": shot.width,
-            "height": shot.height,
-            "origin": [shot.left, shot.top],
-            "dpi_scale_pct": shot.dpi_scale_pct,
-            "coord_space": "pixel",
-            "display_spec": format_display_spec(shot),
-        }
+        try:
+            shot = cap.capture(monitor_index=int(args.get("monitor") or cfg.target_monitor or 1))
+            return {
+                "image_b64": shot.jpeg_base64,
+                "monitor": shot.monitor_index,
+                "width": shot.width,
+                "height": shot.height,
+                "origin": [shot.left, shot.top],
+                "dpi_scale_pct": shot.dpi_scale_pct,
+                "backend": shot.backend,
+                "coord_space": "pixel",
+                "display_spec": format_display_spec(shot),
+            }
+        finally:
+            cap.close()
 
     if name == "veil_ui_controls":
         from .win32.cdp import CDPClient
@@ -219,39 +288,18 @@ def _standalone_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return {"cdp": cdp.dom_summary(max_items=32)}
 
     if name == "veil_desktop_act":
-        from .connectors.base import AgentAction
         from .connectors.router import AgentRouter
 
         router = AgentRouter(cfg)
-        default_space = str(args.get("coord_space") or "pixel")
-        results: list[dict[str, Any]] = []
+        steps = _normalize_desktop_steps(args)
         try:
-            for raw in args.get("steps") or []:
-                act = AgentAction(
-                    action=str(raw.get("action") or ""),
-                    x=raw.get("x"),
-                    y=raw.get("y"),
-                    coord_space=str(raw.get("coord_space") or default_space),
-                    text=str(raw.get("text") or ""),
-                    shortcut=str(raw.get("shortcut") or ""),
-                    target=str(raw.get("target") or ""),
-                    delta=int(raw.get("delta") or 0),
-                    risky=bool(raw.get("risky", False)),
-                    reason=str(raw.get("reason") or ""),
-                )
-                if act.risky and cfg.permission_mode != "bypass":
-                    return {"cancelled": True, "gui_required": True, "executed": results}
-                step_res = router.execute_verified_action(act)
-                results.append(step_res)
-                if not step_res.get("ok", True):
-                    break
-            _, fg_title = router.uia.foreground_info()
-            return {
-                "ok": all(r.get("ok", True) for r in results),
-                "executed": results,
-                "foreground_window": fg_title,
-                "focused_element": router.uia.focused_element_info(),
-            }
+            return router.execute_batch_actions(
+                steps,
+                coord_space=str(args.get("coord_space") or "pixel"),
+                return_frame=bool(args.get("return_frame", True)),
+                frame_mode=str(args.get("frame_mode") or "full"),
+                confirm_fn=(lambda _desc: False) if cfg.permission_mode != "bypass" else None,
+            )
         finally:
             router.close()
 
@@ -270,7 +318,7 @@ def handle_tool_call(name: str, args: dict[str, Any], bridge_file: Path | None =
     if res is None:
         res = _standalone_dispatch(name, args)
 
-    if name == "veil_screenshot" and res.get("image_b64") and not res.get("blocked"):
+    if name in {"veil_screenshot", "veil_desktop_act"} and res.get("image_b64") and not res.get("blocked"):
         content: list[dict[str, Any]] = [
             {"type": "image", "data": res["image_b64"], "mimeType": "image/jpeg"},
         ]

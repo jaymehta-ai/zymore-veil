@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from .config import default_config_dir
 
-DISPLAY_METHODS = frozenset({"screenshot", "ui_controls", "desktop_act", "cdp_eval"})
+DISPLAY_METHODS = frozenset({"screenshot", "ui_controls", "desktop_act", "cdp_eval", "annotate"})
 
 
 class MCPBridgeServer:
