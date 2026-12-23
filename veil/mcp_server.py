@@ -373,16 +373,24 @@ def handle_rpc_request(req: dict[str, Any], bridge_file: Path | None = None) -> 
 def run_mcp_stdio(stdin: Any = None, stdout: Any = None, bridge_file: Path | None = None) -> int:
     inp = stdin or sys.stdin
     out = stdout or sys.stdout
-    for line in inp:
-        s = line.strip()
-        if not s:
-            continue
-        try:
-            req = json.loads(s)
-        except json.JSONDecodeError:
-            continue
-        resp = handle_rpc_request(req, bridge_file=bridge_file)
-        if resp is not None:
-            out.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            out.flush()
+    if inp is None or out is None:
+        return 0
+    try:
+        for line in inp:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                req = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            resp = handle_rpc_request(req, bridge_file=bridge_file)
+            if resp is not None:
+                try:
+                    out.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    out.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    return 0
+    except (BrokenPipeError, OSError, ValueError):
+        return 0
     return 0

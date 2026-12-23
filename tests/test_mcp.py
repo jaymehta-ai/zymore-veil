@@ -136,3 +136,18 @@ def test_mcp_installer_preserves_existing_servers(tmp_path):
     data = json.loads(cfg_file.read_text(encoding="utf-8"))
     assert "blender" in data["mcpServers"]
     assert "veil" in data["mcpServers"]
+
+
+def test_mcp_stdio_exits_cleanly_on_closed_pipe():
+    import io
+    from veil.mcp_server import run_mcp_stdio
+
+    class _BrokenStdout:
+        def write(self, _data):
+            return len(_data)
+
+        def flush(self):
+            raise OSError(22, "Invalid argument")
+
+    inp = io.StringIO('{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n')
+    assert run_mcp_stdio(stdin=inp, stdout=_BrokenStdout()) == 0
