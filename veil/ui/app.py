@@ -746,7 +746,7 @@ class VeilApplication:
 
         self.settings_win.saved.connect(self._apply_saved_settings)
         self.settings_win.open_debug_terminal.connect(self.open_debug_terminal)
-        self.settings_win.refresh_models.connect(self._refresh_workspace_models)
+        self.settings_win.refresh_models.connect(lambda: self._refresh_workspace_models(force_refresh=True))
         self.settings_win.test_callveil.connect(self._test_callveil)
         self.settings_win.login_codex.connect(self._login_codex_profile)
         self.settings_win.check_updates.connect(lambda url: self.check_updates(manifest_url=url, silent_auto=False))
@@ -973,9 +973,12 @@ class VeilApplication:
         self._broadcast_local_state()
 
     def _stop_live_voice_and_rearm(self) -> None:
-        """Stop live ConPTY voice on a worker thread, then re-sync wake-word standby after is_live clears."""
+        """Stop live ConPTY voice cleanly and close its PTY so nothing lingers in background, then re-sync wake."""
         try:
-            self.pty_voice.stop_live_voice()
+            try:
+                self.pty_voice.stop_live_voice(close_process=True)
+            except TypeError:
+                self.pty_voice.stop_live_voice()
         finally:
             self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
 
@@ -1195,6 +1198,8 @@ class VeilApplication:
         self._discovered_models = list(models or [])
         self.dashboard.set_discovered_models(self._discovered_models)
         self.bar.set_discovered_models(self._discovered_models)
+        if hasattr(self, "settings_win"):
+            self.settings_win.set_discovered_models(self._discovered_models)
         self._broadcast_local_state()
 
     def open_dashboard(self) -> None:
@@ -1293,18 +1298,31 @@ class VeilApplication:
             self._dictating = False
             if self.mic is not None and self.mic.is_running:
                 self.mic.stop()
-        if self.pty_voice.is_live:
+        if self.pty_voice.is_live or self.pty_voice._connecting or self._voice_state == "connecting":
             self._set_voice_state("idle")
             self.bar.clear_subtitle()
+            if self.tts is not None:
+                try:
+                    self.tts.stop(notify=False)
+                except Exception:
+                    pass
+            if self.mic is not None and self.mic.is_running:
+                try:
+                    self.mic.stop()
+                except Exception:
+                    pass
             threading.Thread(target=self._stop_live_voice_and_rearm, daemon=True, name="veil-voice-stop").start()
-            return
-        if self._voice_state == "connecting" or self.pty_voice._connecting:
             return
         # If voice_state was stale ("listening"/"speaking") while PTY is dead, fall through and start fresh!
         if self._wake_standby:
             self._stop_wake_standby()
         elif self.mic is not None and self.mic.is_running:
             self.mic.stop()
+            if self.tts is not None:
+                try:
+                    self.tts.stop(notify=False)
+                except Exception:
+                    pass
             self.bar.clear_subtitle()
             self._set_voice_state("idle")
             return
@@ -1862,6 +1880,10 @@ class VeilApplication:
 
     def open_settings(self) -> None:
         self.settings_win.set_config_and_statuses(self.config, [])
+        if self._discovered_models:
+            self.settings_win.set_discovered_models(self._discovered_models)
+        else:
+            self._refresh_workspace_models(force_refresh=False)
         self.settings_win.show()
         self.settings_win.raise_()
 

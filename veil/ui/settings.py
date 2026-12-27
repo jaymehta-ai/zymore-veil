@@ -137,6 +137,7 @@ class SettingsDialog(QWidget):
         self._statuses = statuses or []
         self._displays: list[dict] = []
         self._windows: list[dict] = []
+        self._discovered_models: list[dict] = []
         self._saved_data: dict | None = None
         self._page_ready = False
         self._last_update_state: tuple[str, bool, int | None] | None = None
@@ -195,6 +196,13 @@ class SettingsDialog(QWidget):
     def _on_ready(self) -> None:
         self._page_ready = True
         self._hydrate_ui()
+        if self._discovered_models:
+            self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)});")
+
+    def set_discovered_models(self, models: list[dict]) -> None:
+        self._discovered_models = list(models or [])
+        if self._page_ready:
+            self.view.page().runJavaScript(f"setDiscoveredModels({json.dumps(self._discovered_models)});")
 
     def set_config_and_statuses(
         self,

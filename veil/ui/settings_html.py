@@ -355,10 +355,10 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
             </select>
           </div>
           <div class="row">
-            <div><div class="row-label">Model</div><div class="row-sub">Blank = provider default</div></div>
+            <div><div class="row-label">Model</div><div class="row-sub" id="modelCountHint">Pre-fetched from selected CLI</div></div>
             <div style="display:flex; gap:6px; align-items:center;">
-              <input id="model" type="text" style="width:146px;" placeholder="Provider default" />
-              <button class="btn" id="btnRefreshModels" type="button" onclick="bridge && bridge.on_refresh_models()">Refresh</button>
+              <select id="model" style="width:190px;"></select>
+              <button class="btn" id="btnRefreshModels" type="button" onclick="refreshSettingsModels()">Refresh</button>
             </div>
           </div>
           <div class="row">
@@ -566,6 +566,47 @@ function hydrate(payload) {
     hint.textContent = `Cached locally: ${cached.slice(0, 5).join(", ")}${cached.length > 5 ? "…" : ""}`;
   }
 
+  window._discoveredModels = window._discoveredModels || [];
+  window._desiredModel = c.model || "";
+  function renderModelsForProvider(prov, wantedModel) {
+    const sel = document.getElementById("model");
+    const hint = document.getElementById("modelCountHint");
+    if (!sel) return;
+    const list = (window._discoveredModels || []).filter(m => !prov || prov === "auto" || m.provider === prov);
+    if (hint) {
+      hint.textContent = list.length ? `${list.length} models available for ${prov || "all"}` : `No models loaded for ${prov || "auto"} — click Refresh`;
+    }
+    if (!list.length) {
+      const val = wantedModel || "";
+      sel.innerHTML = `<option value="${escHtml(val)}">${escHtml(val || "Provider default")}</option>`;
+      sel.value = val;
+      return;
+    }
+    sel.innerHTML = list.map(m => `<option value="${escHtml(m.model)}">${escHtml(m.title || m.model)}</option>`).join("");
+    const match = list.find(m => m.model === wantedModel || m.family === wantedModel);
+    sel.value = match ? match.model : list[0].model;
+    const curObj = list.find(m => m.model === sel.value);
+    const effSel = document.getElementById("thinking_effort");
+    if (effSel && curObj && Array.isArray(curObj.supported_efforts) && curObj.supported_efforts.length) {
+      const prevEff = effSel.value;
+      effSel.innerHTML = curObj.supported_efforts.map(e => `<option value="${escHtml(e)}">${escHtml(e.charAt(0).toUpperCase() + e.slice(1))}</option>`).join("");
+      effSel.value = curObj.supported_efforts.includes(prevEff) ? prevEff : curObj.supported_efforts[0];
+    }
+  }
+  window.setDiscoveredModels = function(models) {
+    window._discoveredModels = Array.isArray(models) ? models : [];
+    const btn = document.getElementById("btnRefreshModels");
+    if (btn) { btn.disabled = false; btn.textContent = "Refresh"; }
+    const pEl = document.getElementById("provider");
+    const mEl = document.getElementById("model");
+    renderModelsForProvider(pEl ? pEl.value : (c.provider || "auto"), (mEl && mEl.value) || window._desiredModel || "");
+  };
+  window.refreshSettingsModels = function() {
+    const btn = document.getElementById("btnRefreshModels");
+    if (btn) { btn.disabled = true; btn.textContent = "Refreshing…"; }
+    if (window.bridge && window.bridge.on_refresh_models) window.bridge.on_refresh_models();
+  };
+
   window._cliVoicePresets = payload.cli_voice_presets || {};
   function renderCliVoices(prov, selectedVoice) {
     const sel = document.getElementById("cli_voice");
@@ -580,7 +621,21 @@ function hydrate(payload) {
   const provEl = document.getElementById("provider");
   if (provEl && !provEl._voiceBound) {
     provEl._voiceBound = true;
-    provEl.addEventListener("change", (e) => renderCliVoices(e.target.value, ""));
+    provEl.addEventListener("change", (e) => {
+      const nextProv = e.target.value;
+      renderCliVoices(nextProv, "");
+      renderModelsForProvider(nextProv, "");
+      const hasAny = (window._discoveredModels || []).some(m => nextProv === "auto" || m.provider === nextProv);
+      if (!hasAny && window.refreshSettingsModels) window.refreshSettingsModels();
+    });
+  }
+  const modelSelEl = document.getElementById("model");
+  if (modelSelEl && !modelSelEl._effBound) {
+    modelSelEl._effBound = true;
+    modelSelEl.addEventListener("change", () => {
+      const pEl = document.getElementById("provider");
+      renderModelsForProvider(pEl ? pEl.value : "auto", modelSelEl.value);
+    });
   }
 
   window._cvDevice = c.callveil_device_id || "";
