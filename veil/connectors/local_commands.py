@@ -92,4 +92,31 @@ def match_local_command(
             actions=[AgentAction(action="click_number", target=m_num.group(1))],
         )
 
+    # 3. Unambiguous 0ms UI shortcuts & single-target launches (never hijack multi-step phrases)
+    if low in {"scroll down", "page down"}:
+        return LocalCommandResult(handled=True, reply="Scrolled down.", actions=[AgentAction(action="scroll", delta=-4)])
+    if low in {"scroll up", "page up"}:
+        return LocalCommandResult(handled=True, reply="Scrolled up.", actions=[AgentAction(action="scroll", delta=4)])
+    if low in {"new tab", "open new tab"}:
+        return LocalCommandResult(handled=True, reply="Opened a new tab.", actions=[AgentAction(action="press", shortcut="ctrl+t")])
+    if low in {"close tab", "close this tab"}:
+        return LocalCommandResult(handled=True, reply="Closed the tab.", actions=[AgentAction(action="press", shortcut="ctrl+w")])
+
+    m_open = re.fullmatch(r"(?:open|launch)\s+([a-z0-9 .:-]+)", low)
+    if m_open:
+        target = m_open.group(1).strip()
+        fast_apps = {"chrome", "google chrome", "edge", "microsoft edge", "notepad", "calculator", "whatsapp", "spotify", "discord", "file explorer", "explorer"}
+        if target in KNOWN_SITES:
+            return LocalCommandResult(
+                handled=True,
+                reply=f"Opening {target}.",
+                actions=[AgentAction(action="open_in_browser", target=KNOWN_SITES[target])],
+            )
+        if target in fast_apps:
+            return LocalCommandResult(
+                handled=True,
+                reply=f"Opening {target}.",
+                actions=[AgentAction(action="open", target=target)],
+            )
+
     return LocalCommandResult(handled=False)

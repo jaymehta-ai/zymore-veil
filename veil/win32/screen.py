@@ -414,9 +414,9 @@ class ScreenCapture:
         before_frame: np.ndarray | None = None,
         monitor_index: int = 1,
         region: tuple[int, int, int, int] | None = None,
-        min_wait_ms: int = 120,
-        stable_ms: int = 180,
-        max_wait_ms: int = 1400,
+        min_wait_ms: int = 50,
+        stable_ms: int = 90,
+        max_wait_ms: int = 700,
         diff_threshold: float = 14.0,
         jpeg_quality: int = 85,
     ) -> dict[str, Any]:
@@ -433,7 +433,7 @@ class ScreenCapture:
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             if elapsed_ms >= max_wait_ms:
                 break
-            time.sleep(0.05)
+            time.sleep(0.03)
             cur_arr, disp, backend = self.grab_array(monitor_index=monitor_index, region=region)
             # Ignore caret-sized pixel blinks (<12 strided samples) when checking frame stability
             if compute_changed_bbox(prev_arr, cur_arr, diff_threshold=diff_threshold, min_changed_samples=12) is None:

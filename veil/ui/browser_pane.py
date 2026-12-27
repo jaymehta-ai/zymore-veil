@@ -215,7 +215,7 @@ class VeilBrowserPane(QWidget):
 
     def navigate(self, url: str) -> str:
         if not self._allow_control:
-            raise PermissionError("Veil Browser control is turned off.")
+            raise PermissionError("Veil Browser DOM control is off (toggle 'Veil Control' in toolbar or use veil_desktop_act click(x, y)).")
         clean = (url or "").strip()
         if not clean:
             return "No URL specified."
@@ -229,19 +229,19 @@ class VeilBrowserPane(QWidget):
             self.url_bar.setText(clean)
 
         self._invoker.invoke(_go)
-        time.sleep(0.45)
+        time.sleep(0.15)
         return f"Opened {clean} inside Veil Browser."
 
     def scroll(self, delta: int) -> str:
         if not self._allow_control:
-            raise PermissionError("Veil Browser control is turned off.")
+            raise PermissionError("Veil Browser DOM control is off (toggle 'Veil Control' in toolbar or use veil_desktop_act scroll).")
         dy = -int((delta or 3) * 140)
         self._eval_js(f"window.scrollBy({{top: {dy}, behavior: 'smooth'}}); true;")
         return "Scrolled Veil Browser."
 
     def press_key(self, shortcut: str) -> str:
         if not self._allow_control:
-            raise PermissionError("Veil Browser control is turned off.")
+            raise PermissionError("Veil Browser DOM control is off (toggle 'Veil Control' in toolbar or use veil_desktop_act press).")
         key = (shortcut or "").strip().lower()
         if key in {"enter", "return"}:
             self._eval_js(
@@ -260,7 +260,7 @@ class VeilBrowserPane(QWidget):
 
     def type_text(self, text: str, submit: bool = False) -> str:
         if not self._allow_control:
-            raise PermissionError("Veil Browser control is turned off.")
+            raise PermissionError("Veil Browser DOM control is off (toggle 'Veil Control' in toolbar or use veil_desktop_act type).")
         payload = json.dumps(text)
         submit_js = "if (el.form) el.form.submit();" if submit else ""
         self._eval_js(
@@ -286,7 +286,7 @@ class VeilBrowserPane(QWidget):
 
     def click_target(self, target: str = "", x_norm: float | None = None, y_norm: float | None = None) -> str:
         if not self._allow_control:
-            raise PermissionError("Veil Browser control is turned off.")
+            raise PermissionError("Veil Browser DOM control is off (toggle 'Veil Control' in toolbar or use veil_desktop_act click(x, y)).")
         if target:
             t_json = json.dumps(target.strip().lower())
             clicked = self._eval_js(

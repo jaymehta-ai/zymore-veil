@@ -640,16 +640,43 @@ class VeilApplication:
 
         if method == "cdp_eval":
             act = str(params.get("action") or "dom").lower()
+            if self.config.enable_cdp and self.router.cdp.is_available():
+                if act == "navigate":
+                    return {"message": self.router.cdp.navigate(str(params.get("url") or ""))}
+                if act == "click":
+                    return {"message": self.router.cdp.click_label(str(params.get("target") or ""))}
+                if act == "type":
+                    self.router.cdp.type_text(str(params.get("text") or ""), submit=False)
+                    return {"message": "Typed via Chrome CDP."}
+                if act == "press":
+                    return {"message": self.router.cdp.press_key(str(params.get("target") or params.get("text") or "enter"))}
+                return {"cdp": self.router.cdp.dom_summary(max_items=32)}
+            # Graceful fallback when Chrome was launched normally without --remote-debugging-port=9222
+            from ..connectors.base import AgentAction
+
             if act == "navigate":
-                return {"message": self.router.cdp.navigate(str(params.get("url") or ""))}
+                return self.router.execute_verified_action(
+                    AgentAction(action="open_in_browser", target=str(params.get("url") or ""))
+                )
             if act == "click":
-                return {"message": self.router.cdp.click_label(str(params.get("target") or ""))}
+                return self.router.execute_verified_action(
+                    AgentAction(action="click_control", target=str(params.get("target") or ""))
+                )
             if act == "type":
-                self.router.cdp.type_text(str(params.get("text") or ""), submit=False)
-                return {"message": "Typed via Chrome CDP."}
+                return self.router.execute_verified_action(
+                    AgentAction(action="type", text=str(params.get("text") or ""))
+                )
             if act == "press":
-                return {"message": self.router.cdp.press_key(str(params.get("target") or params.get("text") or "enter"))}
-            return {"cdp": self.router.cdp.dom_summary(max_items=32)}
+                return self.router.execute_verified_action(
+                    AgentAction(action="press", shortcut=str(params.get("target") or params.get("text") or "enter"))
+                )
+            title, ctrls = self.router._inspect_controls(max_ctrl=30, timeout_sec=0.35)
+            return {
+                "cdp_attached": False,
+                "active_window": title,
+                "controls": [c.to_dict() for c in ctrls[:30]],
+                "note": "Chrome CDP :9222 not attached; use veil_desktop_act (click/click_control/type/press) with veil_screenshot pixel coords.",
+            }
 
         if method == "call_user":
             mode = str(params.get("mode") or "").strip().lower() or None

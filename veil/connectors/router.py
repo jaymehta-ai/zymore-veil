@@ -797,9 +797,15 @@ class AgentRouter:
             if self._cancel_requested:
                 return ExecutionResult(reply="Stopped.")
             if self.config.display_access_enabled:
-                shot = self._capture_shot()
                 win_title, controls = self._inspect_controls(max_ctrl=30)
-                ctx = format_controls_context(win_title, controls, max_items=30, display_spec=format_display_spec(shot))
+                labeled_ctrls = [c for c in controls if (getattr(c, "name", "") or "").strip()]
+                # Text-first UIA on step 0 when the window exposes >=8 labeled controls (avoids JPEG capture/upload).
+                if step_idx == 0 and len(labeled_ctrls) >= 8 and not feedback:
+                    shot = ScreenShot(0, 0, 0, 0, b"", b"")
+                    ctx = format_controls_context(win_title, controls, max_items=30)
+                else:
+                    shot = self._capture_shot()
+                    ctx = format_controls_context(win_title, controls, max_items=30, display_spec=format_display_spec(shot))
             else:
                 shot = ScreenShot(0, 0, 0, 0, b"", b"")
                 win_title, controls = "", []
@@ -965,11 +971,15 @@ class AgentRouter:
             web_url = resolve_web_url(act.target)
             if web_url and low_target not in DESKTOP_FIRST_APPS:
                 return self.input.open_url_in_browser(self._last_browser or "chrome", web_url)
+            before_win = active_window
             msg = self.input.launch(act.target)
-            time.sleep(0.35)
-            hwnd, _ = self.uia.resolve_target_window()
-            if hwnd:
-                self._preferred_hwnd = hwnd
+            deadline = time.monotonic() + 0.40
+            while time.monotonic() < deadline:
+                time.sleep(0.025)
+                hwnd, now_win = self.uia.resolve_target_window()
+                if hwnd and (low_target in (now_win or "").lower() or (now_win and now_win != before_win)):
+                    self._preferred_hwnd = hwnd
+                    break
             return msg
 
         if kind == "scroll":
@@ -1040,9 +1050,9 @@ class AgentRouter:
         deadline_ts: float = 0.0,
         confirm_fn: Callable[[str], bool] | None = None,
         mouse_abort_px: int = 90,
-        settle_min_ms: int = 120,
-        settle_stable_ms: int = 180,
-        settle_max_ms: int = 1400,
+        settle_min_ms: int = 50,
+        settle_stable_ms: int = 90,
+        settle_max_ms: int = 700,
     ) -> dict[str, Any]:
         """Execute 1..6 desktop actions with kill-switch safety, local settle detection, and optional inline fresh frame."""
         if not self.config.display_access_enabled:
