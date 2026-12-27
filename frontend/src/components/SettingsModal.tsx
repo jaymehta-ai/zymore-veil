@@ -10,6 +10,8 @@ interface SettingsModalProps {
   state: AppState;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<VeilSettings> & { agent_name?: string; permission_mode?: PermissionMode; execution_mode?: string }) => void;
+  onSetProvider?: (provider: string, model: string, effort: string) => void;
+  onRefreshModels?: () => void;
   onOpenDebugTerminal: () => void;
   onCheckUpdates: () => void;
   onTestCallveil: () => void;
@@ -68,6 +70,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   state,
   onClose,
   onUpdateSettings,
+  onSetProvider,
+  onRefreshModels,
   onOpenDebugTerminal,
   onCheckUpdates,
   onTestCallveil,
@@ -381,6 +385,82 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {sec === "models" ? (
               <div className="rounded-xl border border-line bg-[var(--card)] px-4">
+                <Row title="Provider" desc="Select Google Antigravity, Codex, OpenCode, Claude, or Auto">
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={state.provider || "antigravity"}
+                      onChange={(e) => {
+                        const nextProv = e.target.value;
+                        const firstModel = (state.models || []).find((m) => m.provider === nextProv);
+                        const nextModel = firstModel?.model || "";
+                        const nextEff = firstModel?.supported_efforts?.[0] || state.effort || "low";
+                        onSetProvider?.(nextProv, nextModel, nextEff);
+                        if (nextProv === "antigravity" || !firstModel) {
+                          onRefreshModels?.();
+                        }
+                      }}
+                      className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                    >
+                      <option value="auto">Auto (Default)</option>
+                      <option value="antigravity">Google Antigravity (agy)</option>
+                      <option value="codex">Codex CLI</option>
+                      <option value="claude_cli">Claude Code CLI</option>
+                      <option value="opencode_cli">OpenCode CLI</option>
+                      <option value="gemini">Gemini API</option>
+                      <option value="openai">OpenAI API</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="ollama">Ollama (Local)</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => onRefreshModels?.()}
+                      className="rounded-lg bg-[var(--pill)] px-2.5 py-1.5 text-[12px] text-ink2 hover:bg-[var(--pill-hover)]"
+                    >
+                      Refresh
+                    </button>
+                  </div>
+                </Row>
+                <Row title="Model" desc="Fetched live from the selected CLI / device catalog">
+                  <select
+                    value={state.model || ""}
+                    onChange={(e) => {
+                      const nextModel = e.target.value;
+                      const mObj = (state.models || []).find(
+                        (m) => m.provider === state.provider && (m.model === nextModel || m.family === nextModel)
+                      );
+                      const nextEff = mObj?.supported_efforts?.includes(state.effort)
+                        ? state.effort
+                        : mObj?.supported_efforts?.[0] || state.effort || "low";
+                      onSetProvider?.(state.provider, nextModel, nextEff);
+                    }}
+                    className="max-w-[260px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    {(state.models || [])
+                      .filter((m) => state.provider === "auto" || m.provider === state.provider)
+                      .map((m) => (
+                        <option key={`${m.provider}::${m.model}`} value={m.model}>
+                          {m.title || m.model}
+                        </option>
+                      ))}
+                  </select>
+                </Row>
+                <Row title="Effort Level" desc="Supported reasoning effort levels for the active model">
+                  <select
+                    value={state.effort || "low"}
+                    onChange={(e) => onSetProvider?.(state.provider, state.model, e.target.value)}
+                    className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink capitalize"
+                  >
+                    {(
+                      (state.models || []).find(
+                        (m) => m.provider === state.provider && (m.model === state.model || m.family === state.model)
+                      )?.supported_efforts || ["low", "medium", "high", "xhigh"]
+                    ).map((eff) => (
+                      <option key={eff} value={eff} className="capitalize">
+                        {eff}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
                 <Row title="Resolved CLI command" desc="Exact flags used by warm sessions and hidden ConPTY voice">
                   <code className="max-w-[300px] truncate rounded-lg bg-[var(--code-bg)] px-2.5 py-1 font-mono text-[11.5px] text-sky-300">
                     {state.cli_preview}

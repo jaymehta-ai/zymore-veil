@@ -547,6 +547,8 @@ export default function App() {
             state={state}
             onClose={() => setSettingsOpen(false)}
             onUpdateSettings={(patch) => send("update_settings", { settings: patch })}
+            onSetProvider={(provider, model, effort) => send("set_provider", { provider, model, effort })}
+            onRefreshModels={() => send("refresh_models")}
             onOpenDebugTerminal={() => send("open_debug_terminal")}
             onCheckUpdates={() => send("check_updates")}
             onTestCallveil={() => send("test_callveil")}

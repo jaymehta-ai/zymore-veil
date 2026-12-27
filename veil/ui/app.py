@@ -481,6 +481,7 @@ class VeilApplication:
 
     def _startup_warmup(self) -> None:
         self.router.warmup()
+        self._refresh_workspace_models(force_refresh=False)
         if self.config.auto_start_voice and self.config.sound_enabled:
             try:
                 pid, argv = self.router.build_voice_cli_argv()
@@ -1222,10 +1223,10 @@ class VeilApplication:
             )
             self._broadcast_local_state()
 
-    def _refresh_workspace_models(self) -> None:
+    def _refresh_workspace_models(self, force_refresh: bool = False) -> None:
         def _bg():
             try:
-                models = self.router.discover_available_models(force_refresh=False)
+                models = self.router.discover_available_models(force_refresh=force_refresh)
                 self._safe_emit(self.bridge.models_loaded, models)
             except Exception:
                 pass
@@ -1243,7 +1244,7 @@ class VeilApplication:
             self.bar.clear_subtitle()
             threading.Thread(target=self._stop_live_voice_and_rearm, daemon=True, name="veil-voice-stop").start()
             return
-        if self._voice_state == "connecting":
+        if self._voice_state == "connecting" or self.pty_voice._connecting:
             return
         # If voice_state was stale ("listening"/"speaking") while PTY is dead, fall through and start fresh!
         if self._wake_standby:
@@ -2165,6 +2166,8 @@ class VeilApplication:
                 self.config.thinking_effort = str(msg["effort"]).strip().lower()
             self.config.save()
             self.router.update_config(self.config)
+            if not any(m.get("provider") == self.config.provider for m in (self._discovered_models or [])):
+                self._refresh_workspace_models(force_refresh=True)
             self._sync_pty_voice_config()
             self._push_callveil_state()
             self._safe_emit(self.bridge.local_ws_ui_action, "sync_ui", {})
@@ -2232,7 +2235,7 @@ class VeilApplication:
             return {"cleared": True}
 
         if act == "refresh_models":
-            self._refresh_workspace_models()
+            self._refresh_workspace_models(force_refresh=True)
             return {"refreshing": True}
 
         if act == "toggle_browser_pane":

@@ -270,6 +270,7 @@ class HiddenConPTYVoice:
         self._pty: Any = None
         self._pid: int = 0
         self._lock = threading.RLock()
+        self._op_lock = threading.RLock()
         self._stop_reader = threading.Event()
         self._reader_thread: threading.Thread | None = None
         self._ready_evt = threading.Event()
@@ -787,96 +788,100 @@ class HiddenConPTYVoice:
         voice: str = "",
         greet_prompt: str = "",
         wake_message: str = "",
-        ready_timeout: float = 10.0,
-        handshake_timeout: float = 8.0,
+        ready_timeout: float = 15.0,
+        handshake_timeout: float = 12.0,
     ) -> dict[str, Any]:
         """Switch the warm hidden ConPTY into live voice mode (optionally sending a direct zero-meta greeting)."""
-        t0 = time.monotonic()
-        self._emit_voice_state("connecting")
-        if not self.prewarm(provider, argv, cwd=cwd):
-            self._emit_voice_state("idle")
-            return {"ok": False, "error": self._voice_error or "Could not start hidden ConPTY."}
+        with self._op_lock:
+            t0 = time.monotonic()
+            self._emit_voice_state("connecting")
+            if not self.prewarm(provider, argv, cwd=cwd):
+                self._emit_voice_state("idle")
+                return {"ok": False, "error": self._voice_error or "Could not start hidden ConPTY."}
 
-        self._emit_status("Connecting live voice…")
-        if not self._ready_evt.is_set():
-            self._ready_evt.wait(timeout=max(1.0, float(ready_timeout)))
+            self._emit_status("Connecting live voice…")
+            if not self._ready_evt.is_set():
+                self._ready_evt.wait(timeout=max(1.0, float(ready_timeout)))
 
-        for row in self._screen.display:
-            s = _ORPHAN_CSI_RE.sub("", row).strip()
-            if s:
-                self._seen_screen_lines.add(s)
+            for row in self._screen.display:
+                s = _ORPHAN_CSI_RE.sub("", row).strip()
+                if s:
+                    self._seen_screen_lines.add(s)
 
-        self._voice_connected_evt.clear()
-        self._voice_error = ""
-        self._reset_turn_buffers()
-        self._live_active = False
-        self._connecting = True
-
-        clean_voice = (voice or "").strip()
-        if provider == "antigravity":
-            # Wait for the real agy status bar (`ctx 0%` / quota meter) so the voice backend is ready
-            t_wait = time.monotonic()
-            while time.monotonic() - t_wait < max(1.0, float(ready_timeout)):
-                if _FULL_READY_RE.search("\n".join(self._screen.display)):
-                    break
-                if not self.is_running:
-                    break
-                time.sleep(0.1)
-            time.sleep(0.4)
-            if clean_voice:
-                self._write(f"/voice {clean_voice}\r")
-                time.sleep(0.35)
-            # In Antigravity CLI 1.6.3, `/voice live` prints "Live mode isn't available in this session."
-            # Sending `/voice` initializes dictation (`Recording ...`); discarding with `Esc` and sending
-            # `/voice` a second time reliably enters two-way live voice (`Started voice chat` / `● Live`).
-            self._voice_error = ""
             self._voice_connected_evt.clear()
-            self._write("/voice\r")
-            t_rec = time.monotonic()
-            while time.monotonic() - t_rec < 3.0 and not self._voice_connected_evt.is_set():
-                if any(_RECORDING_RE.search(r) for r in self._screen.display):
-                    self._write("\x1b")
-                    time.sleep(0.4)
-                    self._voice_error = ""
-                    self._write("/voice\r")
-                    break
-                if not self.is_running or self._voice_error:
-                    break
-                time.sleep(0.1)
-        elif provider == "codex":
-            self._write("/voice\r")
-        else:
-            self._connecting = False
-            self._emit_voice_state("idle")
-            return {"ok": False, "error": f"Provider '{provider}' has no native ConPTY voice mode."}
-
-        first_wait = min(4.5, max(1.0, float(handshake_timeout)))
-        connected = self._voice_connected_evt.wait(timeout=first_wait)
-        # Retry /voice once cleanly if still settling on cold boot
-        if not connected and self.is_running and not self._voice_error and provider == "antigravity":
-            self._write("\x1b")
-            time.sleep(0.3)
-            self._write("/voice\r")
-            rem = max(1.0, float(handshake_timeout) - first_wait)
-            connected = self._voice_connected_evt.wait(timeout=rem)
-
-        self.last_handshake_ms = round((time.monotonic() - t0) * 1000.0, 1)
-
-        if self._voice_error or not connected or not self.is_running:
-            err = self._voice_error or (
-                "Live voice PTY exited before connecting." if not self.is_running else "Timed out waiting for live voice connection."
-            )
-            self._connecting = False
+            self._voice_error = ""
+            self._reset_turn_buffers()
             self._live_active = False
-            self.close()
-            self._emit_voice_state("idle")
-            return {
-                "ok": False,
-                "connected_signal": False,
-                "error": err,
-                "handshake_ms": self.last_handshake_ms,
-                "recent": self.recent_lines(8),
-            }
+            self._connecting = True
+
+            clean_voice = (voice or "").strip()
+            if provider == "antigravity":
+                # Wait for the real agy status bar (`ctx 0%` / quota meter) so the voice backend is ready
+                t_wait = time.monotonic()
+                while time.monotonic() - t_wait < max(1.0, float(ready_timeout)):
+                    if _FULL_READY_RE.search("\n".join(self._screen.display)):
+                        break
+                    if not self.is_running:
+                        break
+                    time.sleep(0.1)
+                time.sleep(0.4)
+                if clean_voice:
+                    self._write(f"/voice {clean_voice}\r")
+                    time.sleep(0.35)
+                # In Antigravity CLI 1.6.3+, `/voice live` prints "Live mode isn't available in this session."
+                # Sending `/voice` initializes dictation (`Recording ...`); discarding with `Esc` and sending
+                # `/voice` a second time reliably enters two-way live voice (`Started voice chat` / `● Live`).
+                self._voice_error = ""
+                self._voice_connected_evt.clear()
+                self._write("/voice\r")
+                t_rec = time.monotonic()
+                while time.monotonic() - t_rec < 3.0 and not self._voice_connected_evt.is_set():
+                    if any(_RECORDING_RE.search(r) for r in self._screen.display):
+                        self._write("\x1b")
+                        time.sleep(0.4)
+                        self._voice_error = ""
+                        self._write("/voice\r")
+                        break
+                    if not self.is_running or self._voice_error:
+                        break
+                    time.sleep(0.1)
+            elif provider == "codex":
+                self._write("/voice\r")
+            else:
+                self._connecting = False
+                self._emit_voice_state("idle")
+                return {"ok": False, "error": f"Provider '{provider}' has no native ConPTY voice mode."}
+
+            first_wait = min(5.5, max(1.0, float(handshake_timeout)))
+            connected = self._voice_connected_evt.wait(timeout=first_wait)
+            # Retry /voice once cleanly if still settling on cold boot
+            if not connected and self.is_running and not self._voice_error and provider == "antigravity":
+                self._write("\x1b")
+                time.sleep(0.3)
+                self._write("/voice\r")
+                rem = max(1.0, float(handshake_timeout) - first_wait)
+                connected = self._voice_connected_evt.wait(timeout=rem)
+
+            self.last_handshake_ms = round((time.monotonic() - t0) * 1000.0, 1)
+
+            if self._voice_error or not connected or not self.is_running:
+                tail = "; ".join(self.recent_lines(3))
+                err = self._voice_error or (
+                    f"Live voice PTY exited before connecting.{f' ({tail})' if tail else ''}"
+                    if not self.is_running
+                    else "Timed out waiting for live voice connection."
+                )
+                self._connecting = False
+                self._live_active = False
+                self.close()
+                self._emit_voice_state("idle")
+                return {
+                    "ok": False,
+                    "connected_signal": False,
+                    "error": err,
+                    "handshake_ms": self.last_handshake_ms,
+                    "recent": self.recent_lines(8),
+                }
 
         self._connecting = False
         self._live_active = True
@@ -944,15 +949,16 @@ class HiddenConPTYVoice:
 
     def reconfigure(self, provider: str, argv: list[str], cwd: str = "") -> None:
         """Silently re-warm the hidden ConPTY when model, effort, permission, or workspace changes."""
-        work_dir = cwd if (cwd and os.path.isdir(cwd)) else os.getcwd()
-        sig = (provider, tuple(argv), work_dir)
-        if self.is_running and self._signature == sig:
-            return
-        was_live = self._live_active
-        self.stop_live_voice(close_process=True)
-        self.prewarm(provider, argv, cwd=work_dir)
-        if was_live:
-            self._emit_status("Voice session refreshed with updated model/effort.")
+        with self._op_lock:
+            work_dir = cwd if (cwd and os.path.isdir(cwd)) else os.getcwd()
+            sig = (provider, tuple(argv), work_dir)
+            if self.is_running and self._signature == sig:
+                return
+            was_live = self._live_active
+            self.stop_live_voice(close_process=True)
+            self.prewarm(provider, argv, cwd=work_dir)
+            if was_live:
+                self._emit_status("Voice session refreshed with updated model/effort.")
 
     def close(self) -> None:
         """Terminate the hidden ConPTY and its child tree cleanly so zero orphans remain."""

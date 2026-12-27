@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  Check,
   ChevronDown,
   Folder,
+  Gauge,
   GitBranch,
   Laptop,
   Mic,
@@ -36,6 +38,13 @@ interface ComposerProps {
   onPickWorkspace: () => void;
 }
 
+const PROVIDER_TABS: { id: string; label: string }[] = [
+  { id: "antigravity", label: "Google Antigravity" },
+  { id: "codex", label: "Codex" },
+  { id: "opencode_cli", label: "OpenCode" },
+  { id: "claude_cli", label: "Claude" },
+  { id: "all", label: "All" },
+];
 const PERM_META: Record<PermissionMode, { label: string; desc: string }> = {
   review: { label: "Review", desc: "Always ask via foreground card & phone" },
   auto: { label: "Auto", desc: "Run normal clicks & typing automatically" },
@@ -59,7 +68,8 @@ export const Composer: React.FC<ComposerProps> = ({
 }) => {
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [openMenu, setOpenMenu] = useState<null | "model" | "perm">(null);
+  const [openMenu, setOpenMenu] = useState<null | "model" | "effort" | "perm">(null);
+  const [providerTab, setProviderTab] = useState<string>(state.provider || "antigravity");
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -113,10 +123,16 @@ export const Composer: React.FC<ComposerProps> = ({
   const curModelObj = safeModels.find(
     (m) => m.provider === safeProvider && (m.model === state.model || m.family === state.model)
   );
-  const modelLabel = curModelObj?.title || state.model || safeProvider.replace("_cli", "");
+  const modelLabel = curModelObj?.title || state.model || (safeProvider === "antigravity" ? "Google Antigravity" : safeProvider.replace("_cli", ""));
+  const supportsEffort = curModelObj ? curModelObj.supports_effort !== false : true;
   const efforts = curModelObj?.supported_efforts?.length
     ? curModelObj.supported_efforts
-    : ["low", "medium", "high", "xhigh"];
+    : supportsEffort
+    ? ["low", "medium", "high", "xhigh"]
+    : [];
+  const activeTab = providerTab || safeProvider || "antigravity";
+  const filteredModels =
+    activeTab === "all" ? safeModels : safeModels.filter((m) => m.provider === activeTab);
   const perm = (state.permission_mode === "bypass" ? "bypass" : state.permission_mode === "review" ? "review" : "auto") as PermissionMode;
   const vStatus = state.voice_state?.status || "idle";
   const isMicActive = Boolean(state.voice_state?.mic_active);
@@ -195,23 +211,32 @@ export const Composer: React.FC<ComposerProps> = ({
               <Plus className="h-4 w-4" />
             </button>
 
-            {/* Provider / Model / Effort picker */}
+            {/* Provider / Model picker */}
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setOpenMenu((m) => (m === "model" ? null : "model"))}
+                onClick={() => {
+                  const next = openMenu === "model" ? null : "model";
+                  setOpenMenu(next);
+                  if (next === "model") {
+                    const targetTab = safeProvider === "auto" ? "antigravity" : safeProvider;
+                    setProviderTab(targetTab);
+                    if (!safeModels.some((m) => m.provider === "antigravity")) {
+                      onRefreshModels();
+                    }
+                  }
+                }}
                 className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[var(--pill)] px-2.5 text-[12px] text-ink2 transition hover:bg-[var(--pill-hover)] hover:text-ink"
               >
                 <Sparkles className="h-3 w-3 text-muted" />
-                <span className="max-w-[140px] truncate">{modelLabel}</span>
-                <span className="text-muted capitalize">{state.effort}</span>
+                <span className="max-w-[150px] truncate">{modelLabel}</span>
                 <ChevronDown className="h-3 w-3 text-muted" />
               </button>
 
               {openMenu === "model" ? (
-                <div className="absolute bottom-9 left-0 z-40 w-80 max-w-[85vw] overflow-hidden rounded-2xl border border-line-strong bg-[var(--shell)] p-2 shadow-2xl">
+                <div className="absolute bottom-9 left-0 z-40 w-84 max-w-[88vw] overflow-hidden rounded-2xl border border-line-strong bg-[var(--shell)] p-2 shadow-2xl">
                   <div className="mb-1.5 flex items-center justify-between px-2 py-1 text-[11px] font-medium uppercase tracking-wider text-muted">
-                    <span>Models &amp; Effort</span>
+                    <span>Models</span>
                     <button
                       type="button"
                       onClick={onRefreshModels}
@@ -220,10 +245,37 @@ export const Composer: React.FC<ComposerProps> = ({
                       <RefreshCw className="h-3 w-3" /> Refresh
                     </button>
                   </div>
-                  <div className="max-h-56 overflow-y-auto space-y-0.5">
-                    {state.models.length ? (
-                      state.models.map((m) => {
-                        const selected = m.provider === state.provider && m.model === state.model;
+                  <div className="mb-1.5 flex flex-wrap gap-1 px-1">
+                    {PROVIDER_TABS.filter(
+                      (t) =>
+                        t.id === "all" ||
+                        t.id === "antigravity" ||
+                        t.id === safeProvider ||
+                        safeModels.some((m) => m.provider === t.id)
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setProviderTab(tab.id);
+                          if (tab.id !== "all" && !safeModels.some((m) => m.provider === tab.id)) {
+                            onRefreshModels();
+                          }
+                        }}
+                        className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                          activeTab === tab.id
+                            ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                            : "bg-[var(--pill)] text-ink2 hover:bg-[var(--pill-hover)]"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="max-h-60 overflow-y-auto space-y-0.5">
+                    {filteredModels.length ? (
+                      filteredModels.map((m) => {
+                        const selected = m.provider === state.provider && (m.model === state.model || m.family === state.model);
                         return (
                           <button
                             key={`${m.provider}::${m.model}`}
@@ -244,32 +296,58 @@ export const Composer: React.FC<ComposerProps> = ({
                               <div className="truncate font-medium">{m.title || m.model || m.provider}</div>
                               <div className="truncate text-[11px] text-muted">{m.provider}</div>
                             </div>
+                            {selected ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" /> : null}
                           </button>
                         );
                       })
                     ) : (
-                      <div className="px-2.5 py-3 text-[12px] text-muted">No dynamic models loaded yet.</div>
+                      <div className="px-2.5 py-3 text-[12px] text-muted">
+                        No models loaded for this provider yet. Click Refresh to fetch from device.
+                      </div>
                     )}
                   </div>
-                  <div className="mt-2 border-t border-line pt-2 px-1">
-                    <div className="mb-1 text-[11px] text-muted">Reasoning Effort</div>
-                    <div className="flex flex-wrap gap-1">
-                      {efforts.map((eff) => (
-                        <button
-                          key={eff}
-                          type="button"
-                          onClick={() => onSetProvider(state.provider, state.model, eff)}
-                          className={`rounded-lg px-2.5 py-1 text-[11.5px] capitalize transition ${
-                            state.effort === eff
-                              ? "bg-[var(--accent)] text-[var(--accent-ink)] font-medium"
-                              : "bg-[var(--pill)] text-ink2 hover:bg-[var(--pill-hover)]"
-                          }`}
-                        >
-                          {eff}
-                        </button>
-                      ))}
-                    </div>
+                </div>
+              ) : null}
+            </div>
+
+            {/* Effort Levels tab/pill */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === "effort" ? null : "effort"))}
+                disabled={!efforts.length}
+                title={efforts.length ? "Select reasoning effort level" : "Active model does not use effort levels"}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[var(--pill)] px-2.5 text-[12px] text-ink2 transition hover:bg-[var(--pill-hover)] hover:text-ink disabled:opacity-45"
+              >
+                <Gauge className="h-3 w-3 text-muted" />
+                <span className="capitalize">{efforts.length ? state.effort || efforts[0] : "Standard"}</span>
+                <ChevronDown className="h-3 w-3 text-muted" />
+              </button>
+
+              {openMenu === "effort" && efforts.length ? (
+                <div className="absolute bottom-9 left-0 z-40 w-52 rounded-2xl border border-line-strong bg-[var(--shell)] p-1.5 shadow-2xl">
+                  <div className="mb-1 px-2.5 py-1 text-[11px] font-medium uppercase tracking-wider text-muted">
+                    Effort Level
                   </div>
+                  {efforts.map((eff) => {
+                    const active = (state.effort || "low").toLowerCase() === eff.toLowerCase();
+                    return (
+                      <button
+                        key={eff}
+                        type="button"
+                        onClick={() => {
+                          onSetProvider(safeProvider, state.model, eff);
+                          setOpenMenu(null);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[12.5px] capitalize transition ${
+                          active ? "bg-[var(--pill-hover)] text-ink font-medium" : "text-ink2 hover:bg-[var(--pill)]"
+                        }`}
+                      >
+                        <span>{eff}</span>
+                        {active ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : null}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
             </div>
