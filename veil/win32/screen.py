@@ -435,8 +435,8 @@ class ScreenCapture:
                 break
             time.sleep(0.03)
             cur_arr, disp, backend = self.grab_array(monitor_index=monitor_index, region=region)
-            # Ignore caret-sized pixel blinks (<12 strided samples) when checking frame stability
-            if compute_changed_bbox(prev_arr, cur_arr, diff_threshold=diff_threshold, min_changed_samples=12) is None:
+            # Ignore caret-sized / clock-sized pixel blinks (<48 strided samples, ~0.04% of 1080p) when checking stability
+            if compute_changed_bbox(prev_arr, cur_arr, diff_threshold=diff_threshold, min_changed_samples=48) is None:
                 if (time.monotonic() - stable_since) * 1000.0 >= stable_ms:
                     settled = True
                     prev_arr = cur_arr

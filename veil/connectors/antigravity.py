@@ -392,9 +392,11 @@ class _PersistentAgySession:
                             thinking_done_emitted = False
                             thinking_chunks.append(chunk)
                             _emit_te({"event": "thinking_delta", "turn_id": turn_id, "text": chunk})
-                        if upd.get("tokens") or upd.get("thinking_tokens"):
+                        usage_obj = upd.get("usage") if isinstance(upd.get("usage"), dict) else {}
+                        tok_val = upd.get("tokens") or upd.get("thinking_tokens") or usage_obj.get("thinking_tokens")
+                        if tok_val:
                             try:
-                                thinking_tokens = int(upd.get("tokens") or upd.get("thinking_tokens") or 0)
+                                thinking_tokens = int(tok_val or 0)
                             except (TypeError, ValueError):
                                 pass
                         if state in {"DONE", "COMPLETED", "FINISHED"} and thinking_started_at is not None:
@@ -406,14 +408,22 @@ class _PersistentAgySession:
                     if is_tool:
                         _close_thinking()
                         raw_sid = str(upd.get("step_id") or upd.get("id") or upd.get("call_id") or "").strip()
+                        if not raw_sid and upd.get("step_index") is not None:
+                            raw_sid = f"step-{upd.get('step_index')}"
+                        t_info = upd.get("tool_info") if isinstance(upd.get("tool_info"), dict) else {}
+                        t_params = t_info.get("parameters") if isinstance(t_info.get("parameters"), dict) else {}
                         t_label = str(upd.get("tool_name") or upd.get("name") or upd.get("label") or stype).strip()
+                        if t_label == "call_mcp_tool" and t_params.get("ToolName"):
+                            t_label = str(t_params.get("ToolName")).strip()
                         kind = _classify_step_kind(stype, t_label)
+                        mcp_args = t_params.get("Arguments") if isinstance(t_params.get("Arguments"), dict) else None
                         detail = str(
                             upd.get("detail")
                             or upd.get("command")
                             or upd.get("path")
                             or upd.get("file_path")
                             or upd.get("summary")
+                            or (json.dumps(mcp_args, ensure_ascii=False) if mcp_args else "")
                             or delta
                             or ""
                         ).strip()[:300]
