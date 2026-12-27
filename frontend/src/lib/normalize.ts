@@ -197,6 +197,15 @@ export function normalizeAppState(raw: unknown, fallback: AppState): AppState {
       cli_voice: asStr(vs.cli_voice, ""),
       meet_active: asBool(vs.meet_active, false),
     },
+    voice_install: (() => {
+      const vi = r.voice_install && typeof r.voice_install === "object" ? (r.voice_install as Record<string, unknown>) : {};
+      const rawProfiles = vi.profiles && typeof vi.profiles === "object" ? (vi.profiles as Record<string, unknown>) : {};
+      return {
+        installing: asBool(vi.installing, false),
+        status: asStr(vi.status, ""),
+        profiles: rawProfiles as NonNullable<AppState["voice_install"]>["profiles"],
+      };
+    })(),
     wake_training: (() => {
       const wt = r.wake_training && typeof r.wake_training === "object" ? (r.wake_training as Record<string, unknown>) : {};
       return {

@@ -549,6 +549,7 @@ export default function App() {
             onUpdateSettings={(patch) => send("update_settings", { settings: patch })}
             onSetProvider={(provider, model, effort) => send("set_provider", { provider, model, effort })}
             onRefreshModels={() => send("refresh_models")}
+            onInstallVoiceProfile={(profileId) => send("install_voice_profile", { profile_id: profileId })}
             onOpenDebugTerminal={() => send("open_debug_terminal")}
             onCheckUpdates={() => send("check_updates")}
             onTestCallveil={() => send("test_callveil")}

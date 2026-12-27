@@ -70,6 +70,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [openMenu, setOpenMenu] = useState<null | "model" | "effort" | "perm">(null);
   const [providerTab, setProviderTab] = useState<string>(state.provider || "antigravity");
+
+  useEffect(() => {
+    if (state.provider && state.provider !== "auto") {
+      setProviderTab(state.provider);
+    }
+  }, [state.provider]);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {

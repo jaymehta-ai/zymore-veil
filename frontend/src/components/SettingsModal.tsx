@@ -12,6 +12,7 @@ interface SettingsModalProps {
   onUpdateSettings: (patch: Partial<VeilSettings> & { agent_name?: string; permission_mode?: PermissionMode; execution_mode?: string }) => void;
   onSetProvider?: (provider: string, model: string, effort: string) => void;
   onRefreshModels?: () => void;
+  onInstallVoiceProfile?: (profileId: string) => void;
   onOpenDebugTerminal: () => void;
   onCheckUpdates: () => void;
   onTestCallveil: () => void;
@@ -72,6 +73,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSettings,
   onSetProvider,
   onRefreshModels,
+  onInstallVoiceProfile,
   onOpenDebugTerminal,
   onCheckUpdates,
   onTestCallveil,
@@ -99,6 +101,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     // Intentionally sync only when modal opens so background WS updates never clobber typing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialSection]);
+
+  useEffect(() => {
+    if (open && sec === "models") {
+      const hasForProv = (state.models || []).some(
+        (m) => state.provider === "auto" || m.provider === state.provider
+      );
+      if (!hasForProv) {
+        onRefreshModels?.();
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, sec]);
 
   useEffect(() => {
     return () => {
@@ -380,6 +394,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ))}
                   </select>
                 </Row>
+                <Row
+                  title="Voice Backend & Local Fallback"
+                  desc="Auto uses native CLI voice when available and shifts to local models if unavailable on your plan"
+                >
+                  <div className="flex items-center gap-3">
+                    <select
+                      value={s.voice_backend || "auto"}
+                      onChange={(e) => onUpdateSettings({ voice_backend: e.target.value })}
+                      className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                    >
+                      <option value="auto">Auto (CLI + Local Fallback)</option>
+                      <option value="cli_native">CLI Native Only</option>
+                      <option value="veil_local">Veil Local Models</option>
+                    </select>
+                    <Toggle checked={Boolean(s.local_voice_enabled)} onChange={(v) => onUpdateSettings({ local_voice_enabled: v })} />
+                  </div>
+                </Row>
+                <div className="py-3.5">
+                  <div className="mb-2 flex items-center justify-between">
+                    <div>
+                      <div className="text-[13.5px] font-medium text-ink">Local Voice Models (Parakeet / Whisper / Kokoro)</div>
+                      <div className="text-[12px] text-muted">
+                        {state.voice_install?.status || "Install local speech models directly for offline or fallback voice"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {(["parakeet", "lightweight", "normal"] as const).map((pid) => {
+                      const prof = state.voice_install?.profiles?.[pid];
+                      const label =
+                        prof?.label ||
+                        (pid === "parakeet"
+                          ? "NVIDIA Parakeet TDT 0.6B (~650 MB · sherpa-onnx)"
+                          : pid === "normal"
+                          ? "Veil Normal (~1.15 GB · large-v3-turbo + Kokoro v1.0)"
+                          : "Veil Lightweight (~140 MB · base.en + Edge)");
+                      const installed = Boolean(prof?.installed);
+                      const busy = Boolean(state.voice_install?.installing);
+                      return (
+                        <div
+                          key={pid}
+                          className="flex items-center justify-between gap-3 rounded-lg border border-line bg-[var(--surface)] px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-[12.5px] font-medium text-ink">{label}</div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onInstallVoiceProfile?.(pid)}
+                            className={`shrink-0 rounded-lg px-3 py-1 text-[12px] font-medium transition ${
+                              installed
+                                ? "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                                : "bg-[var(--accent)] text-[var(--accent-ink)] hover:opacity-90"
+                            } disabled:opacity-50`}
+                          >
+                            {busy ? "Installing…" : installed ? "Installed (Activate)" : "Install"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             ) : null}
 
@@ -395,9 +472,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         const nextModel = firstModel?.model || "";
                         const nextEff = firstModel?.supported_efforts?.[0] || state.effort || "low";
                         onSetProvider?.(nextProv, nextModel, nextEff);
-                        if (nextProv === "antigravity" || !firstModel) {
-                          onRefreshModels?.();
-                        }
+                        onRefreshModels?.();
                       }}
                       className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
                     >
@@ -420,7 +495,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                 </Row>
-                <Row title="Model" desc="Fetched live from the selected CLI / device catalog">
+                <Row
+                  title="Model"
+                  desc={`${(state.models || []).filter((m) => state.provider === "auto" || m.provider === state.provider).length} models available for ${state.provider}`}
+                >
                   <select
                     value={state.model || ""}
                     onChange={(e) => {

@@ -294,6 +294,8 @@ class VeilApplication:
         self._meet_audio_devices: list[str] = []
         self._update_status_text: str = ""
         self._update_available: bool = False
+        self._voice_install_busy: bool = False
+        self._voice_install_status: str = ""
         self._pending_approval_events: set[threading.Event] = set()
         self._pending_update = None
 
@@ -1223,9 +1225,61 @@ class VeilApplication:
             )
             self._broadcast_local_state()
 
+    def _get_voice_install_payload(self) -> dict[str, Any]:
+        try:
+            from ..voice.model_pack import local_voice_install_status
+
+            profiles = local_voice_install_status()
+        except Exception:
+            profiles = {}
+        return {
+            "installing": bool(self._voice_install_busy),
+            "status": str(self._voice_install_status or ""),
+            "profiles": profiles,
+        }
+
+    def _start_voice_profile_install(self, profile_id: str) -> None:
+        if self._voice_install_busy:
+            return
+        self._voice_install_busy = True
+        self._voice_install_status = f"Preparing {profile_id}…"
+        self._broadcast_local_state()
+
+        def _bg():
+            try:
+                from ..voice.model_pack import install_voice_profile
+
+                def _prog(msg: str) -> None:
+                    self._voice_install_status = str(msg or "")
+                    self._broadcast_local_state()
+
+                spec = install_voice_profile(profile_id, progress_cb=_prog)
+                self.config.stt_engine = str(spec.get("stt_engine") or self.config.stt_engine)
+                self.config.whisper_model = str(spec.get("whisper_model") or self.config.whisper_model)
+                self.config.whisper_device = str(spec.get("whisper_device") or self.config.whisper_device)
+                self.config.tts_engine = str(spec.get("tts_engine") or self.config.tts_engine)
+                self.config.local_voice_enabled = True
+                self.config.save()
+                self.stt = None
+                self.tts = None
+                self.mic = None
+                self._ensure_local_voice()
+                self._voice_install_status = f"Installed {spec.get('label', profile_id)}."
+            except Exception as exc:
+                self._voice_install_status = f"Install failed: {exc}"
+            finally:
+                self._voice_install_busy = False
+                self._broadcast_local_state()
+
+        threading.Thread(target=_bg, daemon=True, name="veil-voice-install").start()
+
     def _refresh_workspace_models(self, force_refresh: bool = False) -> None:
         def _bg():
             try:
+                if force_refresh:
+                    from ..connectors.model_catalog import invalidate_catalog_cache
+
+                    invalidate_catalog_cache()
                 models = self.router.discover_available_models(force_refresh=force_refresh)
                 self._safe_emit(self.bridge.models_loaded, models)
             except Exception:
@@ -1291,10 +1345,29 @@ class VeilApplication:
                         wake_message=wake_message,
                     )
                     if not res.get("ok"):
+                        err_txt = str(res.get("error") or "Live voice failed")
+                        err_low = err_txt.lower()
+                        plan_unavailable = pid == "codex" or any(
+                            tok in err_low for tok in ("not available", "unavailable", "removed", "upgrade", "not supported")
+                        )
+                        if (self.config.voice_backend or "auto").strip().lower() == "auto" and (
+                            self.config.local_voice_enabled or plan_unavailable
+                        ):
+                            if not self.config.local_voice_enabled:
+                                self.config.local_voice_enabled = True
+                                self.config.save()
+                            if self._ensure_local_voice() and self.mic is not None:
+                                self.mic.start()
+                                self._set_voice_state("listening")
+                                self._safe_emit(
+                                    self.bridge.status_text,
+                                    f"{pid.title()} voice unavailable ({err_txt}) — shifted to Veil local voice.",
+                                )
+                                return
                         self._safe_emit(self.bridge.voice_state_changed, "idle")
                         self._safe_emit(
                             self.bridge.status_text,
-                            f"{res.get('error', 'Live voice failed')}.",
+                            f"{err_txt}.",
                         )
 
                 threading.Thread(target=_start_conpty, daemon=True, name="veil-voice-start").start()
@@ -2045,6 +2118,7 @@ class VeilApplication:
                 self.config.permission_mode,
             ),
             "cli_voice_presets": get_cli_voice_presets(self.config.provider),
+            "voice_install": self._get_voice_install_payload(),
             "displays": displays,
             "meet_audio_devices": list(self._meet_audio_devices),
             "update_status": self._update_status_text,
@@ -2158,15 +2232,26 @@ class VeilApplication:
             return {"stopped": True}
 
         if act == "set_provider":
+            prev_provider = self.config.provider
             if "provider" in msg and str(msg.get("provider") or "").strip():
                 self.config.provider = str(msg["provider"]).strip()
             if "model" in msg and isinstance(msg.get("model"), str):
                 self.config.model = msg["model"].strip()
             if "effort" in msg and str(msg.get("effort") or "").strip():
                 self.config.thinking_effort = str(msg["effort"]).strip().lower()
+
+            prov_models = [m for m in (self._discovered_models or []) if m.get("provider") == self.config.provider]
+            if self.config.provider != prev_provider and prov_models:
+                if not any(m.get("model") == self.config.model or m.get("family") == self.config.model for m in prov_models):
+                    first_m = prov_models[0]
+                    self.config.model = str(first_m.get("model") or "")
+                    effs = first_m.get("supported_efforts") or []
+                    if effs and self.config.thinking_effort not in effs:
+                        self.config.thinking_effort = str(effs[0])
+
             self.config.save()
             self.router.update_config(self.config)
-            if not any(m.get("provider") == self.config.provider for m in (self._discovered_models or [])):
+            if self.config.provider != "auto" and not prov_models:
                 self._refresh_workspace_models(force_refresh=True)
             self._sync_pty_voice_config()
             self._push_callveil_state()
@@ -2274,6 +2359,11 @@ class VeilApplication:
         if act == "install_update":
             self.install_pending_update()
             return {"installing": True}
+
+        if act == "install_voice_profile":
+            profile_id = str(msg.get("profile_id") or "parakeet").strip().lower()
+            self._start_voice_profile_install(profile_id)
+            return {"installing": True, "profile_id": profile_id}
 
         if act == "install_plugin":
             spec = str(msg.get("spec") or "").strip()

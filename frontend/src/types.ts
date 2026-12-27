@@ -141,6 +141,21 @@ export interface VoiceState {
   meet_active: boolean;
 }
 
+export interface VoiceProfileStatus {
+  id: string;
+  label: string;
+  stt_engine?: string;
+  tts_engine?: string;
+  download_mb?: number;
+  installed: boolean;
+}
+
+export interface VoiceInstallState {
+  installing: boolean;
+  status: string;
+  profiles: Record<string, VoiceProfileStatus>;
+}
+
 export interface AppState {
   conversations: ConversationSummary[];
   active_conversation_id: string;
@@ -174,6 +189,7 @@ export interface AppState {
   version: string;
   settings: VeilSettings;
   voice_state: VoiceState;
+  voice_install?: VoiceInstallState;
   wake_training?: WakeTrainingState;
   pairing_info: PairingInfo;
 }

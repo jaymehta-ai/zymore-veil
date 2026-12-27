@@ -335,7 +335,7 @@ class SpeechToText:
                 return "" if _is_whisper_hallucination(txt) else txt
             except Exception:
                 pass
-        if self.engine in {"sherpa-nemotron", "sherpa-moonshine"}:
+        if self.engine in {"sherpa-nemotron", "sherpa-moonshine", "sherpa-parakeet"}:
             sherpa_txt = self._transcribe_sherpa(wav_bytes)
             if sherpa_txt is not None:
                 return sherpa_txt
@@ -411,18 +411,19 @@ class SpeechToText:
                 raise
 
     def _transcribe_sherpa(self, wav_bytes: bytes) -> str | None:
-        """Optional CPU-only sherpa-onnx streaming STT (Nemotron 3.5 / Moonshine v2); returns None to fall back cleanly."""
+        """Optional CPU-only sherpa-onnx STT (Parakeet TDT / Nemotron 3.5 / Moonshine v2); returns None to fall back cleanly."""
         try:
             import sherpa_onnx  # type: ignore
 
             from .model_pack import local_models_dir
 
             root = local_models_dir()
-            model_dir = root / (
-                "sherpa-onnx-moonshine-v2-streaming-en"
-                if self.engine == "sherpa-moonshine"
-                else "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8"
-            )
+            if self.engine == "sherpa-parakeet":
+                model_dir = root / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+            elif self.engine == "sherpa-moonshine":
+                model_dir = root / "sherpa-onnx-moonshine-v2-streaming-en"
+            else:
+                model_dir = root / "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8"
             if not model_dir.is_dir():
                 return None
             audio_np = wav_bytes_to_float32(wav_bytes, target_rate=16000)
@@ -432,6 +433,29 @@ class SpeechToText:
             if not tokens.is_file():
                 return None
             rec = getattr(self, "_sherpa_rec", None)
+            if self.engine == "sherpa-parakeet":
+                if rec is None:
+                    enc = next(model_dir.glob("*encoder*.onnx"), None)
+                    dec = next(model_dir.glob("*decoder*.onnx"), None)
+                    joiner = next(model_dir.glob("*joiner*.onnx"), None)
+                    if enc and dec and joiner and hasattr(sherpa_onnx, "OfflineRecognizer"):
+                        rec = sherpa_onnx.OfflineRecognizer.from_transducer(
+                            tokens=str(tokens),
+                            encoder=str(enc),
+                            decoder=str(dec),
+                            joiner=str(joiner),
+                            num_threads=4,
+                            provider="cpu",
+                            model_type="nemo_transducer",
+                        )
+                        self._sherpa_rec = rec
+                if rec is None:
+                    return None
+                stream = rec.create_stream()
+                stream.accept_waveform(16000, audio_np)
+                rec.decode_stream(stream)
+                return str(getattr(stream.result, "text", "") or "").strip()
+
             if rec is None:
                 enc = next(model_dir.glob("*encoder*.onnx"), None)
                 dec = next(model_dir.glob("*decoder*.onnx"), None)
