@@ -145,6 +145,9 @@ def parse_codex_models_json(raw: Any) -> list[dict[str, Any]]:
             continue
         if row.get("stale") is True or row.get("deprecated") is True:
             continue
+        vis = str(row.get("visibility") or "").strip().lower()
+        if vis == "hide":
+            continue
         seen.add(slug)
 
         raw_levels = row.get("supported_reasoning_levels") or row.get("reasoning_levels") or []
@@ -185,8 +188,20 @@ def fetch_codex_catalog(
     if not force_refresh and cached and (now - cached[0]) < _CACHE_TTL_SEC:
         return list(cached[1])
 
-    # 1. Prefer live `codex debug models --bundled`
-    if codex_cmd:
+    # 1. Prefer `~/.codex/models_cache.json` (live account/plan-scoped models from Codex CLI)
+    cache_file = (home or Path.home()) / ".codex" / "models_cache.json"
+    if cache_file.is_file():
+        try:
+            items = parse_codex_models_json(cache_file.read_text(encoding="utf-8"))
+            if items:
+                _CATALOG_CACHE["codex"] = (now, items)
+                return items
+        except OSError:
+            pass
+
+    # 2. Fallback to `codex debug models --bundled` only when authenticated but no account cache exists yet
+    auth_file = (home or Path.home()) / ".codex" / "auth.json"
+    if codex_cmd and auth_file.is_file():
         try:
             proc = subprocess.run(
                 [*codex_cmd, "debug", "models", "--bundled"],
@@ -203,17 +218,6 @@ def fetch_codex_catalog(
                     _CATALOG_CACHE["codex"] = (now, items)
                     return items
         except Exception:
-            pass
-
-    # 2. Fallback to `~/.codex/models_cache.json`
-    cache_file = (home or Path.home()) / ".codex" / "models_cache.json"
-    if cache_file.is_file():
-        try:
-            items = parse_codex_models_json(cache_file.read_text(encoding="utf-8"))
-            if items:
-                _CATALOG_CACHE["codex"] = (now, items)
-                return items
-        except OSError:
             pass
 
     if codex_cmd:
@@ -267,6 +271,8 @@ def resolve_agy_model_and_effort(
                 if not item.get("supports_effort", True):
                     return str(item["model"]), ""
                 return str(item["model"]), clamp_effort(req_eff, supported)
+        # Model is not in the authenticated CLI catalog — fall back to CLI default
+        return "", clamp_effort(req_eff, ["low", "medium", "high"])
 
     if m_suf:
         return req_model, ""
@@ -288,8 +294,19 @@ def resolve_codex_model_and_effort(
                 if not supported:
                     return req_model, ""
                 return req_model, clamp_effort(req_eff, supported)
+        # Model is not in the authenticated Codex catalog — clamp to first available plan model
+        first = next((item for item in catalog if item.get("provider") == "codex"), None)
+        if first:
+            supported = first.get("supported_efforts") or []
+            return str(first.get("model") or ""), (clamp_effort(req_eff, supported) if supported else "")
     return req_model, clamp_effort(req_eff, ["low", "medium", "high", "xhigh"])
 
 
 def invalidate_catalog_cache() -> None:
     _CATALOG_CACHE.clear()
+    try:
+        from . import opencode_cli
+
+        opencode_cli._OPENCODE_MODELS_CACHE = (0.0, [])
+    except Exception:
+        pass
