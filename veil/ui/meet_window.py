@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QSizeGrip, QVBoxLayout, QWidget
 
 from ..win32.dpi import match_qt_screen
 from ..win32.screen import ScreenCapture
@@ -108,7 +108,8 @@ class MeetWindow(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(420, 380)
+        self.setMinimumSize(380, 360)
+        self.resize(520, 560)
         self._place_corner()
 
         layout = QVBoxLayout(self)
@@ -139,6 +140,15 @@ class MeetWindow(QWidget):
 
         self.view.setHtml(inject_webchannel(MEET_HTML))
         layout.addWidget(self.view)
+        self._grip = QSizeGrip(self)
+        self._grip.setFixedSize(18, 18)
+        self._grip.setStyleSheet("background: transparent;")
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "_grip"):
+            self._grip.move(self.width() - self._grip.width() - 4, self.height() - self._grip.height() - 4)
+            self._grip.raise_()
 
     def _run_js(self, code: str) -> None:
         if self._page_ready:

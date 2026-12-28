@@ -1780,6 +1780,7 @@ class VeilApplication:
 
         # Save raw WAV so Antigravity CLI (Gemini) can also inspect audio directly if needed
         import tempfile
+        from pathlib import Path
 
         clip_path = Path(tempfile.gettempdir()) / f"veil_meet_{speaker_tag.split()[0].lower()}_{int(time.time() * 1000)}.wav"
         try:

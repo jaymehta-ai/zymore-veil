@@ -107,13 +107,15 @@ MEET_HTML = r"""<!DOCTYPE html>
     align-items: center;
     justify-content: center;
     font-size: 13px;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: all 140ms ease;
   }
   .icon-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
   .icon-btn.quit:hover { background: rgba(239, 68, 68, 0.35); border-color: rgba(248, 113, 113, 0.65); color: #FECACA; }
 
   .heard-box {
-    margin: 10px 14px 0;
+    margin: 8px 14px 0;
     padding: 8px 11px;
     border-radius: 12px;
     background: rgba(99, 102, 241, 0.13);
@@ -121,10 +123,14 @@ MEET_HTML = r"""<!DOCTYPE html>
     font-size: 12px;
     line-height: 1.38;
     color: #E0E7FF;
-    max-height: 92px;
+    max-height: 76px;
     overflow-y: auto;
+    overflow-x: hidden;
+    word-break: break-word;
     flex-shrink: 0;
   }
+  .heard-box::-webkit-scrollbar { width: 4px; height: 4px; }
+  .heard-box::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.2); border-radius: 4px; }
   .heard-top {
     display: flex;
     align-items: center;
@@ -480,7 +486,10 @@ function setAgentName(name) {
 }
 
 function setHeard(text) {
-  document.getElementById("heardText").textContent = (text || "").trim() || "Waiting for speech on speakers/headset…";
+  const clean = (text || "").trim();
+  const el = document.getElementById("heardText");
+  if (!el) return;
+  el.textContent = clean.length > 260 ? clean.slice(0, 257) + "…" : (clean || "Waiting for speech on speakers/headset…");
 }
 
 function setAudioDevices(devices, selected) {
