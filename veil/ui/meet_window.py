@@ -23,6 +23,7 @@ class _MeetBridge(QObject):
     toggle_display_req = Signal()
     toggle_mic_req = Signal()
     toggle_speaker_req = Signal()
+    toggle_tts_req = Signal()
     toggle_interval_req = Signal()
     select_device_req = Signal(str)
     hide_req = Signal()
@@ -48,6 +49,10 @@ class _MeetBridge(QObject):
     @Slot()
     def on_toggle_speaker(self) -> None:
         self.toggle_speaker_req.emit()
+
+    @Slot()
+    def on_toggle_tts(self) -> None:
+        self.toggle_tts_req.emit()
 
     @Slot()
     def on_toggle_interval(self) -> None:
@@ -77,6 +82,7 @@ class MeetWindow(QWidget):
     toggle_display_access = Signal()
     toggle_meet_mic = Signal()
     toggle_meet_speaker = Signal()
+    toggle_meet_tts = Signal()
     toggle_interval_record = Signal()
     audio_device_changed = Signal(str)
     quit_requested = Signal()
@@ -124,6 +130,7 @@ class MeetWindow(QWidget):
         self._bridge.toggle_display_req.connect(self.toggle_display_access.emit)
         self._bridge.toggle_mic_req.connect(self.toggle_meet_mic.emit)
         self._bridge.toggle_speaker_req.connect(self.toggle_meet_speaker.emit)
+        self._bridge.toggle_tts_req.connect(self.toggle_meet_tts.emit)
         self._bridge.toggle_interval_req.connect(self.toggle_interval_record.emit)
         self._bridge.select_device_req.connect(self.audio_device_changed.emit)
         self._bridge.hide_req.connect(self.hide)
@@ -187,9 +194,9 @@ class MeetWindow(QWidget):
     def set_display_access(self, enabled: bool) -> None:
         self._run_js(f"setDisplayAccess({json.dumps(bool(enabled))})")
 
-    def set_audio_toggles(self, mic_on: bool, speaker_on: bool, recording: bool) -> None:
+    def set_audio_toggles(self, mic_on: bool, speaker_on: bool, recording: bool, tts_on: bool = False) -> None:
         self._run_js(
-            f"setAudioToggles({json.dumps(bool(mic_on))}, {json.dumps(bool(speaker_on))}, {json.dumps(bool(recording))})"
+            f"setAudioToggles({json.dumps(bool(mic_on))}, {json.dumps(bool(speaker_on))}, {json.dumps(bool(recording))}, {json.dumps(bool(tts_on))})"
         )
 
     def set_status(self, text: str, busy: bool = False) -> None:

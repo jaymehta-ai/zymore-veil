@@ -121,6 +121,9 @@ MEET_HTML = r"""<!DOCTYPE html>
     font-size: 12px;
     line-height: 1.38;
     color: #E0E7FF;
+    max-height: 92px;
+    overflow-y: auto;
+    flex-shrink: 0;
   }
   .heard-top {
     display: flex;
@@ -203,7 +206,8 @@ MEET_HTML = r"""<!DOCTYPE html>
   }
 
   .body {
-    flex: 1;
+    flex: 1 1 0%;
+    min-height: 0;
     overflow-y: auto;
     padding: 12px 15px;
     display: flex;
@@ -381,6 +385,7 @@ MEET_HTML = r"""<!DOCTYPE html>
   <div class="meet-controls">
     <button class="ctrl-pill on" id="btnMeetMic" type="button" title="Toggle Microphone Input (works even in Live Mode)">Mic: ON</button>
     <button class="ctrl-pill on" id="btnMeetSpeaker" type="button" title="Toggle Meeting Speaker Audio Capture">Meet Audio: ON</button>
+    <button class="ctrl-pill" id="btnMeetTts" type="button" title="Speak Meet answers to your selected Voice Output Device">Speak: OFF</button>
     <button class="ctrl-pill" id="btnIntervalRec" type="button" title="Record an interval of Mic + Meet Audio and send to Gemini">● Record Interval</button>
     <button class="ctrl-pill" id="btnInterviewPrompt" type="button" title="Load Mock Interview context prompt">Interview Prompt</button>
   </div>
@@ -571,9 +576,10 @@ function setDisplayAccess(enabled) {
 let recIntervalTimer = null;
 let recSeconds = 0;
 
-function setAudioToggles(micOn, speakerOn, recording) {
+function setAudioToggles(micOn, speakerOn, recording, ttsOn) {
   const mBtn = document.getElementById("btnMeetMic");
   const sBtn = document.getElementById("btnMeetSpeaker");
+  const tBtn = document.getElementById("btnMeetTts");
   const rBtn = document.getElementById("btnIntervalRec");
   if (mBtn) {
     mBtn.textContent = micOn ? "Mic: ON" : "Mic: MUTED";
@@ -582,6 +588,10 @@ function setAudioToggles(micOn, speakerOn, recording) {
   if (sBtn) {
     sBtn.textContent = speakerOn ? "Meet Audio: ON" : "Meet Audio: OFF";
     sBtn.className = `ctrl-pill ${speakerOn ? "on" : "muted"}`;
+  }
+  if (tBtn && typeof ttsOn === "boolean") {
+    tBtn.textContent = ttsOn ? "Speak: ON" : "Speak: OFF";
+    tBtn.className = `ctrl-pill ${ttsOn ? "on" : ""}`;
   }
   if (rBtn) {
     if (recording) {
@@ -608,6 +618,7 @@ function setAudioToggles(micOn, speakerOn, recording) {
 
 document.getElementById("btnMeetMic")?.addEventListener("click", () => bridge && bridge.on_toggle_mic && bridge.on_toggle_mic());
 document.getElementById("btnMeetSpeaker")?.addEventListener("click", () => bridge && bridge.on_toggle_speaker && bridge.on_toggle_speaker());
+document.getElementById("btnMeetTts")?.addEventListener("click", () => bridge && bridge.on_toggle_tts && bridge.on_toggle_tts());
 document.getElementById("btnIntervalRec")?.addEventListener("click", () => bridge && bridge.on_toggle_interval && bridge.on_toggle_interval());
 document.getElementById("btnInterviewPrompt")?.addEventListener("click", () => {
   const inp = document.getElementById("askInput");

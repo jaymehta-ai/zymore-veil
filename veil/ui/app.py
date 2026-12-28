@@ -325,6 +325,7 @@ class VeilApplication:
         self._last_meet_prompt: str = ""
         self._meet_mic_muted: bool = False
         self._meet_speaker_paused: bool = False
+        self._meet_tts_enabled: bool = False
         self._interval_recording: bool = False
 
         # Core stealth UI surfaces
@@ -832,6 +833,7 @@ class VeilApplication:
         self.meet_win.toggle_display_access.connect(self.toggle_display_access)
         self.meet_win.toggle_meet_mic.connect(self._toggle_meet_mic)
         self.meet_win.toggle_meet_speaker.connect(self._toggle_meet_speaker)
+        self.meet_win.toggle_meet_tts.connect(self._toggle_meet_tts)
         self.meet_win.toggle_interval_record.connect(self._toggle_interval_record)
         self.meet_win.audio_device_changed.connect(self._on_meet_audio_device_changed)
         self.meet_win.quit_requested.connect(self.quit_completely)
@@ -1648,7 +1650,24 @@ class VeilApplication:
             not self._meet_mic_muted,
             not self._meet_speaker_paused,
             self._interval_recording,
+            self._meet_tts_enabled,
         )
+
+    def _toggle_meet_tts(self) -> None:
+        self._meet_tts_enabled = not self._meet_tts_enabled
+        if not self._meet_tts_enabled and self.tts is not None:
+            try:
+                self.tts.stop(notify=False)
+            except Exception:
+                pass
+        self._sync_meet_toggles_ui()
+
+    def _speak_meet_reply(self, text: str) -> None:
+        if not self._meet_tts_enabled or not (text or "").strip():
+            return
+        if self._ensure_local_voice() and self.tts is not None:
+            self._sync_tts_config()
+            self.tts.speak(text)
 
     def _toggle_meet_mic(self) -> None:
         """Toggle Microphone input independently (works even while Live Mode is active)."""
@@ -1717,6 +1736,7 @@ class VeilApplication:
                 self._safe_emit(self.bridge.meet_heard, combined)
                 res = self.router.run_command(combined, source="Meet")
                 self._safe_emit(self.bridge.meet_answer_ready, combined, res.reply)
+                self._speak_meet_reply(res.reply)
             except Exception as exc:
                 self._safe_emit(self.bridge.meet_stt_notice, f"Interval error: {exc}")
                 self._safe_emit(self.bridge.meet_status, "Listening Audio", False)
@@ -1812,6 +1832,7 @@ class VeilApplication:
             try:
                 res = self.router.run_command(f"[USER] {q}", source="Meet")
                 self._safe_emit(self.bridge.meet_answer_ready, f"[USER] {q}", res.reply)
+                self._speak_meet_reply(res.reply)
             except Exception as exc:
                 self._safe_emit(self.bridge.meet_answer_ready, f"[USER] {q}", f"Error: {exc}")
             finally:
@@ -1840,6 +1861,7 @@ class VeilApplication:
                         try:
                             res = self.router.run_command(tagged, source="Meet")
                             self._safe_emit(self.bridge.meet_answer_ready, tagged, res.reply)
+                            self._speak_meet_reply(res.reply)
                         finally:
                             self._meet_answering = False
             except Exception as exc:
