@@ -2601,6 +2601,77 @@ class VeilApplication:
             self._safe_emit(self.bridge.local_ws_ui_action, "select_workspace", {"path": ws})
             return {"workspace_dir": ws}
 
+        if act == "list_workspace_files":
+            root = Path(self.config.workspace_dir or os.getcwd()).resolve()
+            if not root.is_dir():
+                return {"root": str(root), "files": []}
+            skip = {".git", "node_modules", ".venv", "__pycache__", "dist", ".pytest_cache"}
+            files: list[str] = []
+            for p in sorted(root.rglob("*")):
+                if any(part in skip for part in p.parts):
+                    continue
+                if p.is_file():
+                    try:
+                        files.append(str(p.relative_to(root)).replace("\\", "/"))
+                    except ValueError:
+                        continue
+                    if len(files) >= 180:
+                        break
+            return {"root": str(root), "files": files}
+
+        if act == "read_workspace_file":
+            root = Path(self.config.workspace_dir or os.getcwd()).resolve()
+            rel = str(msg.get("path") or "").strip()
+            target = (root / rel).resolve()
+            if not rel or not target.is_relative_to(root) or not target.is_file():
+                raise ValueError("File not found inside workspace.")
+            text = target.read_text(encoding="utf-8", errors="replace")
+            return {"path": rel.replace("\\", "/"), "content": text[:120000]}
+
+        if act == "write_workspace_file":
+            root = Path(self.config.workspace_dir or os.getcwd()).resolve()
+            rel = str(msg.get("path") or "").strip()
+            content = str(msg.get("content") or "")
+            target = (root / rel).resolve()
+            if not rel or not target.is_relative_to(root):
+                raise ValueError("Invalid file path outside workspace.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            return {"path": rel.replace("\\", "/"), "saved": True}
+
+        if act == "run_workspace_code":
+            root = Path(self.config.workspace_dir or os.getcwd()).resolve()
+            lang = str(msg.get("lang") or "python").strip().lower()
+            code = str(msg.get("code") or "")
+            rel = str(msg.get("path") or "").strip()
+            if rel:
+                target = (root / rel).resolve()
+                if not target.is_relative_to(root):
+                    raise ValueError("Invalid path outside workspace.")
+            if lang in {"py", "python"}:
+                cmd = [sys.executable, "-c", code] if not rel else [sys.executable, str((root / rel).resolve())]
+            elif lang in {"js", "javascript", "node"}:
+                cmd = ["node", "-e", code] if not rel else ["node", str((root / rel).resolve())]
+            elif lang in {"ps1", "powershell"}:
+                cmd = ["powershell", "-NoProfile", "-Command", code]
+            else:
+                raise ValueError(f"Unsupported runner language: {lang}")
+            proc = subprocess.run(
+                cmd,
+                cwd=str(root) if root.is_dir() else None,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+                **no_window_kwargs(),
+            )
+            return {
+                "returncode": proc.returncode,
+                "stdout": (proc.stdout or "")[:20000],
+                "stderr": (proc.stderr or "")[:20000],
+            }
+
         if act == "open_debug_terminal":
             self._safe_emit(self.bridge.local_ws_ui_action, "open_debug_terminal", {})
             return {"opened": True}

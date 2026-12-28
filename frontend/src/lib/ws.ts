@@ -109,6 +109,32 @@ export class VeilWSClient {
     return true;
   }
 
+  request<T = Record<string, unknown>>(action: string, payload: Record<string, unknown> = {}, timeoutMs = 25000): Promise<T> {
+    return new Promise((resolve, reject) => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        reject(new Error("WebSocket is not connected."));
+        return;
+      }
+      const request_id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const timer = window.setTimeout(() => {
+        off();
+        reject(new Error(`Request timed out (${action}).`));
+      }, timeoutMs);
+      const off = this.onMessage((msg) => {
+        if (msg.type === "action_result" && msg.request_id === request_id) {
+          window.clearTimeout(timer);
+          off();
+          if (msg.ok) {
+            resolve(msg as unknown as T);
+          } else {
+            reject(new Error(msg.error || `Action failed (${action}).`));
+          }
+        }
+      });
+      this.ws.send(JSON.stringify({ action, request_id, ...payload }));
+    });
+  }
+
   respondApproval(approvalId: string, approved: boolean): boolean {
     return this.send("approve_action", { approval_id: approvalId, approved });
   }

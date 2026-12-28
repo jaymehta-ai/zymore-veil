@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "rea
 import {
   Bell,
   Check,
+  Code2,
   Copy,
   Eye,
   EyeOff,
@@ -13,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { VeilWSClient, type IncomingMessage } from "./lib/ws";
+import { writeClipboardText } from "./lib/clipboard";
 import { normalizeAppState, normalizeTurnEvent } from "./lib/normalize";
 import type { AppState, ChatMessage, PermissionMode, PermissionPrompt, TurnEvent } from "./types";
 import { Composer } from "./components/Composer";
@@ -25,6 +27,9 @@ const LazySettingsModal = lazy(() =>
 );
 const LazyPluginsModal = lazy(() =>
   import("./components/PluginsModal").then((m) => ({ default: m.PluginsModal }))
+);
+const LazyIdeDrawer = lazy(() =>
+  import("./components/IdeDrawer").then((m) => ({ default: m.IdeDrawer }))
 );
 
 const EMPTY_STATE: AppState = {
@@ -61,8 +66,19 @@ const EMPTY_STATE: AppState = {
     auto_start_voice: true,
     wake_word_enabled: false,
     wake_word: "",
-    local_voice_enabled: false,
-    voice_backend: "auto",
+    local_voice_enabled: true,
+    voice_backend: "veil_local",
+    tts_enabled: true,
+    tts_engine: "kokoro",
+    tts_preset: "male",
+    tts_voice: "en-US-AndrewMultilingualNeural",
+    kokoro_voice: "am_adam",
+    tts_natural_breathing: true,
+    tts_stream_live: true,
+    speech_mode: "all",
+    barge_in_enabled: true,
+    vad_engine: "silero",
+    stt_engine: "faster-whisper",
     cli_voice: "",
     show_subtitles: false,
     sound_enabled: true,
@@ -108,12 +124,24 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<"appearance" | "context">("appearance");
   const [pluginsOpen, setPluginsOpen] = useState(false);
+  const [ideOpen, setIdeOpen] = useState(false);
+  const [ideSnippet, setIdeSnippet] = useState<{ code: string; lang: string }>({ code: "", lang: "python" });
   const [copiedAll, setCopiedAll] = useState(false);
   const [approvals, setApprovals] = useState<PermissionPrompt[]>([]);
   const [incomingCall, setIncomingCall] = useState<{ caller: string; reason: string } | null>(null);
   const [showNotifyPrompt, setShowNotifyPrompt] = useState(
     () => typeof Notification !== "undefined" && Notification.permission === "default" && window.innerWidth < 768
   );
+
+  useEffect(() => {
+    const onOpenIde = (e: Event) => {
+      const detail = (e as CustomEvent<{ code?: string; lang?: string }>).detail || {};
+      setIdeSnippet({ code: detail.code || "", lang: detail.lang || "python" });
+      setIdeOpen(true);
+    };
+    window.addEventListener("veil-open-ide", onOpenIde);
+    return () => window.removeEventListener("veil-open-ide", onOpenIde);
+  }, []);
 
   // Sync theme token to <html>
   useEffect(() => {
@@ -292,7 +320,7 @@ export default function App() {
       .map((m) => `${m.role === "user" ? "User" : "Assistant"}:\n${(m.text ?? m.content ?? "").trim()}`)
       .join("\n\n");
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboardText(text);
       setCopiedAll(true);
       window.setTimeout(() => setCopiedAll(false), 1500);
     } catch {
@@ -397,6 +425,17 @@ export default function App() {
                 }`}
               >
                 {state.stealth ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIdeOpen((v) => !v)}
+                title="Toggle Workspace IDE"
+                className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
+                  ideOpen ? "bg-[var(--pill-hover)] text-ink" : "text-muted hover:bg-[var(--pill)] hover:text-ink"
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">IDE</span>
               </button>
               <button
                 type="button"
@@ -532,11 +571,29 @@ export default function App() {
             }
             onToggleDictate={() => send("toggle_dictate")}
             onToggleMic={() => send("toggle_mic")}
+            onToggleMeeting={() => send("toggle_meeting")}
             onToggleSound={() => send("toggle_sound")}
             onPickWorkspace={() => send("pick_workspace")}
           />
         </div>
       </main>
+
+      {ideOpen ? (
+        <Suspense fallback={null}>
+          <LazyIdeDrawer
+            open={ideOpen}
+            workspaceDir={state.workspace_dir || ""}
+            initialCode={ideSnippet.code}
+            initialLang={ideSnippet.lang}
+            onClose={() => setIdeOpen(false)}
+            onRequest={(action, payload) =>
+              wsRef.current
+                ? wsRef.current.request(action, payload)
+                : Promise.reject(new Error("Not connected"))
+            }
+          />
+        </Suspense>
+      ) : null}
 
       {/* Modals (lazy-loaded on demand to keep initial JS bundle tiny) */}
       {settingsOpen ? (
@@ -549,6 +606,9 @@ export default function App() {
             onUpdateSettings={(patch) => send("update_settings", { settings: patch })}
             onSetProvider={(provider, model, effort) => send("set_provider", { provider, model, effort })}
             onRefreshModels={() => send("refresh_models")}
+            onPreviewVoice={(preset, engine, breathing) =>
+              send("preview_voice", { tts_preset: preset, tts_engine: engine, tts_natural_breathing: breathing })
+            }
             onInstallVoiceProfile={(profileId) => send("install_voice_profile", { profile_id: profileId })}
             onOpenDebugTerminal={() => send("open_debug_terminal")}
             onCheckUpdates={() => send("check_updates")}

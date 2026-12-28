@@ -234,15 +234,52 @@ MEET_HTML = r"""<!DOCTYPE html>
     color: #BAE6FD;
   }
   .answer-card pre {
-    background: rgba(2, 6, 14, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 9px;
-    padding: 8px 10px;
+    background: rgba(2, 6, 14, 0.85);
+    border: none;
+    border-radius: 0;
+    padding: 10px 12px;
     overflow-x: auto;
-    font-family: Consolas, monospace;
+    font-family: "Cascadia Code", Consolas, monospace;
     font-size: 11.5px;
+    line-height: 1.5;
+    white-space: pre;
+    tab-size: 2;
     color: #E2E8F0;
-    margin: 6px 0;
+    margin: 0;
+  }
+  .code-wrap {
+    margin: 8px 0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    overflow: hidden;
+    background: rgba(2, 6, 14, 0.85);
+  }
+  .code-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    font-size: 10.5px;
+    color: #94A3B8;
+  }
+  .copy-code-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #CBD5E1;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 10.5px;
+    cursor: pointer;
+  }
+  .copy-code-btn:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
+  .qa-q {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #A5B4FC;
+    margin-bottom: 6px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   .footer {
@@ -340,15 +377,23 @@ function esc(s) {
 }
 
 function formatStructuredMarkdown(raw) {
-  let html = esc(raw || "");
-  // Fenced code blocks
-  html = html.replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_, code) => `<pre>${code.trim()}</pre>`);
+  const codeBlocks = [];
+  const rawStr = String(raw || "").replace(/\r\n/g, "\n");
+  // Extract fenced code blocks BEFORE line trimming so indentation & blank lines stay 100% intact
+  const withTokens = rawStr.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    const cleanCode = code.replace(/\n$/, "");
+    codeBlocks.push({ lang: (lang || "code").trim() || "code", code: cleanCode });
+    return `\n@@CODEBLOCK_${idx}@@\n`;
+  });
+
+  let html = esc(withTokens);
   // Headings like **Answer:**, **Explanation:**, **Key Tip:**
   html = html.replace(/\*\*([^*]+:)\*\*/g, (_, h) => `<h3>${h.replace(/:$/, "")}</h3>`);
   html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
 
-  const lines = html.split(/\r?\n/);
+  const lines = html.split(/\n/);
   let out = [];
   let inList = false;
   for (const line of lines) {
@@ -357,13 +402,23 @@ function formatStructuredMarkdown(raw) {
       if (inList) { out.push("</ul>"); inList = false; }
       continue;
     }
+    const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
+    if (cbMatch) {
+      if (inList) { out.push("</ul>"); inList = false; }
+      const blk = codeBlocks[Number(cbMatch[1])];
+      const b64 = btoa(unescape(encodeURIComponent(blk.code)));
+      out.push(
+        `<div class="code-wrap"><div class="code-bar"><span>${esc(blk.lang)}</span><button class="copy-code-btn" type="button" data-code="${b64}" onclick="copyCodeBlock(this)">Copy</button></div><pre><code>${esc(blk.code)}</code></pre></div>`
+      );
+      continue;
+    }
     const bullet = trimmed.match(/^[-*•]\s+(.*)$/);
     if (bullet) {
       if (!inList) { out.push("<ul>"); inList = true; }
       out.push(`<li>${bullet[1]}</li>`);
     } else {
       if (inList) { out.push("</ul>"); inList = false; }
-      if (trimmed.startsWith("<h3>") || trimmed.startsWith("<pre>")) {
+      if (trimmed.startsWith("<h3>")) {
         out.push(trimmed);
       } else {
         out.push(`<p>${trimmed}</p>`);
@@ -372,6 +427,15 @@ function formatStructuredMarkdown(raw) {
   }
   if (inList) out.push("</ul>");
   return out.join("\n");
+}
+
+function copyCodeBlock(btn) {
+  try {
+    const raw = decodeURIComponent(escape(atob(btn.getAttribute("data-code") || "")));
+    navigator.clipboard.writeText(raw);
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+  } catch {}
 }
 
 function setAgentName(name) {
@@ -427,16 +491,30 @@ function setStatus(text, busy) {
   b.classList.toggle("busy", !!busy);
 }
 
+function clearMeetHistory() {
+  const area = document.getElementById("answerArea");
+  if (!area) return;
+  area.innerHTML = `<div class="placeholder">Meet Mode is active. Listening for the next question…</div>`;
+}
+
 function setAnswer(question, answer) {
   if (question) setHeard(question);
   const area = document.getElementById("answerArea");
   const clean = (answer || "").trim();
   if (!clean) {
-    area.innerHTML = `<div class="placeholder">Meet Mode is active. Listening for the next question…</div>`;
+    if (!area.querySelector(".answer-card")) {
+      clearMeetHistory();
+    }
     return;
   }
-  area.innerHTML = `<div class="answer-card">${formatStructuredMarkdown(clean)}</div>`;
-  area.scrollTop = 0;
+  const ph = area.querySelector(".placeholder");
+  if (ph) ph.remove();
+  const card = document.createElement("div");
+  card.className = "answer-card";
+  const qHtml = question ? `<div class="qa-q">${esc(question)}</div>` : "";
+  card.innerHTML = `${qHtml}${formatStructuredMarkdown(clean)}`;
+  area.appendChild(card);
+  area.scrollTop = area.scrollHeight;
 }
 
 function submitAsk() {
@@ -463,7 +541,7 @@ document.getElementById("meetDeviceSel")?.addEventListener("change", (e) => {
   if (bridge && bridge.on_select_device) bridge.on_select_device(e.target.value || "auto");
 });
 document.getElementById("btnDisplay").addEventListener("click", () => bridge && bridge.on_toggle_display());
-document.getElementById("btnClear").addEventListener("click", () => setAnswer("", ""));
+document.getElementById("btnClear").addEventListener("click", () => clearMeetHistory());
 document.getElementById("btnHide").addEventListener("click", () => bridge && bridge.on_hide());
 document.getElementById("btnQuit").addEventListener("click", () => bridge && bridge.on_quit());
 
