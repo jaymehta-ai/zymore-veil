@@ -21,6 +21,9 @@ class _MeetBridge(QObject):
     ready = Signal()
     ask_req = Signal(str)
     toggle_display_req = Signal()
+    toggle_mic_req = Signal()
+    toggle_speaker_req = Signal()
+    toggle_interval_req = Signal()
     select_device_req = Signal(str)
     hide_req = Signal()
     quit_req = Signal()
@@ -37,6 +40,18 @@ class _MeetBridge(QObject):
     @Slot()
     def on_toggle_display(self) -> None:
         self.toggle_display_req.emit()
+
+    @Slot()
+    def on_toggle_mic(self) -> None:
+        self.toggle_mic_req.emit()
+
+    @Slot()
+    def on_toggle_speaker(self) -> None:
+        self.toggle_speaker_req.emit()
+
+    @Slot()
+    def on_toggle_interval(self) -> None:
+        self.toggle_interval_req.emit()
 
     @Slot(str)
     def on_select_device(self, device_name: str) -> None:
@@ -60,6 +75,9 @@ class MeetWindow(QWidget):
 
     ask_question = Signal(str)
     toggle_display_access = Signal()
+    toggle_meet_mic = Signal()
+    toggle_meet_speaker = Signal()
+    toggle_interval_record = Signal()
     audio_device_changed = Signal(str)
     quit_requested = Signal()
 
@@ -104,6 +122,9 @@ class MeetWindow(QWidget):
         self._bridge.ready.connect(self._on_ready)
         self._bridge.ask_req.connect(self.ask_question.emit)
         self._bridge.toggle_display_req.connect(self.toggle_display_access.emit)
+        self._bridge.toggle_mic_req.connect(self.toggle_meet_mic.emit)
+        self._bridge.toggle_speaker_req.connect(self.toggle_meet_speaker.emit)
+        self._bridge.toggle_interval_req.connect(self.toggle_interval_record.emit)
         self._bridge.select_device_req.connect(self.audio_device_changed.emit)
         self._bridge.hide_req.connect(self.hide)
         self._bridge.quit_req.connect(self.quit_requested.emit)
@@ -165,6 +186,11 @@ class MeetWindow(QWidget):
 
     def set_display_access(self, enabled: bool) -> None:
         self._run_js(f"setDisplayAccess({json.dumps(bool(enabled))})")
+
+    def set_audio_toggles(self, mic_on: bool, speaker_on: bool, recording: bool) -> None:
+        self._run_js(
+            f"setAudioToggles({json.dumps(bool(mic_on))}, {json.dumps(bool(speaker_on))}, {json.dumps(bool(recording))})"
+        )
 
     def set_status(self, text: str, busy: bool = False) -> None:
         self._run_js(f"setStatus({json.dumps(text)}, {json.dumps(busy)})")

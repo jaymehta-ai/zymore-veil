@@ -163,7 +163,7 @@ class VoiceDetector:
 
     def set_options(
         self,
-        rms_threshold: float | None = None,
+    def set_vad_options(
         silence_ms: int | None = None,
         use_silero: bool | None = None,
     ) -> None:
@@ -302,6 +302,20 @@ class MicRecorder:
             self._paused = False
             self.detector.set_speaking_guard(speaking)
 
+    def start_interval_capture(self) -> None:
+        with self._lock:
+            self._interval_frames: list[bytes] = []
+            self._interval_active = True
+
+    def stop_interval_capture(self) -> bytes:
+        with self._lock:
+            self._interval_active = False
+            frames = list(getattr(self, "_interval_frames", []))
+            self._interval_frames = []
+        if not frames:
+            return b""
+        return pcm16_to_wav(b"".join(frames), SAMPLE_RATE)
+
     def set_vad_options(
         self,
         rms_threshold: float | None = None,
@@ -330,6 +344,8 @@ class MicRecorder:
                 if not self._running or self._paused:
                     return
                 pcm = bytes(indata)
+                if getattr(self, "_interval_active", False):
+                    self._interval_frames.append(pcm)
                 level, wav_bytes, started = self.detector.push(pcm)
                 self._level_tick += 1
                 # Emit audio level at ~20Hz instead of 50Hz to avoid UI/WebEngine IPC overhead.
@@ -565,6 +581,20 @@ class LoopbackRecorder:
             if paused:
                 self.detector.reset()
 
+    def start_interval_capture(self) -> None:
+        with self._lock:
+            self._interval_frames: list[bytes] = []
+            self._interval_active = True
+
+    def stop_interval_capture(self) -> bytes:
+        with self._lock:
+            self._interval_active = False
+            frames = list(getattr(self, "_interval_frames", []))
+            self._interval_frames = []
+        if not frames:
+            return b""
+        return pcm16_to_wav(b"".join(frames), SAMPLE_RATE)
+
     def set_device(self, device_name: str) -> None:
         """Switch the active loopback device live without restarting Veil."""
         clean = (device_name or "auto").strip() or "auto"
@@ -636,6 +666,8 @@ class LoopbackRecorder:
                     mono_16k = resample_pcm16_to_16k_mono(in_data, src_rate, src_channels)
                     if not mono_16k:
                         return (None, pyaudio.paContinue)
+                    if getattr(self, "_interval_active", False):
+                        self._interval_frames.append(mono_16k)
                     level, wav_bytes, started = self.detector.push(mono_16k)
                     self._level_tick += 1
                     if self.on_level and (self._level_tick % 5 == 0 or started):

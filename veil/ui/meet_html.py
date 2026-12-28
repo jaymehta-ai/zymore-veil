@@ -166,6 +166,30 @@ MEET_HTML = r"""<!DOCTYPE html>
     background: linear-gradient(90deg, #38BDF8, #34D399);
     transition: width 80ms linear;
   }
+  .meet-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 14px 0;
+  }
+  .ctrl-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #CBD5E1;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .ctrl-pill:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+  .ctrl-pill.on { background: rgba(34, 197, 94, 0.18); border-color: rgba(52, 211, 153, 0.45); color: #86EFAC; }
+  .ctrl-pill.muted { background: rgba(239, 68, 68, 0.18); border-color: rgba(248, 113, 113, 0.45); color: #FCA5A5; }
+  .ctrl-pill.rec { background: rgba(244, 63, 94, 0.25); border-color: rgba(251, 113, 133, 0.65); color: #FECDD3; }
   .stt-banner {
     display: none;
     margin: 8px 14px 0;
@@ -354,6 +378,13 @@ MEET_HTML = r"""<!DOCTYPE html>
     <div id="heardText">Waiting for speech on speakers/headset…</div>
   </div>
 
+  <div class="meet-controls">
+    <button class="ctrl-pill on" id="btnMeetMic" type="button" title="Toggle Microphone Input (works even in Live Mode)">Mic: ON</button>
+    <button class="ctrl-pill on" id="btnMeetSpeaker" type="button" title="Toggle Meeting Speaker Audio Capture">Meet Audio: ON</button>
+    <button class="ctrl-pill" id="btnIntervalRec" type="button" title="Record an interval of Mic + Meet Audio and send to Gemini">● Record Interval</button>
+    <button class="ctrl-pill" id="btnInterviewPrompt" type="button" title="Load Mock Interview context prompt">Interview Prompt</button>
+  </div>
+
   <div class="body" id="answerArea">
     <div class="placeholder">
       Meet Mode is active. When a speaker asks a question in a meeting or mock interview, a fast, structured answer with explanation appears here automatically.
@@ -536,6 +567,54 @@ function setDisplayAccess(enabled) {
   b.style.background = enabled ? "rgba(34,197,94,0.22)" : "rgba(239,68,68,0.28)";
   b.style.color = enabled ? "#86EFAC" : "#FCA5A5";
 }
+
+let recIntervalTimer = null;
+let recSeconds = 0;
+
+function setAudioToggles(micOn, speakerOn, recording) {
+  const mBtn = document.getElementById("btnMeetMic");
+  const sBtn = document.getElementById("btnMeetSpeaker");
+  const rBtn = document.getElementById("btnIntervalRec");
+  if (mBtn) {
+    mBtn.textContent = micOn ? "Mic: ON" : "Mic: MUTED";
+    mBtn.className = `ctrl-pill ${micOn ? "on" : "muted"}`;
+  }
+  if (sBtn) {
+    sBtn.textContent = speakerOn ? "Meet Audio: ON" : "Meet Audio: OFF";
+    sBtn.className = `ctrl-pill ${speakerOn ? "on" : "muted"}`;
+  }
+  if (rBtn) {
+    if (recording) {
+      if (!recIntervalTimer) {
+        recSeconds = 0;
+        recIntervalTimer = setInterval(() => {
+          recSeconds += 1;
+          rBtn.textContent = `■ Stop & Send (${recSeconds}s)`;
+        }, 1000);
+      }
+      rBtn.textContent = `■ Stop & Send (${recSeconds}s)`;
+      rBtn.className = "ctrl-pill rec";
+    } else {
+      if (recIntervalTimer) {
+        clearInterval(recIntervalTimer);
+        recIntervalTimer = null;
+      }
+      recSeconds = 0;
+      rBtn.textContent = "● Record Interval";
+      rBtn.className = "ctrl-pill";
+    }
+  }
+}
+
+document.getElementById("btnMeetMic")?.addEventListener("click", () => bridge && bridge.on_toggle_mic && bridge.on_toggle_mic());
+document.getElementById("btnMeetSpeaker")?.addEventListener("click", () => bridge && bridge.on_toggle_speaker && bridge.on_toggle_speaker());
+document.getElementById("btnIntervalRec")?.addEventListener("click", () => bridge && bridge.on_toggle_interval && bridge.on_toggle_interval());
+document.getElementById("btnInterviewPrompt")?.addEventListener("click", () => {
+  const inp = document.getElementById("askInput");
+  if (!inp) return;
+  inp.value = "Mock interview active using the 3 repositories I shared in this chat. Answer each interviewer question directly with architecture details, trade-offs, and crisp code if asked (support English & Hindi/Hinglish questions).";
+  inp.focus();
+});
 
 document.getElementById("meetDeviceSel")?.addEventListener("change", (e) => {
   if (bridge && bridge.on_select_device) bridge.on_select_device(e.target.value || "auto");

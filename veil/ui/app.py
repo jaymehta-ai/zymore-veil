@@ -323,6 +323,9 @@ class VeilApplication:
         self._meeting_transcribing = False
         self._meet_answering = False
         self._last_meet_prompt: str = ""
+        self._meet_mic_muted: bool = False
+        self._meet_speaker_paused: bool = False
+        self._interval_recording: bool = False
 
         # Core stealth UI surfaces
         self.overlay = StealthOverlay(
@@ -827,6 +830,9 @@ class VeilApplication:
 
         self.meet_win.ask_question.connect(self._run_meet_question)
         self.meet_win.toggle_display_access.connect(self.toggle_display_access)
+        self.meet_win.toggle_meet_mic.connect(self._toggle_meet_mic)
+        self.meet_win.toggle_meet_speaker.connect(self._toggle_meet_speaker)
+        self.meet_win.toggle_interval_record.connect(self._toggle_interval_record)
         self.meet_win.audio_device_changed.connect(self._on_meet_audio_device_changed)
         self.meet_win.quit_requested.connect(self.quit_completely)
 
@@ -1627,13 +1633,155 @@ class VeilApplication:
         self._meet_audio_devices = [str(d.get("name") or "") for d in devs if isinstance(d, dict) and d.get("name")]
         self.meet_win.set_display_access(self.config.display_access_enabled)
         self.meet_win.set_audio_devices(devs, self.config.meet_audio_device)
+        self.meet_win.set_audio_toggles(not self._meet_mic_muted, not self._meet_speaker_paused, self._interval_recording)
         stt_notice = self._ensure_meet_audio()
         self.meet_win.set_stt_notice(stt_notice)
         self.meet_win.show()
         self.meet_win.raise_()
         if self.loopback is not None:
             self.loopback.start()
+            self.loopback.set_paused(self._meet_speaker_paused)
         threading.Thread(target=self.router.send_meet_context, args=(True,), daemon=True).start()
+
+    def _sync_meet_toggles_ui(self) -> None:
+        self.meet_win.set_audio_toggles(
+            not self._meet_mic_muted,
+            not self._meet_speaker_paused,
+            self._interval_recording,
+        )
+
+    def _toggle_meet_mic(self) -> None:
+        """Toggle Microphone input independently (works even while Live Mode is active)."""
+        self._meet_mic_muted = not self._meet_mic_muted
+        if self.mic is not None:
+            self.mic.set_paused(self._meet_mic_muted)
+        if self.pty_voice.is_live:
+            # F6 mutes/unmutes microphone in agy live voice
+            self.pty_voice._write("\x1b[17~")
+        self._sync_meet_toggles_ui()
+        self.bar.show_reply("Meet Mic Muted." if self._meet_mic_muted else "Meet Mic ON.")
+
+    def _toggle_meet_speaker(self) -> None:
+        """Toggle Meeting Speaker loopback capture independently."""
+        self._meet_speaker_paused = not self._meet_speaker_paused
+        if self.loopback is not None:
+            self.loopback.set_paused(self._meet_speaker_paused)
+        self._sync_meet_toggles_ui()
+        self.bar.show_reply("Meet Speaker Audio OFF." if self._meet_speaker_paused else "Meet Speaker Audio ON.")
+
+    def _toggle_interval_record(self) -> None:
+        """Record an interval of Mic + Meet Speaker audio and dispatch to Gemini/active session."""
+        if not self._interval_recording:
+            self._ensure_meet_audio()
+            if not self._meet_mic_muted:
+                ok_mic, _ = self._ensure_one_way_mic()
+                if ok_mic and self.mic is not None:
+                    if not self.mic.is_running:
+                        self.mic.start()
+                    self.mic.set_paused(False)
+                    self.mic.start_interval_capture()
+            if not self._meet_speaker_paused and self.loopback is not None:
+                if not self.loopback.is_running:
+                    self.loopback.start()
+                self.loopback.set_paused(False)
+                self.loopback.start_interval_capture()
+            self._interval_recording = True
+            self._sync_meet_toggles_ui()
+            self.bridge.meet_status.emit("Recording Interval…", True)
+            return
+
+        self._interval_recording = False
+        mic_wav = self.mic.stop_interval_capture() if self.mic is not None else b""
+        spk_wav = self.loopback.stop_interval_capture() if self.loopback is not None else b""
+        self._sync_meet_toggles_ui()
+        if not mic_wav and not spk_wav:
+            self.bridge.meet_status.emit("Listening Audio", False)
+            return
+        self.bridge.meet_status.emit("Sending to Gemini…", True)
+
+        def _bg():
+            try:
+                parts: list[str] = []
+                if spk_wav:
+                    txt = self._audio_to_prompt_part(spk_wav, "INTERVIEWER / MEETING")
+                    if txt:
+                        parts.append(txt)
+                if mic_wav:
+                    txt = self._audio_to_prompt_part(mic_wav, "USER")
+                    if txt:
+                        parts.append(txt)
+                combined = "\n".join(parts).strip()
+                if not combined:
+                    self._safe_emit(self.bridge.meet_status, "Listening Audio", False)
+                    return
+                self._safe_emit(self.bridge.meet_heard, combined)
+                res = self.router.run_command(combined, source="Meet")
+                self._safe_emit(self.bridge.meet_answer_ready, combined, res.reply)
+            except Exception as exc:
+                self._safe_emit(self.bridge.meet_stt_notice, f"Interval error: {exc}")
+                self._safe_emit(self.bridge.meet_status, "Listening Audio", False)
+
+        threading.Thread(target=_bg, daemon=True, name="veil-interval-send").start()
+
+    def _audio_to_prompt_part(self, wav_bytes: bytes, speaker_tag: str) -> str:
+        """Route audio directly to Gemini when API key exists, else save WAV + multilingual STT."""
+        gem_key = self.config.resolve_api_key("gemini")
+        if gem_key:
+            try:
+                import base64
+                import httpx
+
+                b64 = base64.b64encode(wav_bytes).decode("ascii")
+                payload = {
+                    "contents": [
+                        {
+                            "parts": [
+                                {"text": "Transcribe verbatim (may be English, Hindi, or Hinglish). Return only the transcript."},
+                                {"inline_data": {"mime_type": "audio/wav", "data": b64}},
+                            ]
+                        }
+                    ]
+                }
+                with httpx.Client(timeout=20.0) as client:
+                    resp = client.post(
+                        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                        headers={"x-goog-api-key": gem_key},
+                        json=payload,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    cands = data.get("candidates") or []
+                    if cands:
+                        txt = "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])).strip()
+                        if txt:
+                            return f"[{speaker_tag}] {txt}"
+            except Exception:
+                pass
+
+        # Save raw WAV so Antigravity CLI (Gemini) can also inspect audio directly if needed
+        import tempfile
+
+        clip_path = Path(tempfile.gettempdir()) / f"veil_meet_{speaker_tag.split()[0].lower()}_{int(time.time() * 1000)}.wav"
+        try:
+            clip_path.write_bytes(wav_bytes)
+        except OSError:
+            clip_path = None
+
+        transcript = ""
+        if self.stt is not None:
+            try:
+                transcript = self.stt.transcribe(
+                    wav_bytes,
+                    language=None,
+                    initial_prompt="Mock interview in English, Hindi, or Hinglish.",
+                )
+            except Exception:
+                transcript = ""
+        if transcript:
+            return f"[{speaker_tag}] {transcript}"
+        if clip_path is not None:
+            return f"[{speaker_tag}] Listen to the audio clip at {clip_path} using read_file (may be Hindi/Hinglish/English) and answer concisely."
+        return ""
 
     def toggle_meeting_audio(self) -> None:
         """Toggle Meet Mode (mock interviews only): routes exclusively to stealth Meet HUD, never speakers."""
@@ -1683,9 +1831,8 @@ class VeilApplication:
 
         def _bg():
             try:
-                transcript = self.stt.transcribe(wav_bytes, initial_prompt="Mock interview speaker question.")
-                if transcript:
-                    tagged = f"[INTERVIEWER / MEETING] {transcript}"
+                tagged = self._audio_to_prompt_part(wav_bytes, "INTERVIEWER / MEETING")
+                if tagged:
                     self._safe_emit(self.bridge.meet_heard, tagged)
                     if self.config.listen_meeting_audio and not self._meet_answering:
                         self._meet_answering = True
