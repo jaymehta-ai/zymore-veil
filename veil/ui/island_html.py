@@ -16,7 +16,7 @@ ISLAND_HTML = r"""<!DOCTYPE html>
     --indigo: #818CF8;
   }
 
-  * { box-sizing: border-box; user-select: none; -webkit-font-smoothing: antialiased; }
+  * { box-sizing: border-box; user-select: none; -webkit-font-smoothing: antialiased; cursor: default !important; }
   select { color-scheme: dark; }
   select option { background-color: #0B0E17; color: #F8FAFC; }
   .pill-select-row {
@@ -1236,31 +1236,55 @@ function setDisplayAccess(enabled) {
 }
 
 let _pillModels = [];
-function setPillModels(list) {
-  _pillModels = Array.isArray(list) ? list : [];
-  const sel = document.getElementById("pillModelSel");
-  if (!sel || !_pillModels.length) return;
-  const cur = sel.value;
-  sel.innerHTML = _pillModels.map(m => {
-    const val = `${m.provider}::${m.model || ""}`;
-    const lbl = (m.title || m.model || m.provider || "").slice(0, 32);
-    return `<option value="${val.replace(/"/g, "&quot;")}">${lbl}</option>`;
-  }).join("");
-  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
-}
+let _pillProvider = "antigravity";
+let _pillModel = "";
+let _pillEffort = "low";
 
-function setPillModelState(provider, model, effort) {
+function _syncPillSelectors() {
   const ms = document.getElementById("pillModelSel");
   const es = document.getElementById("pillEffortSel");
-  const key = `${provider || "antigravity"}::${model || ""}`;
-  if (ms && [...ms.options].some(o => o.value === key)) ms.value = key;
-  const item = _pillModels.find(m => m.provider === provider && (m.model === model || m.family === model));
+  const prov = _pillProvider || "antigravity";
+  const mdl = _pillModel || "";
+  const eff = _pillEffort || "low";
+
+  if (ms) {
+    let options = _pillModels.map(m => {
+      const val = `${m.provider}::${m.model || ""}`;
+      const lbl = (m.title || m.model || m.provider || "").slice(0, 32);
+      return { val, lbl, m };
+    });
+    // Match exact model or family from the shared catalog
+    const matched = options.find(o => o.m.provider === prov && (o.m.model === mdl || o.m.family === mdl));
+    const activeKey = matched ? matched.val : `${prov}::${mdl}`;
+    if (!matched && (mdl || !options.length)) {
+      const fallbackLbl = (mdl || prov || "Default").slice(0, 32);
+      options = [{ val: activeKey, lbl: fallbackLbl, m: null }, ...options];
+    }
+    ms.innerHTML = options.map(o =>
+      `<option value="${String(o.val).replace(/"/g, "&quot;")}">${String(o.lbl).replace(/</g, "&lt;")}</option>`
+    ).join("");
+    ms.value = activeKey;
+  }
+
+  const item = _pillModels.find(m => m.provider === prov && (m.model === mdl || m.family === mdl));
   if (es) {
     const levels = (item && Array.isArray(item.supported_efforts) && item.supported_efforts.length)
       ? item.supported_efforts : ["low", "medium", "high", "xhigh"];
     es.innerHTML = levels.map(l => `<option value="${l}">${l.charAt(0).toUpperCase() + l.slice(1)}</option>`).join("");
-    es.value = levels.includes(effort) ? effort : levels[0];
+    es.value = levels.includes(eff) ? eff : levels[0];
   }
+}
+
+function setPillModels(list) {
+  _pillModels = Array.isArray(list) ? list : [];
+  _syncPillSelectors();
+}
+
+function setPillModelState(provider, model, effort) {
+  if (provider !== undefined && provider !== null) _pillProvider = String(provider || "antigravity");
+  if (model !== undefined && model !== null) _pillModel = String(model || "");
+  if (effort !== undefined && effort !== null) _pillEffort = String(effort || "low");
+  _syncPillSelectors();
 }
 
 document.getElementById("pillModelSel")?.addEventListener("change", (e) => {

@@ -57,6 +57,13 @@ body,
   color: var(--ink);
 }
 
+/* Never change mouse pointer across buttons, text, inputs, or resize handles */
+*,
+*::before,
+*::after {
+  cursor: default !important;
+}
+
 /* Crisp thin scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

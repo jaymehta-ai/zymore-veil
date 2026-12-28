@@ -17,7 +17,7 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
     --green: #34D399;
     --active: rgba(255, 255, 255, 0.08);
   }
-  * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+  * { box-sizing: border-box; -webkit-font-smoothing: antialiased; cursor: default !important; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
     background: transparent; color: var(--text);

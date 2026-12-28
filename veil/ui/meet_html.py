@@ -16,7 +16,14 @@ MEET_HTML = r"""<!DOCTYPE html>
     --emerald: #34D399;
   }
 
-  * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+  * { box-sizing: border-box; -webkit-font-smoothing: antialiased; cursor: default !important; }
+  .resize-edge { position: fixed; z-index: 9999; background: transparent; cursor: default !important; }
+  .resize-r { top: 8px; right: 0; width: 7px; bottom: 14px; }
+  .resize-l { top: 8px; left: 0; width: 7px; bottom: 14px; }
+  .resize-b { left: 14px; right: 14px; bottom: 0; height: 7px; }
+  .resize-t { left: 14px; right: 14px; top: 0; height: 6px; }
+  .resize-br { right: 0; bottom: 0; width: 16px; height: 16px; }
+  .resize-bl { left: 0; bottom: 0; width: 16px; height: 16px; }
 
   html, body {
     margin: 0;
@@ -360,6 +367,12 @@ MEET_HTML = r"""<!DOCTYPE html>
 </style>
 </head>
 <body>
+<div class="resize-edge resize-t" data-edge="t"></div>
+<div class="resize-edge resize-b" data-edge="b"></div>
+<div class="resize-edge resize-l" data-edge="l"></div>
+<div class="resize-edge resize-r" data-edge="r"></div>
+<div class="resize-edge resize-br" data-edge="br"></div>
+<div class="resize-edge resize-bl" data-edge="bl"></div>
 <div class="shell">
   <div class="header" id="dragHeader">
     <div class="brand">
@@ -644,7 +657,16 @@ document.getElementById("btnClear").addEventListener("click", () => clearMeetHis
 document.getElementById("btnHide").addEventListener("click", () => bridge && bridge.on_hide());
 document.getElementById("btnQuit").addEventListener("click", () => bridge && bridge.on_quit());
 
-let dragging = false, lx = 0, ly = 0;
+let dragging = false, resizingEdge = "", lx = 0, ly = 0;
+document.querySelectorAll(".resize-edge").forEach((el) => {
+  el.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resizingEdge = el.getAttribute("data-edge") || "";
+    lx = e.screenX;
+    ly = e.screenY;
+  });
+});
 document.getElementById("dragHeader").addEventListener("mousedown", (e) => {
   if (e.target.closest("button")) return;
   dragging = true;
@@ -652,14 +674,21 @@ document.getElementById("dragHeader").addEventListener("mousedown", (e) => {
   ly = e.screenY;
 });
 window.addEventListener("mousemove", (e) => {
-  if (!dragging || !bridge) return;
+  if (!bridge) return;
   const dx = e.screenX - lx;
   const dy = e.screenY - ly;
+  if (resizingEdge) {
+    lx = e.screenX;
+    ly = e.screenY;
+    if ((dx || dy) && bridge.on_resize) bridge.on_resize(resizingEdge, dx, dy);
+    return;
+  }
+  if (!dragging) return;
   lx = e.screenX;
   ly = e.screenY;
   if (dx || dy) bridge.on_drag(dx, dy);
 });
-window.addEventListener("mouseup", () => { dragging = false; });
+window.addEventListener("mouseup", () => { dragging = false; resizingEdge = ""; });
 
 new QWebChannel(qt.webChannelTransport, (channel) => {
   bridge = channel.objects.meetBridge;

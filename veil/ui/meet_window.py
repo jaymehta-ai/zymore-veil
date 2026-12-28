@@ -29,6 +29,7 @@ class _MeetBridge(QObject):
     hide_req = Signal()
     quit_req = Signal()
     dragged = Signal(int, int)
+    resized = Signal(str, int, int)
 
     @Slot()
     def on_ready(self) -> None:
@@ -73,6 +74,10 @@ class _MeetBridge(QObject):
     @Slot(int, int)
     def on_drag(self, dx: int, dy: int) -> None:
         self.dragged.emit(dx, dy)
+
+    @Slot(str, int, int)
+    def on_resize(self, edge: str, dx: int, dy: int) -> None:
+        self.resized.emit(edge, dx, dy)
 
 
 class MeetWindow(QWidget):
@@ -137,12 +142,32 @@ class MeetWindow(QWidget):
         self._bridge.hide_req.connect(self.hide)
         self._bridge.quit_req.connect(self.quit_requested.emit)
         self._bridge.dragged.connect(lambda dx, dy: self.move(self.x() + dx, self.y() + dy))
+        self._bridge.resized.connect(self._apply_edge_resize)
 
         self.view.setHtml(inject_webchannel(MEET_HTML))
         layout.addWidget(self.view)
         self._grip = QSizeGrip(self)
         self._grip.setFixedSize(18, 18)
+        self._grip.setCursor(Qt.CursorShape.ArrowCursor)
         self._grip.setStyleSheet("background: transparent;")
+
+    def _apply_edge_resize(self, edge: str, dx: int, dy: int) -> None:
+        g = self.geometry()
+        min_w, min_h = self.minimumWidth(), self.minimumHeight()
+        x, y, w, h = g.x(), g.y(), g.width(), g.height()
+        if "r" in edge:
+            w = max(min_w, w + dx)
+        if "b" in edge:
+            h = max(min_h, h + dy)
+        if "l" in edge:
+            new_w = max(min_w, w - dx)
+            x += w - new_w
+            w = new_w
+        if "t" in edge:
+            new_h = max(min_h, h - dy)
+            y += h - new_h
+            h = new_h
+        self.setGeometry(x, y, w, h)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

@@ -5,6 +5,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <style>
+  * { box-sizing: border-box; cursor: default !important; }
   :root, :root[data-style="obsidian"], :root[data-style="midnight"], :root[data-style="contrast"] {
     --shell: #0E0F12;
     --surface: #070708;
@@ -2014,7 +2015,7 @@ function setPlugins(installed) {
   }
   grid.innerHTML = pluginsList.map(p => `<div class="plug-card">
     <div><div style="font-weight:600;font-size:13.5px;">${esc(p.name || p.id)}</div><div style="font-size:12px;color:var(--muted);">${esc(p.description || p.command || "")}</div></div>
-    <button class="btn" onclick="dashBridge && dashBridge.on_delete_plugin('${escJs(p.id)}')">Remove</button>
+    <button class="btn" title="Forget this Veil record; provider-side installs are unchanged" onclick="dashBridge && dashBridge.on_delete_plugin('${escJs(p.id)}')">Forget</button>
   </div>`).join("");
 }
 
