@@ -163,7 +163,7 @@ class VoiceDetector:
 
     def set_options(
         self,
-    def set_vad_options(
+        rms_threshold: float | None = None,
         silence_ms: int | None = None,
         use_silero: bool | None = None,
     ) -> None:
