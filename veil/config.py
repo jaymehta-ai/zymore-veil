@@ -204,7 +204,7 @@ def format_cli_permission_preview(provider_id: str, permission_mode: str = "auto
 
 @dataclass
 class VeilConfig:
-    config_version: int = 9
+    config_version: int = 10
     agent_name: str = "Veil"
     user_nickname: str = ""
     greet_on_start: bool = True
@@ -224,10 +224,10 @@ class VeilConfig:
     ollama_model: str = "qwen2.5vl:7b"
     antigravity_mode: str = "auto"  # auto | agy_cli | sdk | conversation_service
 
-    # Native-first voice (local voice OFF by default)
+    # Unified voice defaults: Local Voice ON by default for ALL providers (Codex, Claude, AGY, etc.)
     auto_start_voice: bool = True
-    local_voice_enabled: bool = False
-    voice_backend: str = "auto"  # auto | cli_native | veil_local
+    local_voice_enabled: bool = True
+    voice_backend: str = "veil_local"  # veil_local | cli_native | auto
     wake_word_enabled: bool = False
     wake_word: str = ""
     wake_word_aliases: list[str] = field(default_factory=list)
@@ -235,7 +235,7 @@ class VeilConfig:
     conversation_mode: bool = True
     conversation_timeout_sec: int = 300
     conversation_warning_sec: int = 30
-    stt_engine: str = "faster-whisper"  # faster-whisper | openai | gemini
+    stt_engine: str = "faster-whisper"  # faster-whisper | sherpa-parakeet | openai | gemini
     whisper_model: str = "base"
     whisper_device: str = "auto"
     custom_vocabulary: str = ""
@@ -244,17 +244,17 @@ class VeilConfig:
     context_cleanup_dictation: bool = True
     clipboard_paste_dictation: bool = True
     vad_engine: str = "silero"  # silero | rms
-    vad_rms_threshold: float = 0.012
+    vad_rms_threshold: float = 0.006
     vad_silence_ms: int = 1000  # 1.0s silence auto-submit in Mic ON + Sound OFF mode
     sound_enabled: bool = True  # Mic ON + Sound ON = Two-Way Live; Sound OFF = One-Way Subtitles Only
     cli_voice: str = ""  # Selected native CLI voice preset (e.g., Puck/Kore/Charon for agy, alloy/sage for codex)
     barge_in_enabled: bool = True
-    tts_enabled: bool = False
+    tts_enabled: bool = True
     speech_mode: str = "all"  # all | questions_only | silent
-    tts_engine: str = "edge"  # elevenlabs | chatterbox | edge | kokoro | sapi | fast | off
-    tts_preset: str = "jarvis"
-    tts_voice: str = "en-GB-RyanNeural"
-    kokoro_voice: str = "bm_george"
+    tts_engine: str = "edge"  # edge | kokoro | elevenlabs | chatterbox | sapi | fast | off
+    tts_preset: str = "male"
+    tts_voice: str = "en-US-AndrewMultilingualNeural"
+    kokoro_voice: str = "am_adam"
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
     tts_rate: int = 1
@@ -349,11 +349,15 @@ class VeilConfig:
             cfg.conversation_steps_mode = "verbose" if csm == "verbose" else "default"
             if cfg.voice_backend not in {"auto", "cli_native", "veil_local"}:
                 cfg.voice_backend = "auto"
-            if raw.get("config_version", 1) < 9:
-                # Migrate legacy configs cleanly: local voice opted out by default unless explicitly opted in
-                if "local_voice_enabled" not in raw:
-                    cfg.local_voice_enabled = False
-                cfg.config_version = 9
+            if raw.get("config_version", 1) < 10:
+                # Upgrade cleanly: Local Voice ON by default for all providers, TTS & natural breathing ON
+                cfg.local_voice_enabled = True
+                cfg.voice_backend = "veil_local"
+                cfg.tts_enabled = True
+                cfg.tts_natural_breathing = True
+                if cfg.tts_preset not in {"female", "male", "jarvis"}:
+                    cfg.tts_preset = "male"
+                cfg.config_version = 10
                 try:
                     cfg.save(target)
                 except OSError:

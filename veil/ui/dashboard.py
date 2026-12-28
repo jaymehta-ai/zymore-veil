@@ -6,6 +6,7 @@ import ctypes
 import ctypes.wintypes
 import json
 import sys
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -291,6 +292,8 @@ class DashboardDialog(QWidget):
     style_cycled = Signal()
     cli_install_requested = Signal(str)
     github_plugin_status = Signal(str)
+    _plugin_plan_ready = Signal(object, str)
+    _plugin_install_finished = Signal(str)
     refresh_models_requested = Signal()
     kill_task_requested = Signal(str)
     context_saved = Signal(str)
@@ -346,6 +349,7 @@ class DashboardDialog(QWidget):
         self._threads_payload: list[dict[str, Any]] = []
         self._active_tid: str = ""
         self._discovered_models: list[dict[str, Any]] = []
+        self._plugin_install_busy = False
 
         self._workspace_dir: str = ""
         self._recent_workspaces: list[str] = []
@@ -355,7 +359,8 @@ class DashboardDialog(QWidget):
         self._resize_save_timer.timeout.connect(self._emit_window_resized)
 
         self.setWindowTitle(f"{self._agent_name} Workspace")
-        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        win_type = Qt.WindowType.Tool if self._stealth else Qt.WindowType.Window
+        self.setWindowFlags(win_type | Qt.WindowType.FramelessWindowHint)
         self.setStyleSheet("background: #111113;")
         self.setMinimumSize(self.MIN_WIDTH, self.MIN_HEIGHT)
         start_w = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(initial_width or 980)))
@@ -465,6 +470,8 @@ class DashboardDialog(QWidget):
         self._bridge.cycle_exec_mode_req.connect(self.exec_mode_cycled.emit)
         self._bridge.cycle_style_req.connect(self.style_cycled.emit)
         self._bridge.install_github_plugin_req.connect(self._on_install_github_plugin)
+        self._plugin_plan_ready.connect(self._on_plugin_plan_ready)
+        self._plugin_install_finished.connect(self._on_plugin_install_finished)
         self._bridge.install_cli_req.connect(self.cli_install_requested.emit)
         self._bridge.refresh_models_req.connect(self.refresh_models_requested.emit)
         self._bridge.kill_task_req.connect(self.kill_task_requested.emit)
@@ -821,23 +828,59 @@ class DashboardDialog(QWidget):
             pass
 
     def _on_install_github_plugin(self, spec: str) -> None:
+        clean_spec = (spec or "").strip()
+        if not clean_spec:
+            return
+        if self._plugin_install_busy:
+            self.github_plugin_status.emit("A plugin install is already in progress.")
+            return
+        self._plugin_install_busy = True
+
+        def _inspect() -> None:
+            try:
+                plan = inspect_install_spec(clean_spec)
+                self._plugin_plan_ready.emit(plan, "")
+            except Exception as exc:
+                self._plugin_plan_ready.emit(None, str(exc))
+
+        threading.Thread(target=_inspect, daemon=True, name="veil-plugin-inspect").start()
+
+    def _on_plugin_plan_ready(self, plan: Any, error: str) -> None:
+        if error or plan is None:
+            self._plugin_install_busy = False
+            self.github_plugin_status.emit(f"Install inspection failed: {error or 'No install plan.'}")
+            return
         try:
             from .approval import ApprovalDialog
 
-            plan = inspect_install_spec(spec)
             dlg = ApprovalDialog(
                 f"Install third-party plugin/MCP '{plan.name}'?\nCommand: {plan.preview_command()}",
                 stealth_enabled=self._stealth,
             )
             if dlg.exec() != ApprovalDialog.DialogCode.Accepted:
+                self._plugin_install_busy = False
                 self.github_plugin_status.emit("Install cancelled.")
                 return
-            self.plugin_store.execute_install_plan(plan, confirmed=True)
-            self.refresh_plugins()
-            self.plugins_changed.emit()
-            self.github_plugin_status.emit(f"Installed '{plan.name}'.")
         except Exception as exc:
+            self._plugin_install_busy = False
             self.github_plugin_status.emit(f"Install failed: {exc}")
+            return
+
+        def _install() -> None:
+            try:
+                self.plugin_store.execute_install_plan(plan, confirmed=True)
+                self._plugin_install_finished.emit(f"Installed '{plan.name}'.")
+            except Exception as exc:
+                self._plugin_install_finished.emit(f"Install failed: {exc}")
+
+        threading.Thread(target=_install, daemon=True, name="veil-plugin-install").start()
+
+    def _on_plugin_install_finished(self, status: str) -> None:
+        self._plugin_install_busy = False
+        self.refresh_plugins()
+        if status.startswith("Installed "):
+            self.plugins_changed.emit()
+        self.github_plugin_status.emit(status)
 
     def _on_install_catalog_plugin(self, pack_id: str) -> None:
         return
@@ -877,6 +920,12 @@ class DashboardDialog(QWidget):
     def set_stealth(self, enabled: bool) -> bool:
         self._stealth = bool(enabled)
         self._legacy_js(f"setStealthState({json.dumps(self._stealth)})")
+        want_type = Qt.WindowType.Tool if self._stealth else Qt.WindowType.Window
+        if not (self.windowFlags() & want_type) or (self._stealth and bool(self.windowFlags() & Qt.WindowType.Window)):
+            was_vis = self.isVisible()
+            self.setWindowFlags(want_type | Qt.WindowType.FramelessWindowHint)
+            if was_vis:
+                self.show()
         if self.isVisible():
             return set_capture_excluded(int(self.winId()), self._stealth)
         return True

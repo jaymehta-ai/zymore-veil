@@ -143,8 +143,9 @@ class SettingsDialog(QWidget):
         self._last_update_state: tuple[str, bool, int | None] | None = None
 
         self.setWindowTitle("Veil Settings")
+        win_type = Qt.WindowType.Tool if self._config.stealth_capture else Qt.WindowType.Window
         self.setWindowFlags(
-            Qt.WindowType.Window
+            win_type
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
         )
@@ -325,6 +326,16 @@ class SettingsDialog(QWidget):
 
     def set_stealth(self, enabled: bool) -> bool:
         self._config.stealth_capture = bool(enabled)
+        want_type = Qt.WindowType.Tool if self._config.stealth_capture else Qt.WindowType.Window
+        if not (self.windowFlags() & want_type) or (self._config.stealth_capture and bool(self.windowFlags() & Qt.WindowType.Window)):
+            was_vis = self.isVisible()
+            self.setWindowFlags(
+                want_type
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+            )
+            if was_vis:
+                self.show()
         if self.isVisible():
             return set_capture_excluded(int(self.winId()), bool(enabled))
         return True
@@ -389,6 +400,21 @@ class SettingsDialog(QWidget):
         # Voice, Meet Audio & Subtitles
         cfg.sound_enabled = bool(d.get("sound_enabled", True))
         cfg.one_way_subtitles = not cfg.sound_enabled
+        if "local_voice_enabled" in d:
+            cfg.local_voice_enabled = bool(d.get("local_voice_enabled", True))
+            cfg.voice_backend = "veil_local" if cfg.local_voice_enabled else "cli_native"
+        if "tts_preset" in d:
+            from ..voice.tts import VOICE_PRESETS
+
+            preset_id = str(d.get("tts_preset") or "male").strip().lower()
+            cfg.tts_preset = preset_id if preset_id in VOICE_PRESETS else "male"
+            cfg.tts_voice = VOICE_PRESETS[cfg.tts_preset].edge_voice
+            cfg.kokoro_voice = VOICE_PRESETS[cfg.tts_preset].kokoro_voice
+        if "tts_engine" in d:
+            cfg.tts_engine = str(d.get("tts_engine") or "edge").strip().lower()
+            cfg.tts_enabled = cfg.tts_engine != "off"
+        if "tts_natural_breathing" in d:
+            cfg.tts_natural_breathing = bool(d.get("tts_natural_breathing", True))
         cfg.cli_voice = str(d.get("cli_voice") or "").strip()
         cfg.show_subtitles = bool(d.get("show_subtitles", False))
         cfg.whisper_model = str(d.get("whisper_model") or "base")

@@ -144,12 +144,12 @@ class VoiceDetector:
 
     def __init__(
         self,
-        rms_threshold: float = 0.012,
+        rms_threshold: float = 0.006,
         silence_ms: int = 900,
         max_utterance_ms: int = 25000,
         pre_roll_blocks: int = 15,
         use_silero: bool = False,
-        silero_threshold: float = 0.45,
+        silero_threshold: float = 0.35,
     ) -> None:
         self.rms_threshold = max(0.003, float(rms_threshold))
         self.silence_blocks = max(5, int(silence_ms / 20))
@@ -259,7 +259,7 @@ class MicRecorder:
         on_error: Callable[[str], None] | None = None,
         on_partial_pcm: Callable[[bytes, int], None] | None = None,
         partial_interval_ms: int = 320,
-        rms_threshold: float = 0.012,
+        rms_threshold: float = 0.006,
         silence_ms: int = 650,
         use_silero: bool = True,
     ) -> None:

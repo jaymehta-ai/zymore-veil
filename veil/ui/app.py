@@ -10,11 +10,13 @@ import ctypes
 import json
 import math
 import os
+import queue
 import secrets
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from ctypes import wintypes
 from typing import Any
 
@@ -114,6 +116,7 @@ class _Bridge(QObject):
     callveil_control_action = Signal(str)
     local_ws_ui_action = Signal(str, object)
     voice_state_changed = Signal(str)
+    tts_speaking_changed = Signal(bool, str)
     dictation_text_ready = Signal(str)
 
 
@@ -215,34 +218,28 @@ def route_voice_backend(provider_id: str, voice_backend: str, local_voice_enable
     """Decide voice mode for the active provider: returns (mode, notice).
 
     mode is one of: 'cli_native' | 'veil_local' | 'unavailable'.
+    When `local_voice_enabled` is True (default), ALL providers (Codex, Claude, AGY, etc.)
+    route uniformly through Veil's local voice pipeline (Whisper/Parakeet STT + Neural TTS).
     """
     pid = (provider_id or "").strip().lower()
-    pref = (voice_backend or "auto").strip().lower()
+    pref = (voice_backend or "veil_local").strip().lower()
 
-    if pref == "veil_local":
-        if local_voice_enabled:
-            return "veil_local", "Using Veil local voice stack."
-        return "unavailable", "Local voice is off. Enable 'Local Voice Stack' in Settings to use it."
+    if local_voice_enabled or pref == "veil_local":
+        return "veil_local", f"Using Veil local voice for {pid or 'all models'}."
 
-    # Native CLI live voice support (agy / codex)
+    # Native CLI live voice mode (only when Local Voice is turned OFF)
     if pid in {"antigravity", "codex"}:
-        return "cli_native", f"Launching native {pid} voice session."
+        return "cli_native", f"Launching native {pid} live voice session."
 
-    # Claude Code /voice is dictation-only, not two-way spoken conversation
     if pid == "claude_cli":
-        if pref == "auto" and local_voice_enabled:
-            return "veil_local", "Claude Code /voice is dictation-only; falling back to Veil local voice."
         return (
             "unavailable",
-            "Claude Code's built-in /voice is dictation-only (no two-way voice). Enable 'Local Voice Stack' in Settings for local voice.",
+            "Claude Code's built-in /voice is dictation-only. Turn ON 'Local Voice for All Models' in Settings for live voice.",
         )
 
-    # OpenCode and REST APIs have no built-in CLI live voice
-    if pref == "auto" and local_voice_enabled:
-        return "veil_local", f"{pid or 'Active provider'} has no built-in live voice; using Veil local voice."
     return (
         "unavailable",
-        f"{pid or 'Active provider'} has no built-in live voice. Enable 'Local Voice Stack' in Settings to opt in.",
+        f"{pid or 'Active provider'} has no native live voice. Turn ON 'Local Voice for All Models' in Settings to use live voice.",
     )
 
 
@@ -278,6 +275,11 @@ class VeilApplication:
         self._cleaned_up = False
         self._busy = False
         self._voice_state: str = "idle"
+        self._local_live_active: bool = False
+        self._tts_speaking: bool = False
+        self._tts_stream_queue: queue.Queue[str | None] | None = None
+        self._tts_stream_started: bool = False
+        self._browser_pane_visible: bool = bool(self.config.show_browser_pane)
         self._last_pty_msg: tuple[str, str] = ("", "")
         self._dictating: bool = False
         self._wake_standby: bool = False
@@ -319,6 +321,7 @@ class VeilApplication:
         self.pty_voice = HiddenConPTYVoice(**pty_kwargs)
         self._meeting_transcribing = False
         self._meet_answering = False
+        self._last_meet_prompt: str = ""
 
         # Core stealth UI surfaces
         self.overlay = StealthOverlay(
@@ -435,56 +438,132 @@ class VeilApplication:
         if self.config.auto_check_updates:
             self.check_updates(self.config.update_manifest_url or DEFAULT_UPDATE_MANIFEST_URL, silent_auto=True)
 
-    def _ensure_local_voice(self) -> bool:
-        """Lazy-import and initialize Veil's local voice stack ONLY when explicitly opted in."""
-        if not self.config.local_voice_enabled:
-            return False
-        if self.stt is not None and self.mic is not None and self.tts is not None:
-            return True
-        from ..voice.audio import LoopbackRecorder, MicRecorder
-        from ..voice.stt import SpeechToText
-        from ..voice.tts import TextToSpeech
+    def _sync_tts_config(self) -> None:
+        if self.tts is None:
+            return
+        from ..voice.tts import VOICE_PRESETS
 
-        self.stt = SpeechToText(
-            engine=self.config.stt_engine,
-            model_size=self.config.whisper_model,
-            device=self.config.whisper_device,
-            api_key=self.config.resolve_api_key(self.config.stt_engine),
-            agent_name=self.config.effective_wake_word,
-            custom_vocabulary=self.config.custom_vocabulary,
-        )
-        self.tts = TextToSpeech(
-            enabled=self.config.tts_enabled,
-            engine=self.config.tts_engine,
-            preset=self.config.tts_preset,
+        preset_id = (self.config.tts_preset or "male").strip().lower()
+        preset_obj = VOICE_PRESETS.get(preset_id)
+        if preset_obj is not None:
+            self.config.tts_voice = preset_obj.edge_voice
+            self.config.kokoro_voice = preset_obj.kokoro_voice
+        tts_on = bool(self.config.sound_enabled and (self.config.tts_enabled or self._local_live_active))
+        self.tts.configure(
+            enabled=tts_on,
+            engine=self.config.tts_engine or "edge",
+            preset=preset_id,
             voice=self.config.tts_voice,
             kokoro_voice=self.config.kokoro_voice,
             rate=self.config.tts_rate,
-            natural_breathing=self.config.tts_natural_breathing,
-            stream_live=self.config.tts_stream_live,
+            natural_breathing=bool(self.config.tts_natural_breathing),
+            stream_live=bool(self.config.tts_stream_live),
             elevenlabs_api_key=self.config.elevenlabs_api_key,
             elevenlabs_voice_id=self.config.elevenlabs_voice_id,
             openai_api_key=self.config.resolve_api_key("openai"),
         )
-        self.mic = MicRecorder(
-            on_utterance=lambda data: self._safe_emit(self.bridge.utterance_ready, data),
-            on_level=lambda lvl: self._safe_emit(self.bridge.audio_level, lvl),
-            on_error=lambda err: self._safe_emit(self.bridge.mic_error, err),
-            rms_threshold=self.config.vad_rms_threshold,
-            silence_ms=self.config.vad_silence_ms,
-            use_silero=(self.config.vad_engine == "silero"),
+
+    def _on_tts_speaking_changed(self, speaking: bool, _text: str = "") -> None:
+        self._tts_speaking = bool(speaking)
+        if self._local_live_active:
+            if speaking:
+                self._set_voice_state("speaking")
+            elif self.mic is not None and self.mic.is_running:
+                self._set_voice_state("listening")
+            else:
+                self._set_voice_state("idle")
+
+    def _preview_voice(self, data: dict[str, Any] | None = None) -> None:
+        d = data if isinstance(data, dict) else {}
+        if "tts_preset" in d and str(d["tts_preset"]).strip():
+            self.config.tts_preset = str(d["tts_preset"]).strip().lower()
+        if "tts_engine" in d and str(d["tts_engine"]).strip():
+            self.config.tts_engine = str(d["tts_engine"]).strip().lower()
+        if "tts_natural_breathing" in d:
+            self.config.tts_natural_breathing = bool(d["tts_natural_breathing"])
+        if not self._ensure_tts_only():
+            return
+        self._sync_tts_config()
+        if self.tts is not None:
+            self.tts.enabled = True
+            label = "Ava" if self.config.tts_preset == "female" else ("Jarvis" if self.config.tts_preset == "jarvis" else "Andrew")
+            sample = (
+                f"Hey there, I'm {label}. I'm ready for live voice across Codex, Claude, and Antigravity. "
+                "Just tell me what you're working on and I'll jump right in."
+            )
+            self.tts.speak(sample)
+
+    def _ensure_tts_only(self) -> bool:
+        if self.tts is not None:
+            return True
+        from ..voice.tts import VOICE_PRESETS, TextToSpeech
+
+        preset_id = (self.config.tts_preset or "male").strip().lower()
+        preset_obj = VOICE_PRESETS.get(preset_id)
+        if preset_obj is not None:
+            self.config.tts_voice = preset_obj.edge_voice
+            self.config.kokoro_voice = preset_obj.kokoro_voice
+        self.tts = TextToSpeech(
+            enabled=bool(self.config.sound_enabled and (self.config.tts_enabled or self._local_live_active)),
+            engine=self.config.tts_engine or "edge",
+            preset=preset_id,
+            voice=self.config.tts_voice,
+            kokoro_voice=self.config.kokoro_voice,
+            rate=self.config.tts_rate,
+            natural_breathing=bool(self.config.tts_natural_breathing),
+            stream_live=bool(self.config.tts_stream_live),
+            elevenlabs_api_key=self.config.elevenlabs_api_key,
+            elevenlabs_voice_id=self.config.elevenlabs_voice_id,
+            openai_api_key=self.config.resolve_api_key("openai"),
+            on_speaking_change=lambda spk, txt: self._safe_emit(self.bridge.tts_speaking_changed, bool(spk), str(txt or "")),
         )
-        self.loopback = LoopbackRecorder(
-            on_utterance=lambda data: self._safe_emit(self.bridge.meeting_utterance_ready, data),
-            on_error=lambda err: self._safe_emit(self.bridge.mic_error, err),
-        )
-        threading.Thread(target=self.stt.warmup, daemon=True, name="veil-stt-warmup").start()
+        return True
+
+    def _ensure_local_voice(self) -> bool:
+        """Lazy-import and initialize Veil's local voice stack (STT + TTS with breathing + VAD)."""
+        if self.stt is not None and self.mic is not None and self.tts is not None:
+            self._sync_tts_config()
+            return True
+        from ..voice.audio import LoopbackRecorder, MicRecorder
+        from ..voice.stt import SpeechToText
+
+        if self.stt is None:
+            self.stt = SpeechToText(
+                engine=self.config.stt_engine,
+                model_size=self.config.whisper_model,
+                device=self.config.whisper_device,
+                api_key=self.config.resolve_api_key(self.config.stt_engine),
+                agent_name=self.config.effective_wake_word,
+                custom_vocabulary=self.config.custom_vocabulary,
+            )
+            threading.Thread(target=self.stt.warmup, daemon=True, name="veil-stt-warmup").start()
+        self._ensure_tts_only()
+        if self.mic is None:
+            self.mic = MicRecorder(
+                on_utterance=lambda data: self._safe_emit(self.bridge.utterance_ready, data),
+                on_level=lambda lvl: self._safe_emit(self.bridge.audio_level, lvl),
+                on_error=lambda err: self._safe_emit(self.bridge.mic_error, err),
+                rms_threshold=self.config.vad_rms_threshold,
+                silence_ms=int(self.config.vad_silence_ms or 1000),
+                use_silero=(self.config.vad_engine == "silero"),
+            )
+        if self.loopback is None:
+            self.loopback = LoopbackRecorder(
+                on_utterance=lambda data: self._safe_emit(self.bridge.meeting_utterance_ready, data),
+                on_error=lambda err: self._safe_emit(self.bridge.mic_error, err),
+            )
+        self._sync_tts_config()
         return True
 
     def _startup_warmup(self) -> None:
         self.router.warmup()
         self._refresh_workspace_models(force_refresh=False)
-        if self.config.auto_start_voice and self.config.sound_enabled:
+        try:
+            prov_id = self.router.select_provider().id
+        except Exception:
+            prov_id = self.config.provider
+        mode, _ = route_voice_backend(prov_id, self.config.voice_backend, self.config.local_voice_enabled)
+        if self.config.auto_start_voice and self.config.sound_enabled and mode == "cli_native":
             try:
                 pid, argv = self.router.build_voice_cli_argv()
                 if pid in {"antigravity", "codex"} and argv:
@@ -505,7 +584,8 @@ class VeilApplication:
                     return
             except Exception:
                 self._safe_emit(self.bridge.voice_state_changed, "idle")
-        self._prewarm_pty_voice()
+        if mode == "cli_native":
+            self._prewarm_pty_voice()
         if self.config.wake_word_enabled:
             self._safe_emit(self.bridge.local_ws_ui_action, "sync_wake", {})
 
@@ -520,6 +600,8 @@ class VeilApplication:
 
     def _sync_pty_voice_config(self) -> None:
         """Propagate Model/Effort/Permission/Workspace updates to the hidden ConPTY voice runner in background."""
+        if self.config.local_voice_enabled and not self.pty_voice.is_live:
+            return
         def _bg():
             try:
                 pid, argv = self.router.build_voice_cli_argv()
@@ -729,6 +811,7 @@ class VeilApplication:
         self.dashboard.style_cycled.connect(self._on_workspace_style_cycled)
         self.dashboard.cli_install_requested.connect(self._on_install_cli)
         self.dashboard.github_plugin_status.connect(lambda msg: self._safe_emit(self.bridge.status_text, msg))
+        self.dashboard.plugins_changed.connect(self._on_plugins_changed)
         self.dashboard.refresh_models_requested.connect(self._refresh_workspace_models)
         self.dashboard.kill_task_requested.connect(lambda _tid: self.cancel_active_task())
         self.dashboard.context_saved.connect(self._on_workspace_context_saved)
@@ -745,6 +828,7 @@ class VeilApplication:
         self.meet_win.quit_requested.connect(self.quit_completely)
 
         self.settings_win.saved.connect(self._apply_saved_settings)
+        self.settings_win.preview_voice.connect(self._preview_voice)
         self.settings_win.open_debug_terminal.connect(self.open_debug_terminal)
         self.settings_win.refresh_models.connect(lambda: self._refresh_workspace_models(force_refresh=True))
         self.settings_win.test_callveil.connect(self._test_callveil)
@@ -777,6 +861,7 @@ class VeilApplication:
         self.bridge.callveil_control_action.connect(self._handle_callveil_control_on_main_thread)
         self.bridge.local_ws_ui_action.connect(self._handle_local_ws_ui_action)
         self.bridge.voice_state_changed.connect(self._set_voice_state)
+        self.bridge.tts_speaking_changed.connect(self._on_tts_speaking_changed)
         self.bridge.dictation_text_ready.connect(self._on_dictation_text_ready)
 
     def _setup_tray(self) -> None:
@@ -1192,6 +1277,13 @@ class VeilApplication:
             self.router.history.append({"role": role, "content": clean})
         if role == "assistant" and (self.config.show_subtitles or self.config.one_way_subtitles):
             self.bar.show_subtitle(clean, speaking=not self.config.one_way_subtitles)
+        if self.config.listen_meeting_audio or self.meet_win.isVisible():
+            if role == "user":
+                self._last_meet_prompt = f"[USER] {clean}"
+                self.meet_win.set_heard(self._last_meet_prompt)
+                self.meet_win.set_status("Answering…", True)
+            elif role == "assistant":
+                self.meet_win.show_answer(self._last_meet_prompt or "[VOICE]", clean)
         self._sync_workspace_ui()
 
     def _on_models_loaded(self, models) -> None:
@@ -1220,15 +1312,63 @@ class VeilApplication:
     def _on_turn_event(self, evt: Any) -> None:
         if not isinstance(evt, dict):
             return
+        event_name = str(evt.get("event") or "")
+        if event_name == "turn_start" and evt.get("provider"):
+            self._finish_tts_stream()
+            self._tts_stream_started = False
+        elif event_name == "text_delta" and self._should_stream_tts():
+            text = str(evt.get("text") or "")
+            if text:
+                if self._tts_stream_queue is None:
+                    stream_queue: queue.Queue[str | None] = queue.Queue()
+                    self._tts_stream_queue = stream_queue
+
+                    def _chunks():
+                        while True:
+                            chunk = stream_queue.get()
+                            if chunk is None:
+                                return
+                            yield chunk
+
+                    self.tts.speak_stream(_chunks())
+                    self._tts_stream_started = True
+                self._tts_stream_queue.put(text)
+        elif event_name == "turn_done":
+            self._finish_tts_stream()
         self.dashboard.on_turn_event(evt)
         if getattr(self, "local_server", None) is not None and self.local_server.is_running:
             self.local_server.broadcast_turn_event(evt)
+        if evt.get("event") == "turn_start" and (self.config.listen_meeting_audio or self.meet_win.isVisible()):
+            ut = str(evt.get("user_text") or "").strip()
+            if ut:
+                self._last_meet_prompt = ut if ut.startswith("[") else f"[USER] {ut}"
+                self.meet_win.set_heard(self._last_meet_prompt)
+                self.meet_win.set_status("Answering…", True)
         if evt.get("event") == "turn_done":
+            if self.config.listen_meeting_audio or self.meet_win.isVisible():
+                ft = str(evt.get("full_text") or "").strip()
+                if ft:
+                    self.meet_win.show_answer(self._last_meet_prompt or "[VOICE]", ft)
             self.dashboard.set_threads(
                 self.router.conversations.list_conversations(),
                 self.router.active_conversation_id,
             )
             self._broadcast_local_state()
+
+    def _should_stream_tts(self) -> bool:
+        return bool(
+            self.tts is not None
+            and self.config.sound_enabled
+            and not self.config.one_way_subtitles
+            and not self.config.listen_meeting_audio
+            and (self._local_live_active or (self.config.local_voice_enabled and self.config.tts_enabled))
+        )
+
+    def _finish_tts_stream(self) -> None:
+        stream_queue = self._tts_stream_queue
+        self._tts_stream_queue = None
+        if stream_queue is not None:
+            stream_queue.put(None)
 
     def _get_voice_install_payload(self) -> dict[str, Any]:
         try:
@@ -1292,7 +1432,7 @@ class VeilApplication:
 
         threading.Thread(target=_bg, daemon=True).start()
 
-    def toggle_voice(self, *, wake_message: str = "") -> None:
+    def toggle_voice(self, *, wake_message: str = "", from_wake: bool = False) -> None:
         """Unified live voice controller shared by companion single-click & Workspace Mic toggle."""
         if self._dictating:
             self._dictating = False
@@ -1316,19 +1456,25 @@ class VeilApplication:
         # If voice_state was stale ("listening"/"speaking") while PTY is dead, fall through and start fresh!
         if self._wake_standby:
             self._stop_wake_standby()
-        elif self.mic is not None and self.mic.is_running:
-            self.mic.stop()
+        elif not from_wake and (self._local_live_active or (self.mic is not None and self.mic.is_running)):
+            self._local_live_active = False
+            if self.mic is not None and self.mic.is_running:
+                self.mic.stop()
             if self.tts is not None:
                 try:
                     self.tts.stop(notify=False)
                 except Exception:
                     pass
+            self._tts_speaking = False
             self.bar.clear_subtitle()
             self._set_voice_state("idle")
+            if self.config.wake_word_enabled:
+                self._sync_wake_standby()
             return
 
         # Mic ON + Sound OFF -> One-Way Voice (local VAD + STT, 1.0s silence auto-submit, subtitles only, zero TTS)
         if not self.config.sound_enabled:
+            self._local_live_active = False
             ok, msg = self._ensure_one_way_mic()
             if not ok or self.mic is None:
                 self.bar.show_reply(msg or "Could not start local microphone.")
@@ -1340,7 +1486,8 @@ class VeilApplication:
             self.bar.show_subtitle("Listening… (auto-submits after 1s silence)", speaking=False, auto_hide_ms=3000)
             return
 
-        # Mic ON + Sound ON -> Two-Way Conversation (native CLI live voice first)
+        # Mic ON + Sound ON -> Two-Way Live Voice
+        # Default (`local_voice_enabled=True`): runs Veil's local voice pipeline uniformly for ALL models!
         try:
             prov_id = self.router.select_provider().id
         except Exception:
@@ -1350,8 +1497,9 @@ class VeilApplication:
         if mode == "cli_native":
             pid, argv = self.router.build_voice_cli_argv()
             if argv:
+                self._local_live_active = False
                 self._set_voice_state("connecting")
-                self.bar.show_reply("Connecting live voice…")
+                self.bar.show_reply("Connecting native live voice…")
 
                 def _start_conpty():
                     res = self.pty_voice.start_live_voice(
@@ -1364,45 +1512,30 @@ class VeilApplication:
                     )
                     if not res.get("ok"):
                         err_txt = str(res.get("error") or "Live voice failed")
-                        err_low = err_txt.lower()
-                        plan_unavailable = pid == "codex" or any(
-                            tok in err_low for tok in ("not available", "unavailable", "removed", "upgrade", "not supported")
-                        )
-                        if (self.config.voice_backend or "auto").strip().lower() == "auto" and (
-                            self.config.local_voice_enabled or plan_unavailable
-                        ):
-                            if not self.config.local_voice_enabled:
-                                self.config.local_voice_enabled = True
-                                self.config.save()
-                            if self._ensure_local_voice() and self.mic is not None:
-                                self.mic.start()
-                                self._set_voice_state("listening")
-                                self._safe_emit(
-                                    self.bridge.status_text,
-                                    f"{pid.title()} voice unavailable ({err_txt}) — shifted to Veil local voice.",
-                                )
-                                return
                         self._safe_emit(self.bridge.voice_state_changed, "idle")
                         self._safe_emit(
                             self.bridge.status_text,
-                            f"{err_txt}.",
+                            f"{err_txt}. Enable 'Local Voice for All Models' in Settings for live voice on {pid}.",
                         )
 
                 threading.Thread(target=_start_conpty, daemon=True, name="veil-voice-start").start()
                 return
-            if self.config.local_voice_enabled:
-                mode = "veil_local"
-                notice = "Native CLI voice unavailable; switching to Veil local voice."
-            else:
-                self._set_voice_state("idle")
-                self.bar.show_reply("Native CLI voice unavailable. Turn Sound OFF for local one-way subtitles or enable Local Voice in Settings.")
-                return
+            self._set_voice_state("idle")
+            self.bar.show_reply("Native CLI voice unavailable. Turn ON 'Local Voice for All Models' in Settings.")
+            return
 
         if mode == "veil_local":
+            self._local_live_active = True
+            self.config.tts_enabled = True
             if self._ensure_local_voice() and self.mic is not None:
+                self._sync_tts_config()
                 self.mic.start()
                 self._set_voice_state("listening")
-                self.bar.show_reply(notice or "Listening via Veil local voice. Click Mic again to stop.")
+                v_label = "Ava (Female)" if self.config.tts_preset == "female" else ("Jarvis (Male)" if self.config.tts_preset == "jarvis" else "Andrew (Male)")
+                self.bar.show_reply(f"Live Voice ON · {v_label} · {prov_id}. Click Mic or /voice to stop.")
+            else:
+                self._local_live_active = False
+                self._set_voice_state("idle")
             return
 
         self._set_voice_state("idle")
@@ -1504,6 +1637,7 @@ class VeilApplication:
             threading.Thread(target=self.router.send_meet_context, args=(False,), daemon=True).start()
             self.bar.show_reply("Meet Mode OFF.")
             self._sync_wake_standby()
+        self._broadcast_local_state()
 
     def _run_meet_question(self, text: str) -> None:
         q = (text or "").strip()
@@ -1613,9 +1747,9 @@ class VeilApplication:
             if self._wake_checking or self._busy or self._voice_state != "idle":
                 return
             self._wake_checking = True
-        elif self._busy:
+        elif self._busy or self._tts_speaking:
             return
-        elif not self.config.sound_enabled and self.mic is not None and self.mic.is_running:
+        elif not self.config.sound_enabled and not self._local_live_active and self.mic is not None and self.mic.is_running:
             self.mic.stop()
             self._set_voice_state("idle")
 
@@ -1659,9 +1793,9 @@ class VeilApplication:
                     self._safe_emit(self.bridge.dictation_text_ready, transcript)
                     return
                 if self.config.listen_meeting_audio:
-                    self._run_meet_question(transcript)
+                    self._safe_emit(self.bridge.local_ws_ui_action, "meet_question", {"text": transcript})
                 else:
-                    self._run_text_command(transcript)
+                    self._safe_emit(self.bridge.local_ws_ui_action, "send_message", {"text": transcript})
             except Exception as exc:
                 self._safe_emit(self.bridge.status_text, f"STT error: {exc}")
             finally:
@@ -1731,59 +1865,72 @@ class VeilApplication:
                 self.bar.set_subtitles_enabled(True)
                 self.bar.show_subtitle(result.reply, speaking=False, auto_hide_ms=9000)
             else:
-                if self.config.show_subtitles:
+                should_speak = bool(
+                    (self._local_live_active or (self.config.local_voice_enabled and self.config.tts_enabled))
+                    and self.tts is not None
+                    and not self.config.listen_meeting_audio
+                )
+                if self.config.show_subtitles or self._local_live_active:
                     self.bar.show_subtitle(
                         result.reply,
-                        speaking=bool(self.config.local_voice_enabled and self.config.tts_enabled and self.tts is not None),
+                        speaking=should_speak,
                         auto_hide_ms=9000,
                     )
-                if self.config.local_voice_enabled and self.config.tts_enabled and self.tts is not None and not self.config.listen_meeting_audio:
+                streamed_tts = self._tts_stream_started
+                self._tts_stream_started = False
+                if should_speak and self.tts is not None and not streamed_tts:
+                    self.tts.enabled = True
                     self.tts.speak(result.reply)
+        elif self._local_live_active and self.mic is not None and self.mic.is_running:
+            self._set_voice_state("listening")
         self._sync_workspace_ui()
 
     def cancel_active_task(self) -> None:
         self.router.cancel_active()
         self.annotate_overlay.clear()
-        self._busy = False
-        self.bar.set_thinking(False, "")
-        self.dashboard.set_busy(False, "")
-        self.bar.show_reply("Stopped.")
+        self.bar.show_reply("Stopping turn…")
 
     def _on_new_task(self) -> None:
+        self.router.cancel_active()
         self.router.reset_session()
         self._sync_workspace_ui()
         self.dashboard.set_thread_messages([], "")
         self.bar.show_reply("Started a new conversation.")
 
     def _on_clear_conversations(self) -> None:
-        self.router.conversations.clear_all()
-        self._on_new_task()
+        self.router.cancel_active()
+        self.router.clear_conversations()
+        self._sync_workspace_ui()
+        self.dashboard.set_thread_messages([], "")
+        self.bar.show_reply("Conversation history cleared.")
 
     def _on_conversation_selected(self, conv_id: str) -> None:
         cid = (conv_id or "").strip()
         if not cid:
             return
+        self.router.cancel_active()
+        updated = replace(self.config)
         meta = self.router.conversations.get_meta(cid)
         if meta:
             ws = str(meta.get("workspace_path") or meta.get("workspace_dir") or "").strip()
-            if ws and ws != self.config.workspace_dir:
-                self.config.workspace_dir = ws
+            if ws and ws != updated.workspace_dir:
+                updated.workspace_dir = ws
             prov = str(meta.get("provider") or meta.get("active_provider") or "").strip()
             if prov:
-                self.config.provider = prov
+                updated.provider = prov
             mod = str(meta.get("model") or "").strip()
             if mod:
-                self.config.model = mod
+                updated.model = mod
             eff = str(meta.get("effort") or "").strip()
             if eff:
-                self.config.thinking_effort = eff
+                updated.thinking_effort = eff
             pm = str(meta.get("permission_mode") or "").strip()
             if pm:
-                self.config.permission_mode = normalize_permission_mode(pm)
-            self.router.update_config(self.config)
-        msgs = self.router.switch_conversation(cid)
-        self.dashboard.set_threads(self.router.conversations.list_conversations(), cid)
-        self.dashboard.set_thread_messages(msgs, cid)
+                updated.permission_mode = normalize_permission_mode(pm)
+            self.router.update_config(updated)
+            self.config = updated
+        self.router.switch_conversation(cid)
+        self._sync_workspace_ui()
 
     def _on_conversation_renamed(self, conv_id: str, new_title: str) -> None:
         if self.router.conversations.rename_conversation(conv_id, new_title):
@@ -1794,8 +1941,11 @@ class VeilApplication:
             self._sync_workspace_ui()
 
     def _on_conversation_deleted(self, conv_id: str) -> None:
-        self.router.conversations.delete_conversation(conv_id)
-        if self.router.active_conversation_id == conv_id:
+        was_active = self.router.active_conversation_id == conv_id
+        if was_active:
+            self.router.cancel_active()
+        self.router.delete_conversation(conv_id)
+        if was_active:
             remaining = self.router.conversations.list_conversations(limit=1)
             if remaining:
                 self._on_conversation_selected(str(remaining[0].get("id") or ""))
@@ -1809,30 +1959,51 @@ class VeilApplication:
         self.config.save()
 
     def _on_browser_pane_changed(self, visible: bool) -> None:
+        self._browser_pane_visible = bool(visible)
         self.config.show_browser_pane = bool(visible)
         self.config.save()
 
     def _on_workspace_model_changed(self, provider: str, model: str) -> None:
-        self.config.provider = provider
-        self.config.model = model
-        self.config.save()
-        self.router.update_config(self.config)
+        updated = replace(self.config)
+        updated.provider = (provider or "auto").strip()
+        updated.model = (model or "").strip()
+        # Keep effort level strictly synced to the shared model catalog across Companion Bar & Workspace
+        match = next(
+            (
+                m
+                for m in (self._discovered_models or [])
+                if m.get("provider") == updated.provider
+                and (m.get("model") == updated.model or m.get("family") == updated.model)
+            ),
+            None,
+        )
+        if match:
+            effs = match.get("supported_efforts") or []
+            if effs and updated.thinking_effort not in effs:
+                updated.thinking_effort = str(effs[0])
+        updated.save()
+        self.router.update_config(updated)
+        self.config = updated
         self._sync_workspace_ui()
         self._sync_pty_voice_config()
         self._push_callveil_state()
 
     def _on_workspace_effort_changed(self, effort: str) -> None:
-        self.config.thinking_effort = (effort or "low").strip().lower()
-        self.config.save()
-        self.router.update_config(self.config)
+        updated = replace(self.config)
+        updated.thinking_effort = (effort or "low").strip().lower()
+        updated.save()
+        self.router.update_config(updated)
+        self.config = updated
         self._sync_workspace_ui()
         self._sync_pty_voice_config()
 
     def _on_workspace_permission_changed(self, mode: str) -> None:
-        self.config.permission_mode = normalize_permission_mode(mode)
-        self.config.confirm_risky_actions = self.config.permission_mode != "bypass"
-        self.config.save()
-        self.router.update_config(self.config)
+        updated = replace(self.config)
+        updated.permission_mode = normalize_permission_mode(mode)
+        updated.confirm_risky_actions = updated.permission_mode != "bypass"
+        updated.save()
+        self.router.update_config(updated)
+        self.config = updated
         self._sync_workspace_ui()
         self._sync_pty_voice_config()
         self._push_callveil_state()
@@ -1848,6 +2019,9 @@ class VeilApplication:
         msg = launch_cli_install_and_login(cli_id)
         self.bar.show_reply(msg)
 
+    def _on_plugins_changed(self) -> None:
+        self._broadcast_local_state()
+
     def _on_workspace_context_saved(self, payload: str) -> None:
         try:
             d = json.loads(payload)
@@ -1862,11 +2036,13 @@ class VeilApplication:
             pass
 
     def _on_workspace_dir_changed(self, ws_dir: str) -> None:
-        self.config.workspace_dir = (ws_dir or "").strip()
-        if self.config.workspace_dir and self.config.workspace_dir not in self.config.recent_workspaces:
-            self.config.recent_workspaces = [self.config.workspace_dir, *self.config.recent_workspaces][:8]
-        self.config.save()
-        self.router.update_config(self.config)
+        updated = replace(self.config)
+        updated.workspace_dir = (ws_dir or "").strip()
+        if updated.workspace_dir and updated.workspace_dir not in updated.recent_workspaces:
+            updated.recent_workspaces = [updated.workspace_dir, *updated.recent_workspaces][:8]
+        updated.save()
+        self.router.update_config(updated)
+        self.config = updated
         self._sync_workspace_ui()
         self._sync_pty_voice_config()
 
@@ -1933,6 +2109,17 @@ class VeilApplication:
             self._push_callveil_state()
         if self.config.local_voice_enabled:
             self._ensure_local_voice()
+        elif self.tts is not None:
+            self._sync_tts_config()
+        if self.stt is not None:
+            self.stt.configure(
+                engine=self.config.stt_engine,
+                model_size=self.config.whisper_model,
+                device=self.config.whisper_device,
+                api_key=self.config.resolve_api_key(self.config.stt_engine),
+                agent_name=self.config.effective_wake_word,
+                custom_vocabulary=self.config.custom_vocabulary,
+            )
 
     def _login_codex_profile(self, data: dict) -> None:
         login_codex_profile(
@@ -2113,6 +2300,13 @@ class VeilApplication:
         except Exception:
             displays = []
 
+        try:
+            from ..voice.stt import list_cached_whisper_models
+
+            cached_whisper = list_cached_whisper_models()
+        except Exception:
+            cached_whisper = []
+
         return {
             "conversations": self.router.conversations.list_conversations(),
             "active_conversation_id": active_id,
@@ -2132,7 +2326,7 @@ class VeilApplication:
             "busy": bool(self._busy),
             "models": list(self._discovered_models or []),
             "plugins": [asdict(p) for p in self.plugin_store.list_plugins()],
-            "browser_pane_visible": bool(self.dashboard.browser_pane.isVisible()),
+            "browser_pane_visible": bool(self._browser_pane_visible),
             "cli_preview": format_cli_command_preview(
                 self.config.provider,
                 self.config.model,
@@ -2143,6 +2337,7 @@ class VeilApplication:
             "voice_install": self._get_voice_install_payload(),
             "displays": displays,
             "meet_audio_devices": list(self._meet_audio_devices),
+            "cached_whisper_models": cached_whisper,
             "update_status": self._update_status_text,
             "update_available": self._update_available,
             "version": __version__,
@@ -2155,6 +2350,17 @@ class VeilApplication:
                 "wake_word": self.config.wake_word,
                 "local_voice_enabled": bool(self.config.local_voice_enabled),
                 "voice_backend": self.config.voice_backend,
+                "tts_enabled": bool(self.config.tts_enabled),
+                "tts_engine": self.config.tts_engine,
+                "tts_preset": self.config.tts_preset,
+                "tts_voice": self.config.tts_voice,
+                "kokoro_voice": self.config.kokoro_voice,
+                "tts_natural_breathing": bool(self.config.tts_natural_breathing),
+                "tts_stream_live": bool(self.config.tts_stream_live),
+                "speech_mode": self.config.speech_mode,
+                "barge_in_enabled": bool(self.config.barge_in_enabled),
+                "vad_engine": self.config.vad_engine,
+                "stt_engine": self.config.stt_engine,
                 "cli_voice": self.config.cli_voice,
                 "show_subtitles": bool(self.config.show_subtitles),
                 "sound_enabled": bool(self.config.sound_enabled),
@@ -2201,6 +2407,7 @@ class VeilApplication:
             return {"accepted": True}
 
         if act == "new_chat":
+            self.router.cancel_active()
             self.router.reset_session()
             self._safe_emit(self.bridge.local_ws_ui_action, "new_chat_ui", {})
             self._broadcast_local_state()
@@ -2210,20 +2417,23 @@ class VeilApplication:
             cid = str(msg.get("conversation_id") or msg.get("id") or "").strip()
             if not cid:
                 raise ValueError("Missing conversation_id.")
+            self.router.cancel_active()
+            updated = replace(self.config)
             meta = self.router.conversations.get_meta(cid)
             if meta:
                 ws = str(meta.get("workspace_path") or meta.get("workspace_dir") or "").strip()
                 if ws:
-                    self.config.workspace_dir = ws
+                    updated.workspace_dir = ws
                 if meta.get("provider"):
-                    self.config.provider = str(meta["provider"])
+                    updated.provider = str(meta["provider"])
                 if meta.get("model"):
-                    self.config.model = str(meta["model"])
+                    updated.model = str(meta["model"])
                 if meta.get("effort"):
-                    self.config.thinking_effort = str(meta["effort"])
+                    updated.thinking_effort = str(meta["effort"])
                 if meta.get("permission_mode"):
-                    self.config.permission_mode = normalize_permission_mode(str(meta["permission_mode"]))
-                self.router.update_config(self.config)
+                    updated.permission_mode = normalize_permission_mode(str(meta["permission_mode"]))
+                self.router.update_config(updated)
+                self.config = updated
             msgs = self.router.switch_conversation(cid)
             self._safe_emit(self.bridge.local_ws_ui_action, "sync_selected_ui", {"cid": cid, "msgs": msgs})
             self._broadcast_local_state()
@@ -2239,58 +2449,66 @@ class VeilApplication:
 
         if act == "delete_chat":
             cid = str(msg.get("conversation_id") or msg.get("id") or "").strip()
-            ok = self.router.conversations.delete_conversation(cid)
-            if self.router.active_conversation_id == cid:
-                self.router.reset_session()
+            was_active = self.router.active_conversation_id == cid
+            if was_active:
+                self.router.cancel_active()
+            ok = self.router.delete_conversation(cid)
+            if was_active:
+                remaining = self.router.conversations.list_conversations(limit=1)
+                if remaining:
+                    self.router.switch_conversation(str(remaining[0].get("id") or ""))
             self._safe_emit(self.bridge.local_ws_ui_action, "sync_ui", {})
             self._broadcast_local_state()
             return {"deleted": ok}
 
         if act == "stop_turn":
             self.router.cancel_active()
-            self._busy = False
             self._safe_emit(self.bridge.local_ws_ui_action, "stop_turn_ui", {})
             self._broadcast_local_state()
             return {"stopped": True}
 
         if act == "set_provider":
-            prev_provider = self.config.provider
+            updated = replace(self.config)
+            prev_provider = updated.provider
             if "provider" in msg and str(msg.get("provider") or "").strip():
-                self.config.provider = str(msg["provider"]).strip()
+                updated.provider = str(msg["provider"]).strip()
             if "model" in msg and isinstance(msg.get("model"), str):
-                self.config.model = msg["model"].strip()
+                updated.model = msg["model"].strip()
             if "effort" in msg and str(msg.get("effort") or "").strip():
-                self.config.thinking_effort = str(msg["effort"]).strip().lower()
+                updated.thinking_effort = str(msg["effort"]).strip().lower()
 
-            prov_models = [m for m in (self._discovered_models or []) if m.get("provider") == self.config.provider]
-            if self.config.provider != prev_provider and prov_models:
-                if not any(m.get("model") == self.config.model or m.get("family") == self.config.model for m in prov_models):
+            prov_models = [m for m in (self._discovered_models or []) if m.get("provider") == updated.provider]
+            if updated.provider != prev_provider and prov_models:
+                if not any(m.get("model") == updated.model or m.get("family") == updated.model for m in prov_models):
                     first_m = prov_models[0]
-                    self.config.model = str(first_m.get("model") or "")
+                    updated.model = str(first_m.get("model") or "")
                     effs = first_m.get("supported_efforts") or []
-                    if effs and self.config.thinking_effort not in effs:
-                        self.config.thinking_effort = str(effs[0])
+                    if effs and updated.thinking_effort not in effs:
+                        updated.thinking_effort = str(effs[0])
 
-            self.config.save()
-            self.router.update_config(self.config)
-            if self.config.provider != "auto" and not prov_models:
+            updated.save()
+            self.router.update_config(updated)
+            self.config = updated
+            if updated.provider != "auto" and not prov_models:
                 self._refresh_workspace_models(force_refresh=True)
             self._sync_pty_voice_config()
             self._push_callveil_state()
             self._safe_emit(self.bridge.local_ws_ui_action, "sync_ui", {})
             self._broadcast_local_state()
             return {
-                "provider": self.config.provider,
-                "model": self.config.model,
-                "effort": self.config.thinking_effort,
+                "provider": updated.provider,
+                "model": updated.model,
+                "effort": updated.thinking_effort,
             }
 
         if act == "set_permission":
             pm = normalize_permission_mode(str(msg.get("permission_mode") or msg.get("mode") or "auto"))
-            self.config.permission_mode = pm
-            self.config.confirm_risky_actions = pm != "bypass"
-            self.config.save()
-            self.router.update_config(self.config)
+            updated = replace(self.config)
+            updated.permission_mode = pm
+            updated.confirm_risky_actions = pm != "bypass"
+            updated.save()
+            self.router.update_config(updated)
+            self.config = updated
             self._sync_pty_voice_config()
             self._push_callveil_state()
             self._safe_emit(self.bridge.local_ws_ui_action, "sync_ui", {})
@@ -2319,6 +2537,10 @@ class VeilApplication:
             self._safe_emit(self.bridge.local_ws_ui_action, "toggle_dictate", {})
             return {"toggled": True}
 
+        if act == "toggle_meeting":
+            self._safe_emit(self.bridge.local_ws_ui_action, "toggle_meeting", {})
+            return {"toggled": True}
+
         if act == "toggle_sound":
             self._safe_emit(self.bridge.local_ws_ui_action, "toggle_sound", {})
             return {"toggled": True}
@@ -2335,8 +2557,8 @@ class VeilApplication:
             return {"pinned": ok}
 
         if act == "clear_threads":
-            self.router.conversations.clear_all()
-            self.router.reset_session()
+            self.router.cancel_active()
+            self.router.clear_conversations()
             self._safe_emit(self.bridge.local_ws_ui_action, "new_chat_ui", {})
             self._broadcast_local_state()
             return {"cleared": True}
@@ -2382,6 +2604,10 @@ class VeilApplication:
             self.install_pending_update()
             return {"installing": True}
 
+        if act == "preview_voice":
+            self._safe_emit(self.bridge.local_ws_ui_action, "preview_voice", dict(msg))
+            return {"ok": True}
+
         if act == "install_voice_profile":
             profile_id = str(msg.get("profile_id") or "parakeet").strip().lower()
             self._start_voice_profile_install(profile_id)
@@ -2408,6 +2634,13 @@ class VeilApplication:
 
         if act == "update_settings":
             patch = msg.get("settings") if isinstance(msg.get("settings"), dict) else msg
+            updated = replace(self.config)
+            prev_callveil = (
+                updated.callveil_enabled,
+                updated.callveil_url,
+                updated.callveil_device_id,
+                updated.callveil_secret,
+            )
             editable = {
                 "agent_name",
                 "workspace_dir",
@@ -2426,6 +2659,18 @@ class VeilApplication:
                 "wake_word",
                 "local_voice_enabled",
                 "voice_backend",
+                "tts_enabled",
+                "tts_engine",
+                "tts_preset",
+                "tts_voice",
+                "kokoro_voice",
+                "tts_natural_breathing",
+                "tts_stream_live",
+                "speech_mode",
+                "barge_in_enabled",
+                "vad_engine",
+                "stt_engine",
+                "voice_profile",
                 "vad_silence_ms",
                 "whisper_model",
                 "whisper_device",
@@ -2446,24 +2691,49 @@ class VeilApplication:
                 "profile_phone",
             }
             for k, v in patch.items():
-                if k not in editable or not hasattr(self.config, k):
+                if k not in editable or not hasattr(updated, k):
                     continue
                 if k == "permission_mode":
-                    self.config.permission_mode = normalize_permission_mode(str(v))
-                    self.config.confirm_risky_actions = self.config.permission_mode != "bypass"
+                    updated.permission_mode = normalize_permission_mode(str(v))
+                    updated.confirm_risky_actions = updated.permission_mode != "bypass"
                 elif k == "execution_mode":
-                    self.config.execution_mode = normalize_display_mode(str(v))
+                    updated.execution_mode = normalize_display_mode(str(v))
+                elif k == "tts_preset":
+                    from ..voice.tts import VOICE_PRESETS
+
+                    pid_v = str(v or "male").strip().lower()
+                    updated.tts_preset = pid_v
+                    if pid_v != "custom" and pid_v in VOICE_PRESETS:
+                        updated.tts_voice = VOICE_PRESETS[pid_v].edge_voice
+                        updated.kokoro_voice = VOICE_PRESETS[pid_v].kokoro_voice
+                elif k == "local_voice_enabled":
+                    lv = bool(v)
+                    updated.local_voice_enabled = lv
+                    updated.voice_backend = "veil_local" if lv else "cli_native"
+                    if lv:
+                        updated.tts_enabled = True
                 else:
-                    setattr(self.config, k, v)
+                    setattr(updated, k, v)
             if "agent_name" in patch and "wake_word" not in patch:
                 # Wake word automatically follows the entered agent name unless a custom override is provided
-                self.config.wake_word = ""
+                updated.wake_word = ""
             if "personal_context" in patch:
-                save_profile_md(self.config.personal_context)
-            self.config.save()
-            self.router.update_config(self.config)
+                save_profile_md(updated.personal_context)
+            updated.save()
+            self.router.update_config(updated)
+            self.config = updated
             self._sync_pty_voice_config()
-            self._push_callveil_state()
+            next_callveil = (
+                updated.callveil_enabled,
+                updated.callveil_url,
+                updated.callveil_device_id,
+                updated.callveil_secret,
+            )
+            if next_callveil != prev_callveil:
+                self.callveil.config = updated
+                self.callveil.reconnect()
+            else:
+                self._push_callveil_state()
             self._safe_emit(self.bridge.local_ws_ui_action, "apply_settings_ui", {})
             self._broadcast_local_state()
             return {"updated": True}
@@ -2474,19 +2744,16 @@ class VeilApplication:
         data = payload if isinstance(payload, dict) else {}
         if kind == "send_message":
             self._run_text_command(str(data.get("text") or ""))
+        elif kind == "meet_question":
+            self._run_meet_question(str(data.get("text") or ""))
         elif kind == "new_chat_ui":
             self._sync_workspace_ui()
             self.dashboard.set_thread_messages([], "")
         elif kind == "sync_selected_ui":
-            cid = str(data.get("cid") or "")
-            msgs = data.get("msgs") if isinstance(data.get("msgs"), list) else []
-            self.dashboard.set_threads(self.router.conversations.list_conversations(), cid)
-            self.dashboard.set_thread_messages(msgs, cid)
+            self._sync_workspace_ui()
         elif kind == "stop_turn_ui":
             self.annotate_overlay.clear()
-            self.bar.set_thinking(False, "")
-            self.dashboard.set_busy(False, "")
-            self.bar.show_reply("Stopped.")
+            self.bar.show_reply("Stopping turn…")
         elif kind == "display_ui":
             if data.get("mode") == "off":
                 self.overlay.hide()
@@ -2497,13 +2764,18 @@ class VeilApplication:
             self.toggle_voice()
         elif kind == "toggle_dictate":
             self.toggle_dictate()
+        elif kind == "toggle_meeting":
+            self.toggle_meeting_audio()
         elif kind == "toggle_sound":
             self.toggle_sound()
         elif kind == "toggle_stealth":
             self.toggle_stealth()
         elif kind == "toggle_browser_pane":
             self.dashboard.toggle_browser_pane()
+            self._browser_pane_visible = bool(self.dashboard.browser_pane.isVisible())
             self._broadcast_local_state()
+        elif kind == "preview_voice":
+            self._preview_voice(data)
         elif kind == "pick_workspace":
             self.dashboard._open_workspace_dialog()
         elif kind == "select_workspace":
@@ -2526,7 +2798,7 @@ class VeilApplication:
                 self._run_text_command(cmd)
             elif self._voice_state == "idle":
                 self.bar.show_reply(f"Heard {self.config.effective_wake_word}…")
-                self.toggle_live_voice(wake_message=cmd)
+                self.toggle_live_voice(wake_message=cmd, from_wake=True)
         elif kind == "apply_settings_ui":
             self.bar.set_agent_name(self.config.agent_name)
             self.dashboard.set_agent_name(self.config.agent_name)
@@ -2535,8 +2807,21 @@ class VeilApplication:
             self.bar.set_bar_style(self.config.bar_style)
             self.bar.set_subtitles_enabled(bool(self.config.show_subtitles or not self.config.sound_enabled))
             if self.stt is not None:
-                self.stt.agent_name = self.config.effective_wake_word
-                self.stt.custom_vocabulary = self.config.custom_vocabulary
+                self.stt.configure(
+                    engine=self.config.stt_engine,
+                    model_size=self.config.whisper_model,
+                    device=self.config.whisper_device,
+                    api_key=self.config.resolve_api_key(self.config.stt_engine),
+                    agent_name=self.config.effective_wake_word,
+                    custom_vocabulary=self.config.custom_vocabulary,
+                )
+            if self.tts is not None:
+                self._sync_tts_config()
+            if not self.config.local_voice_enabled and self._local_live_active:
+                self._local_live_active = False
+                if self.mic is not None and self.mic.is_running:
+                    self.mic.stop()
+                self._set_voice_state("idle")
             self._sync_display_access_ui()
             self._sync_workspace_ui()
             self._sync_wake_standby()
