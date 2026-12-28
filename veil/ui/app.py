@@ -1744,7 +1744,7 @@ class VeilApplication:
         threading.Thread(target=_bg, daemon=True, name="veil-interval-send").start()
 
     def _audio_to_prompt_part(self, wav_bytes: bytes, speaker_tag: str) -> str:
-        """Route audio directly to Gemini when API key exists, else save WAV + multilingual STT."""
+        """Route audio directly to Gemini (inline API or agy read_file on WAV), with zero middle Whisper for Gemini."""
         gem_key = self.config.resolve_api_key("gemini")
         if gem_key:
             try:
@@ -1778,7 +1778,7 @@ class VeilApplication:
             except Exception:
                 pass
 
-        # Save raw WAV so Antigravity CLI (Gemini) can also inspect audio directly if needed
+        # Save raw WAV so Antigravity CLI (Gemini) listens to it directly via read_file (zero middle Whisper)
         import tempfile
         from pathlib import Path
 
@@ -1787,6 +1787,13 @@ class VeilApplication:
             clip_path.write_bytes(wav_bytes)
         except OSError:
             clip_path = None
+
+        prov_low = (self.config.provider or "antigravity").strip().lower()
+        if clip_path is not None and prov_low in {"antigravity", "auto", "gemini"}:
+            return (
+                f"[{speaker_tag}] Listen directly to the audio clip at {clip_path} using read_file "
+                "(may be English, Hindi, or Hinglish) and answer the question concisely."
+            )
 
         transcript = ""
         if self.stt is not None:
@@ -1801,7 +1808,7 @@ class VeilApplication:
         if transcript:
             return f"[{speaker_tag}] {transcript}"
         if clip_path is not None:
-            return f"[{speaker_tag}] Listen to the audio clip at {clip_path} using read_file (may be Hindi/Hinglish/English) and answer concisely."
+            return f"[{speaker_tag}] Listen to the audio clip at {clip_path} using read_file and answer concisely."
         return ""
 
     def toggle_meeting_audio(self) -> None:
@@ -1843,11 +1850,6 @@ class VeilApplication:
 
     def _on_meeting_utterance_ready(self, wav_bytes: bytes) -> None:
         if self._meeting_transcribing:
-            return
-        if self.stt is None:
-            _, msg = self._check_stt_available()
-            if msg:
-                self._safe_emit(self.bridge.meet_stt_notice, msg)
             return
         self._meeting_transcribing = True
 
