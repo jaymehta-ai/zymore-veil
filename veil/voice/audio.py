@@ -385,6 +385,49 @@ class MicRecorder:
                 pass
 
 
+def list_output_devices() -> list[dict[str, object]]:
+    """Return available audio playback devices (headphones, earphones, speakers) via sounddevice."""
+    devices: list[dict[str, object]] = []
+    try:
+        import sounddevice as sd
+
+        all_devs = sd.query_devices()
+        try:
+            def_out_idx = int(sd.default.device[1])
+        except Exception:
+            def_out_idx = -1
+        def_name = ""
+        if 0 <= def_out_idx < len(all_devs):
+            def_name = str(all_devs[def_out_idx].get("name") or "").strip()
+
+        by_name: dict[str, dict[str, object]] = {}
+        for idx, dev in enumerate(all_devs):
+            if int(dev.get("max_output_channels") or 0) <= 0:
+                continue
+            name = str(dev.get("name") or "").strip()
+            if not name or name == "Microsoft Sound Mapper - Output":
+                continue
+            try:
+                ha_name = str(sd.query_hostapis(dev["hostapi"]).get("name") or "")
+            except Exception:
+                ha_name = ""
+            is_wasapi = "wasapi" in ha_name.lower()
+            prev = by_name.get(name)
+            if prev is None or (is_wasapi and not prev.get("_wasapi")):
+                by_name[name] = {
+                    "index": idx,
+                    "name": name,
+                    "is_default": bool(def_name and name == def_name),
+                    "_wasapi": is_wasapi,
+                }
+        for item in by_name.values():
+            item.pop("_wasapi", None)
+            devices.append(item)
+    except Exception:
+        devices = []
+    return devices
+
+
 def list_loopback_devices(*, force_refresh: bool = False) -> list[dict[str, object]]:
     """Return all Windows WASAPI loopback output devices safely (cached + isolated from PortAudio aborts)."""
     global _LOOPBACK_CACHE

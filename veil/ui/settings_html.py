@@ -253,7 +253,34 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
       <div class="sec-panel" id="sec-voice">
         <div class="card">
           <div class="row">
-            <div><div class="row-label">Sound Enabled (Two-Way vs Subtitles Only)</div><div class="row-sub">ON = Mic launches native two-way live voice; OFF = 1s silence auto-submit subtitles only</div></div>
+            <div><div class="row-label">Use Local Voice for All Models (Default)</div><div class="row-sub">ON = Codex, Claude &amp; AGY all use local STT + neural TTS; OFF = native CLI /voice</div></div>
+            <label class="switch"><input id="local_voice_enabled" type="checkbox" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Voice Persona (Male / Female)</div><div class="row-sub">Natural neural voices used across all models</div></div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <select id="tts_preset">
+                <option value="male">Male — Andrew (Warm Natural)</option>
+                <option value="female">Female — Ava (Expressive Natural)</option>
+                <option value="jarvis">Male — Jarvis (British AI)</option>
+              </select>
+              <button class="btn" id="btnPreviewVoice" type="button">Test</button>
+            </div>
+          </div>
+          <div class="row">
+            <div><div class="row-label">TTS Engine</div><div class="row-sub">Edge Neural streams live; Kokoro v1.0 runs 100% offline locally</div></div>
+            <select id="tts_engine">
+              <option value="edge">Edge Neural (Streaming)</option>
+              <option value="kokoro">Kokoro v1.0 ONNX (Offline Local)</option>
+              <option value="sapi">Windows SAPI (Fallback)</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Natural Breathing Effect</div><div class="row-sub">Adds soft inhale breaths between sentences for realistic live voice</div></div>
+            <label class="switch"><input id="tts_natural_breathing" type="checkbox" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Sound Enabled (Two-Way vs Subtitles Only)</div><div class="row-sub">ON = Two-way live voice; OFF = 1s silence auto-submit subtitles only</div></div>
             <label class="switch"><input id="sound_enabled" type="checkbox" /><span class="slider"></span></label>
           </div>
           <div class="row">
@@ -270,6 +297,10 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
           <div class="row">
             <div><div class="row-label">Show live subtitles above companion</div><div class="row-sub">Optional floating caption pill above companion (always hidden when idle)</div></div>
             <label class="switch"><input id="show_subtitles" type="checkbox" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Voice Output Device (Headphones / Earphones)</div><div class="row-sub">Send Veil/CLI spoken audio to a specific paired headphone or earphone</div></div>
+            <select id="tts_output_device"><option value="auto">Auto (Default Output)</option></select>
           </div>
           <div class="row">
             <div><div class="row-label">Meeting Audio Device (WASAPI Loopback)</div><div class="row-sub">Auto follows active call speakers/headset, or pin an output device</div></div>
@@ -560,6 +591,20 @@ function hydrate(payload) {
     if ([...meetSel.options].some(o => o.value === wantDev)) meetSel.value = wantDev;
   }
 
+  const outDevs = payload.output_devices || [];
+  const outSel = document.getElementById("tts_output_device");
+  if (outSel) {
+    outSel.innerHTML = `<option value="auto">Auto (Default Output)</option>`;
+    for (const d of outDevs) {
+      const opt = document.createElement("option");
+      opt.value = String(d.name || "");
+      opt.textContent = d.is_default ? `${d.name} ★` : String(d.name || "");
+      outSel.appendChild(opt);
+    }
+    const wantOut = c.tts_output_device || "auto";
+    if ([...outSel.options].some(o => o.value === wantOut)) outSel.value = wantOut;
+  }
+
   const cached = payload.cached_whisper_models || [];
   const hint = document.getElementById("cachedModelsHint");
   if (hint && cached.length) {
@@ -650,7 +695,7 @@ function hydrate(payload) {
 
   for (const id of [
     "provider","model","thinking_effort","permission_mode","api_key","ollama_url","ollama_model",
-    "execution_mode","meet_audio_device","cli_voice","whisper_model","whisper_device","callveil_url",
+    "execution_mode","meet_audio_device","tts_output_device","cli_voice","tts_preset","tts_engine","whisper_model","whisper_device","callveil_url",
     "agent_name","user_nickname","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context",
     "ui_style","bar_style","hotkey"
   ]) {
@@ -661,7 +706,7 @@ function hydrate(payload) {
   if (pf && payload.permission_preview) pf.textContent = payload.permission_preview;
   const vadEl = document.getElementById("vad_silence_ms");
   if (vadEl) { vadEl.value = c.vad_silence_ms || 1000; updateVadLabel(vadEl.value); }
-  for (const id of ["sound_enabled","show_subtitles","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
+  for (const id of ["sound_enabled","local_voice_enabled","tts_natural_breathing","show_subtitles","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) el.checked = !!c[id];
   }
@@ -675,7 +720,7 @@ function collect() {
   const data = {};
   for (const id of [
     "provider","model","thinking_effort","permission_mode","api_key","ollama_url","ollama_model",
-    "execution_mode","meet_audio_device","cli_voice","whisper_model","whisper_device","callveil_url",
+    "execution_mode","meet_audio_device","tts_output_device","cli_voice","tts_preset","tts_engine","whisper_model","whisper_device","callveil_url",
     "agent_name","user_nickname","profile_first_name","profile_last_name","profile_email","profile_phone","personal_context",
     "ui_style","bar_style","hotkey"
   ]) {
@@ -687,7 +732,7 @@ function collect() {
   data.conversation_steps_mode = window._conversationStepsMode || "default";
   data.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value || 1000);
   data.target_monitor = Number(document.getElementById("target_monitor").value || 1);
-  for (const id of ["sound_enabled","show_subtitles","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
+  for (const id of ["sound_enabled","local_voice_enabled","tts_natural_breathing","show_subtitles","callveil_enabled","away_phone_alerts","stealth_capture","open_dashboard_on_start","start_hidden","auto_check_updates"]) {
     const el = document.getElementById(id);
     if (el) data[id] = el.checked;
   }
@@ -743,6 +788,15 @@ document.getElementById("btnRegenCallVeil")?.addEventListener("click", () => {
   if (cvKeyInput) cvKeyInput.value = window._cvSecret;
   const cvDevEl = document.getElementById("cvDeviceHint");
   if (cvDevEl) cvDevEl.textContent = `ID: ${window._cvDevice} (click Save)`;
+});
+document.getElementById("btnPreviewVoice")?.addEventListener("click", () => {
+  if (bridge && bridge.on_preview_voice) {
+    bridge.on_preview_voice(JSON.stringify({
+      tts_preset: document.getElementById("tts_preset")?.value || "male",
+      tts_engine: document.getElementById("tts_engine")?.value || "edge",
+      tts_natural_breathing: !!document.getElementById("tts_natural_breathing")?.checked
+    }));
+  }
 });
 document.getElementById("btnClose").addEventListener("click", () => bridge && bridge.on_cancel());
 document.getElementById("btnCancel").addEventListener("click", () => bridge && bridge.on_cancel());

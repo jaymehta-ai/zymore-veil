@@ -205,24 +205,26 @@ def _trim_pcm_silence(samples, sample_rate: int, threshold: float = 0.006, keep_
     return samples[start:end]
 
 
-def synthesize_soft_breath(sample_rate: int = 24000, duration_ms: int = 42, peak: float = 0.012):
-    """Synthesize a quick, subtle human inhale breath (~50ms total) for natural long-turn cadence."""
+def synthesize_soft_breath(sample_rate: int = 24000, duration_ms: int = 92, peak: float = 0.022):
+    """Synthesize a soft, natural vocal-tract inhale breath (~115ms total) between sentences."""
     import numpy as np
 
     sr = max(8000, int(sample_rate or 24000))
-    n_breath = max(96, int(sr * duration_ms / 1000.0))
-    n_pre = int(sr * 0.005)
-    n_post = int(sr * 0.006)
+    n_breath = max(240, int(sr * duration_ms / 1000.0))
+    n_pre = int(sr * 0.012)
+    n_post = int(sr * 0.014)
     rng = np.random.default_rng()
     raw = rng.normal(0.0, 1.0, size=n_breath).astype(np.float32)
-    # 2-pass smoothing approximates soft vocal-tract filtered air without harsh white hiss.
-    kernel = np.ones(11, dtype=np.float32) / 11.0
-    smooth = np.convolve(raw, kernel, mode="same")
-    smooth = np.convolve(smooth, kernel, mode="same")
-    # Asymmetric breath envelope (gentle rise, slightly quicker taper)
+    # Soft bandpass shaping (warm inhale air without low rumble or harsh hiss)
+    k_lp = np.ones(11, dtype=np.float32) / 11.0
+    k_hp = np.ones(45, dtype=np.float32) / 45.0
+    low_passed = np.convolve(np.convolve(raw, k_lp, mode="same"), k_lp, mode="same")
+    rumble = np.convolve(low_passed, k_hp, mode="same")
+    shaped = low_passed - 0.82 * rumble
+    # Asymmetric human inhale envelope (gentle rise, soft taper)
     t = np.linspace(0.0, 1.0, num=n_breath, dtype=np.float32)
-    env = np.maximum(0.0, np.sin(np.pi * np.power(t, 0.85)).astype(np.float32)) ** 1.6
-    breath = smooth * env
+    env = np.maximum(0.0, np.sin(np.pi * np.power(t, 0.78)).astype(np.float32)) ** 1.45
+    breath = shaped * env
     mx = float(np.max(np.abs(breath))) or 1.0
     breath = (breath / mx) * float(peak)
     return np.concatenate(
@@ -232,6 +234,38 @@ def synthesize_soft_breath(sample_rate: int = 24000, duration_ms: int = 42, peak
             np.zeros(n_post, dtype=np.float32),
         ]
     )
+
+
+def resolve_output_device_index(device_name: str | None) -> int | None:
+    """Resolve a configured playback device name (e.g., paired headphones) to a sounddevice index."""
+    clean = (device_name or "").strip()
+    if not clean or clean.lower() == "auto":
+        return None
+    try:
+        import sounddevice as sd
+
+        all_devs = sd.query_devices()
+        low = clean.lower()
+        best_idx: int | None = None
+        best_wasapi = False
+        for idx, dev in enumerate(all_devs):
+            if int(dev.get("max_output_channels") or 0) <= 0:
+                continue
+            name = str(dev.get("name") or "").strip()
+            if not name:
+                continue
+            if name == clean or low in name.lower():
+                try:
+                    ha_name = str(sd.query_hostapis(dev["hostapi"]).get("name") or "").lower()
+                except Exception:
+                    ha_name = ""
+                is_wasapi = "wasapi" in ha_name
+                if best_idx is None or (is_wasapi and not best_wasapi):
+                    best_idx = idx
+                    best_wasapi = is_wasapi
+        return best_idx
+    except Exception:
+        return None
 
 
 class TextToSpeech:
@@ -250,6 +284,7 @@ class TextToSpeech:
         elevenlabs_api_key: str = "",
         elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb",
         openai_api_key: str = "",
+        output_device: str = "auto",
         on_speaking_change: Callable[[bool, str], None] | None = None,
     ) -> None:
         self.enabled = enabled
@@ -263,6 +298,7 @@ class TextToSpeech:
         self.elevenlabs_api_key = elevenlabs_api_key or os.environ.get("ELEVENLABS_API_KEY", "").strip()
         self.elevenlabs_voice_id = elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb"
         self.openai_api_key = openai_api_key or os.environ.get("OPENAI_API_KEY", "").strip()
+        self.output_device = (output_device or "auto").strip() or "auto"
         self.on_speaking_change = on_speaking_change
         self._queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
         self._cancel_event = threading.Event()
@@ -288,6 +324,7 @@ class TextToSpeech:
         elevenlabs_api_key: str | None = None,
         elevenlabs_voice_id: str | None = None,
         openai_api_key: str | None = None,
+        output_device: str | None = None,
     ) -> None:
         self.enabled = enabled
         self.engine = engine
@@ -305,6 +342,8 @@ class TextToSpeech:
             self.elevenlabs_voice_id = elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb"
         if openai_api_key is not None:
             self.openai_api_key = openai_api_key or os.environ.get("OPENAI_API_KEY", "").strip()
+        if output_device is not None:
+            self.output_device = (output_device or "auto").strip() or "auto"
         if not enabled or engine == "off":
             self.stop()
 
@@ -351,8 +390,9 @@ class TextToSpeech:
                 if self._is_stale(seq):
                     return
                 buf += str(raw or "")
-                # Flush as soon as a clause boundary or 4+ words accumulate
-                if any(p in buf for p in (". ", "! ", "? ", "; ", "\n")) or (len(buf) >= 36 and " " in buf):
+                # Flush at the first clause boundary, or after a short opening
+                # phrase so synthesis can begin while the model is still replying.
+                if any(p in buf for p in (". ", "! ", "? ", "; ", "\n")) or (len(buf) >= 24 and " " in buf):
                     cut = max(buf.rfind(". "), buf.rfind("! "), buf.rfind("? "), buf.rfind("; "), buf.rfind("\n"))
                     if cut > 0:
                         emit, buf = buf[: cut + 1], buf[cut + 1 :]
@@ -417,7 +457,8 @@ class TextToSpeech:
 
         if self._is_stale(seq) or samples is None or len(samples) == 0:
             return
-        sd.play(samples, samplerate=sample_rate, blocking=False)
+        dev_idx = resolve_output_device_index(self.output_device)
+        sd.play(samples, samplerate=sample_rate, device=dev_idx, blocking=False)
         while not self._is_stale(seq):
             stream = sd.get_stream()
             if stream is None or not stream.active:
@@ -433,7 +474,8 @@ class TextToSpeech:
 
         played_any = False
         sr = max(8000, int(sample_rate or 24000))
-        with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as stream:
+        dev_idx = resolve_output_device_index(self.output_device)
+        with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", device=dev_idx) as stream:
             self._active_stream = stream
             try:
                 for chunk in chunks_iter:
@@ -504,7 +546,8 @@ class TextToSpeech:
                         self._speak_sapi(text, seq)
                 elif self.engine == "edge":
                     if not self._speak_edge_with_fallback(text, seq):
-                        self._speak_sapi(text, seq)
+                        if not self._speak_kokoro(text, seq):
+                            self._speak_sapi(text, seq)
                 elif self.engine == "fast":
                     self._speak_sapi(text, seq, fast=True)
                 else:
@@ -718,7 +761,7 @@ class TextToSpeech:
                         samples, cur_sr = (first_samples, sr) if idx == 0 else pending.result()
                         if idx + 1 < len(clauses) and not self._is_stale(seq):
                             pending = pool.submit(_synth, clauses[idx + 1])
-                        if idx > 0 and self.natural_breathing and len(clauses[idx]) >= 65:
+                        if idx > 0 and self.natural_breathing:
                             yield synthesize_soft_breath(cur_sr)
                         if samples is not None and len(samples) > 0:
                             yield samples
@@ -851,7 +894,8 @@ class TextToSpeech:
         prod = threading.Thread(target=_producer, daemon=True)
         prod.start()
         played_any = False
-        with sd.OutputStream(samplerate=24000, channels=1, dtype="float32") as stream:
+        dev_idx = resolve_output_device_index(self.output_device)
+        with sd.OutputStream(samplerate=24000, channels=1, dtype="float32", device=dev_idx) as stream:
             self._active_stream = stream
             try:
                 while not self._is_stale(seq):
@@ -877,13 +921,16 @@ class TextToSpeech:
     def _speak_edge_with_fallback(self, text: str, seq: int) -> bool:
         try:
             voice, rate, pitch = self._resolved_edge_params()
-            if self.stream_live and self._stream_edge_live(text, voice, rate, pitch, seq):
-                return True
-            clauses = split_speech_clauses(text, fast_start=True)
+            clauses = split_speech_clauses(text, min_chars=60 if self.natural_breathing else 85, fast_start=True)
             if not clauses:
                 return True
+            # When streaming a single short sentence (or breathing disabled), stream directly with zero wait.
+            if self.stream_live and (not self.natural_breathing or len(clauses) == 1):
+                if self._stream_edge_live(text, voice, rate, pitch, seq):
+                    return True
 
-            # Prefetch & decode the next clause in parallel while the current clause plays.
+            # Prefetch & decode the next clause in parallel while the current clause plays,
+            # inserting a soft natural inhale breath between clauses when natural_breathing is enabled.
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 pending = pool.submit(self._fetch_and_decode_edge, clauses[0], voice, rate, pitch, seq)
                 for idx in range(len(clauses)):
@@ -896,7 +943,7 @@ class TextToSpeech:
                         return False
 
                     if pcm is not None and len(pcm) > 0:
-                        if idx > 0 and self.natural_breathing and len(clauses[idx]) >= 65:
+                        if idx > 0 and self.natural_breathing:
                             import numpy as np
 
                             breath = synthesize_soft_breath(sr)

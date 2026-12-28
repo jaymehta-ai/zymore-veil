@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Terminal, X } from "lucide-react";
+import { writeClipboardText } from "../lib/clipboard";
 import type { AppState, PermissionMode, VeilSettings } from "../types";
 
 type SectionId = "general" | "appearance" | "voice" | "models" | "permissions" | "callveil" | "context" | "system";
@@ -12,6 +13,7 @@ interface SettingsModalProps {
   onUpdateSettings: (patch: Partial<VeilSettings> & { agent_name?: string; permission_mode?: PermissionMode; execution_mode?: string }) => void;
   onSetProvider?: (provider: string, model: string, effort: string) => void;
   onRefreshModels?: () => void;
+  onPreviewVoice?: (preset: string, engine: string, breathing: boolean) => void;
   onInstallVoiceProfile?: (profileId: string) => void;
   onOpenDebugTerminal: () => void;
   onCheckUpdates: () => void;
@@ -23,22 +25,25 @@ interface SettingsModalProps {
 
 const CopyButton: React.FC<{ value: string; label?: string }> = ({ value, label = "Copy" }) => {
   const [ok, setOk] = useState(false);
+  const [failed, setFailed] = useState(false);
   return (
     <button
       type="button"
       onClick={async () => {
+        setFailed(false);
         try {
-          await navigator.clipboard.writeText(value);
+          await writeClipboardText(value);
           setOk(true);
           window.setTimeout(() => setOk(false), 1400);
         } catch {
-          // ignore
+          setFailed(true);
+          window.setTimeout(() => setFailed(false), 1800);
         }
       }}
       className="inline-flex items-center gap-1 rounded-lg bg-[var(--pill)] px-2.5 py-1 text-[11.5px] text-ink2 hover:bg-[var(--pill-hover)] hover:text-ink"
     >
       {ok ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-      <span>{ok ? "Copied" : label}</span>
+      <span>{ok ? "Copied" : failed ? "Copy failed" : label}</span>
     </button>
   );
 };
@@ -73,6 +78,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSettings,
   onSetProvider,
   onRefreshModels,
+  onPreviewVoice,
   onInstallVoiceProfile,
   onOpenDebugTerminal,
   onCheckUpdates,
@@ -367,6 +373,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Row title="Show subtitles above companion" desc="Optional caption bar when speaking or one-way mode">
                   <Toggle checked={s.show_subtitles} onChange={(v) => onUpdateSettings({ show_subtitles: v })} />
                 </Row>
+                <Row
+                  title="Voice Output Device (Headphones / Earphones)"
+                  desc="Send Veil & CLI spoken audio to a specific paired headphone or earphone"
+                >
+                  <select
+                    value={s.tts_output_device || "auto"}
+                    onChange={(e) => onUpdateSettings({ tts_output_device: e.target.value })}
+                    className="max-w-[220px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    <option value="auto">Auto (default output)</option>
+                    {(state.output_devices || []).map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
                 <Row title="Meeting Audio Device" desc="WASAPI loopback output device for Meet Mode">
                   <select
                     value={s.meet_audio_device || "auto"}
@@ -381,35 +404,246 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ))}
                   </select>
                 </Row>
-                <Row title="Local Whisper Model" desc="Used lazily for Dictate, one-way mode, and Meet Mode">
+                <Row
+                  title="Use Local Voice for All Models (Default)"
+                  desc="ON = Codex, Claude, Antigravity & all models use local STT + neural TTS; OFF = native CLI /voice"
+                >
+                  <Toggle
+                    checked={Boolean(s.local_voice_enabled)}
+                    onChange={(v) =>
+                      onUpdateSettings({
+                        local_voice_enabled: v,
+                        voice_backend: v ? "veil_local" : "cli_native",
+                        ...(v ? { tts_enabled: true } : {}),
+                      })
+                    }
+                  />
+                </Row>
+                <Row
+                  title="Voice Routing Mode"
+                  desc="Local runs identically for Codex, Claude & AGY; Native uses provider CLI /voice"
+                >
                   <select
-                    value={s.whisper_model || "base"}
-                    onChange={(e) => onUpdateSettings({ whisper_model: e.target.value })}
+                    value={s.voice_backend || "veil_local"}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onUpdateSettings({
+                        voice_backend: val,
+                        local_voice_enabled: val !== "cli_native",
+                      });
+                    }}
                     className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
                   >
-                    {["tiny", "base", "small", "medium"].map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
+                    <option value="veil_local">Local Voice (All Models)</option>
+                    <option value="cli_native">Native CLI (/voice)</option>
                   </select>
                 </Row>
                 <Row
-                  title="Voice Backend & Local Fallback"
-                  desc="Auto uses native CLI voice when available and shifts to local models if unavailable on your plan"
+                  title="Speech-to-Text Engine"
+                  desc="Local Whisper (cached & ready) or sherpa-onnx streaming engines"
                 >
-                  <div className="flex items-center gap-3">
+                  <select
+                    value={s.stt_engine || "faster-whisper"}
+                    onChange={(e) => onUpdateSettings({ stt_engine: e.target.value })}
+                    className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    <option value="faster-whisper">Local Whisper (faster-whisper)</option>
+                    <option value="sherpa-parakeet">NVIDIA Parakeet TDT 0.6B (sherpa-onnx)</option>
+                    <option value="sherpa-nemotron">Nemotron 3.5 Streaming (sherpa-onnx CPU)</option>
+                    <option value="sherpa-moonshine">Moonshine v2 Streaming (Tiny EN CPU)</option>
+                    <option value="openai">OpenAI Transcribe</option>
+                    <option value="gemini">Gemini Audio</option>
+                  </select>
+                </Row>
+                <Row
+                  title="Whisper Model"
+                  desc={
+                    state.cached_whisper_models?.length
+                      ? `Cached locally: ${state.cached_whisper_models.join(", ")}`
+                      : "Used by faster-whisper for live voice, Dictate, and Meet Mode"
+                  }
+                >
+                  <select
+                    value={s.whisper_model || "base.en"}
+                    onChange={(e) => onUpdateSettings({ whisper_model: e.target.value })}
+                    className="max-w-[260px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    <option value="base.en">base.en (Ultra-fast English)</option>
+                    <option value="base">base (Fast multilingual)</option>
+                    <option value="distil-small.en">distil-small.en (Accurate English)</option>
+                    <option value="tiny">tiny (Lightest)</option>
+                    <option value="tiny.en">tiny.en (Lightest English)</option>
+                    <option value="small">small (Multilingual accuracy)</option>
+                    <option value="medium">medium (Heavy)</option>
+                    <option value="distil-large-v3">distil-large-v3 (Best English)</option>
+                    <option value="large-v3-turbo">large-v3-turbo (Fastest High-Accuracy)</option>
+                  </select>
+                </Row>
+                <Row title="Whisper Compute Device" desc="Auto uses CUDA GPU if available, then falls back cleanly to CPU">
+                  <select
+                    value={s.whisper_device || "auto"}
+                    onChange={(e) => onUpdateSettings({ whisper_device: e.target.value })}
+                    className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    <option value="auto">Auto (NVIDIA GPU CUDA → CPU)</option>
+                    <option value="cuda">GPU (NVIDIA CUDA float16)</option>
+                    <option value="cpu">CPU (int8)</option>
+                  </select>
+                </Row>
+                <Row title="Voice Detection (VAD)" desc="Silero neural VAD rejects fan/keyboard noise cleanly">
+                  <select
+                    value={s.vad_engine || "silero"}
+                    onChange={(e) => onUpdateSettings({ vad_engine: e.target.value })}
+                    className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    <option value="silero">Silero Neural VAD (Fast, rejects noise)</option>
+                    <option value="rms">Energy RMS Gate (Classic)</option>
+                  </select>
+                </Row>
+                <Row
+                  title="End-of-Speech Pause"
+                  desc={`Wait ${((s.vad_silence_ms || 1000) / 1000).toFixed(1)}s (${s.vad_silence_ms || 1000} ms) of silence before sending`}
+                >
+                  <div className="flex w-48 items-center gap-2">
+                    <input
+                      type="range"
+                      min={300}
+                      max={3000}
+                      step={100}
+                      value={s.vad_silence_ms || 1000}
+                      onChange={(e) => onUpdateSettings({ vad_silence_ms: Number(e.target.value) })}
+                      className="flex-1 accent-sky-400"
+                    />
+                    <span className="w-10 text-right font-mono text-[11.5px] text-sky-300">
+                      {((s.vad_silence_ms || 1000) / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+                </Row>
+                <Row title="Voice Barge-in (Interrupt)" desc="Allow stopping spoken replies immediately when interrupting">
+                  <Toggle
+                    checked={s.barge_in_enabled !== false}
+                    onChange={(v) => onUpdateSettings({ barge_in_enabled: v })}
+                  />
+                </Row>
+                <Row title="Spoken Replies (TTS)" desc="Veil speaks replies aloud during live voice across all models">
+                  <Toggle
+                    checked={s.tts_enabled !== false}
+                    onChange={(v) => onUpdateSettings({ tts_enabled: v })}
+                  />
+                </Row>
+                <Row
+                  title="Voice Personality (Male / Female)"
+                  desc="Used across Codex, Claude & AGY when Local Voice is enabled"
+                >
+                  <div className="flex items-center gap-2">
                     <select
-                      value={s.voice_backend || "auto"}
-                      onChange={(e) => onUpdateSettings({ voice_backend: e.target.value })}
+                      value={s.tts_preset || "male"}
+                      onChange={(e) => onUpdateSettings({ tts_preset: e.target.value })}
                       className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
                     >
-                      <option value="auto">Auto (CLI + Local Fallback)</option>
-                      <option value="cli_native">CLI Native Only</option>
-                      <option value="veil_local">Veil Local Models</option>
+                      <option value="male">Male — Andrew (Warm Natural)</option>
+                      <option value="female">Female — Ava (Expressive Natural)</option>
+                      <option value="jarvis">Male — Jarvis (Crisp British AI)</option>
+                      <option value="custom">Custom Voice Below</option>
                     </select>
-                    <Toggle checked={Boolean(s.local_voice_enabled)} onChange={(v) => onUpdateSettings({ local_voice_enabled: v })} />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPreviewVoice?.(
+                          s.tts_preset || "male",
+                          s.tts_engine || "kokoro",
+                          s.tts_natural_breathing !== false,
+                        )
+                      }
+                      className="rounded-lg bg-[var(--pill)] px-2.5 py-1.5 text-[12px] font-medium text-ink2 hover:bg-[var(--pill-hover)] hover:text-ink"
+                    >
+                      Test
+                    </button>
                   </div>
+                </Row>
+                <Row
+                  title="Voice Engine (TTS)"
+                  desc="Kokoro v1.0 runs 100% offline locally; Edge streams with automatic Kokoro fallback"
+                >
+                  <select
+                    value={s.tts_engine || "kokoro"}
+                    onChange={(e) => onUpdateSettings({ tts_engine: e.target.value, tts_enabled: e.target.value !== "off" })}
+                    className="max-w-[260px] rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    <option value="kokoro">Kokoro v1.0 ONNX (Offline Neural · Recommended)</option>
+                    <option value="edge">Edge Neural (Streaming + Kokoro fallback)</option>
+                    <option value="supertonic3">Supertonic 3 (sherpa-onnx Tier 1 CPU)</option>
+                    <option value="zonos3">ZONOS3-Mini (Tier 2 Studio Voice 44.1kHz)</option>
+                    <option value="openai">OpenAI Neural (gpt-4o-mini-tts streaming)</option>
+                    <option value="elevenlabs">ElevenLabs Flash v2.5 (PCM stream)</option>
+                    <option value="fast">Instant Local (Zero-delay SAPI)</option>
+                    <option value="sapi">Windows SAPI (Basic offline)</option>
+                    <option value="off">Off</option>
+                  </select>
+                </Row>
+                {s.tts_preset === "custom" ? (
+                  <>
+                    <Row title="Custom Edge Voice" desc="Used when Voice Engine is Edge Neural">
+                      <select
+                        value={s.tts_voice || "en-US-AndrewMultilingualNeural"}
+                        onChange={(e) => onUpdateSettings({ tts_voice: e.target.value })}
+                        className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                      >
+                        <option value="en-US-AndrewMultilingualNeural">Andrew (Warm US Male)</option>
+                        <option value="en-US-AvaMultilingualNeural">Ava (Warm US Female)</option>
+                        <option value="en-GB-RyanNeural">Ryan (British Male / Jarvis)</option>
+                        <option value="en-GB-OliverNeural">Oliver (British Male)</option>
+                        <option value="en-US-BrianNeural">Brian (Clear US Male)</option>
+                        <option value="en-GB-HollieNeural">Hollie (British Female)</option>
+                        <option value="en-AU-WilliamMultilingualNeural">William (Australian Male)</option>
+                      </select>
+                    </Row>
+                    <Row title="Custom Kokoro Voice" desc="Used when Voice Engine is Kokoro v1.0 ONNX">
+                      <select
+                        value={s.kokoro_voice || "am_adam"}
+                        onChange={(e) => onUpdateSettings({ kokoro_voice: e.target.value })}
+                        className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                      >
+                        <option value="am_adam">Adam (US Male)</option>
+                        <option value="am_michael">Michael (US Male)</option>
+                        <option value="af_heart">Heart (US Female)</option>
+                        <option value="af_bella">Bella (US Female)</option>
+                        <option value="af_sarah">Sarah (US Female)</option>
+                        <option value="bm_george">George (British Male / Jarvis)</option>
+                        <option value="bm_lewis">Lewis (British Male)</option>
+                        <option value="bf_emma">Emma (British Female)</option>
+                      </select>
+                    </Row>
+                  </>
+                ) : null}
+                <Row
+                  title="Natural Breathing Effect"
+                  desc="Adds soft human inhale breaths between sentences for lifelike live voice"
+                >
+                  <Toggle
+                    checked={s.tts_natural_breathing !== false}
+                    onChange={(v) => onUpdateSettings({ tts_natural_breathing: v })}
+                  />
+                </Row>
+                <Row
+                  title="Live-Stream Speech (Word-by-Word)"
+                  desc="Play audio chunks immediately as they arrive instead of waiting for full sentences"
+                >
+                  <Toggle
+                    checked={s.tts_stream_live !== false}
+                    onChange={(v) => onUpdateSettings({ tts_stream_live: v })}
+                  />
+                </Row>
+                <Row title="Speech & Narration Mode" desc="Speak all replies, questions only, or complete mute">
+                  <select
+                    value={s.speech_mode || "all"}
+                    onChange={(e) => onUpdateSettings({ speech_mode: e.target.value })}
+                    className="rounded-lg border border-line bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] text-ink"
+                  >
+                    <option value="all">Full Conversation (Speak all replies)</option>
+                    <option value="questions_only">Ask Only (Silent actions, speak questions)</option>
+                    <option value="silent">Complete Mute (Silent execution)</option>
+                  </select>
                 </Row>
                 <div className="py-3.5">
                   <div className="mb-2 flex items-center justify-between">

@@ -260,6 +260,7 @@ class VeilConfig:
     tts_rate: int = 1
     tts_natural_breathing: bool = True
     tts_stream_live: bool = True
+    tts_output_device: str = "auto"  # "auto" (Windows default) or exact playback device name (e.g., headphones)
     voice_profile: str = "lightweight"
 
     # CallVeil phone remote

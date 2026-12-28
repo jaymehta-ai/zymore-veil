@@ -294,6 +294,7 @@ class VeilApplication:
         self._wake_target_samples: int = 5
         self._discovered_models: list[dict[str, Any]] = []
         self._meet_audio_devices: list[str] = []
+        self._output_devices: list[str] = []
         self._update_status_text: str = ""
         self._update_available: bool = False
         self._voice_install_busy: bool = False
@@ -461,6 +462,7 @@ class VeilApplication:
             elevenlabs_api_key=self.config.elevenlabs_api_key,
             elevenlabs_voice_id=self.config.elevenlabs_voice_id,
             openai_api_key=self.config.resolve_api_key("openai"),
+            output_device=self.config.tts_output_device,
         )
 
     def _on_tts_speaking_changed(self, speaking: bool, _text: str = "") -> None:
@@ -515,6 +517,7 @@ class VeilApplication:
             elevenlabs_api_key=self.config.elevenlabs_api_key,
             elevenlabs_voice_id=self.config.elevenlabs_voice_id,
             openai_api_key=self.config.resolve_api_key("openai"),
+            output_device=self.config.tts_output_device,
             on_speaking_change=lambda spk, txt: self._safe_emit(self.bridge.tts_speaking_changed, bool(spk), str(txt or "")),
         )
         return True
@@ -1493,6 +1496,16 @@ class VeilApplication:
         except Exception:
             prov_id = self.config.provider
         mode, notice = route_voice_backend(prov_id, self.config.voice_backend, self.config.local_voice_enabled)
+        out_dev = (self.config.tts_output_device or "auto").strip()
+        if (
+            mode == "cli_native"
+            and out_dev.lower() not in {"", "auto"}
+            and (self.config.voice_backend or "auto").strip().lower() == "auto"
+            and self.config.local_voice_enabled
+        ):
+            # Route spoken CLI replies through Veil TTS when a non-default headphone/earphone output device is pinned
+            mode = "veil_local"
+            notice = f"Routing CLI voice output to {out_dev}."
 
         if mode == "cli_native":
             pid, argv = self.router.build_voice_cli_argv()
@@ -2306,6 +2319,12 @@ class VeilApplication:
             cached_whisper = list_cached_whisper_models()
         except Exception:
             cached_whisper = []
+        try:
+            from ..voice.audio import list_output_devices
+
+            self._output_devices = [str(d.get("name") or "") for d in list_output_devices() if isinstance(d, dict) and d.get("name")]
+        except Exception:
+            pass
 
         return {
             "conversations": self.router.conversations.list_conversations(),
@@ -2337,6 +2356,7 @@ class VeilApplication:
             "voice_install": self._get_voice_install_payload(),
             "displays": displays,
             "meet_audio_devices": list(self._meet_audio_devices),
+            "output_devices": list(self._output_devices),
             "cached_whisper_models": cached_whisper,
             "update_status": self._update_status_text,
             "update_available": self._update_available,
@@ -2357,6 +2377,7 @@ class VeilApplication:
                 "kokoro_voice": self.config.kokoro_voice,
                 "tts_natural_breathing": bool(self.config.tts_natural_breathing),
                 "tts_stream_live": bool(self.config.tts_stream_live),
+                "tts_output_device": self.config.tts_output_device,
                 "speech_mode": self.config.speech_mode,
                 "barge_in_enabled": bool(self.config.barge_in_enabled),
                 "vad_engine": self.config.vad_engine,
@@ -2666,6 +2687,7 @@ class VeilApplication:
                 "kokoro_voice",
                 "tts_natural_breathing",
                 "tts_stream_live",
+                "tts_output_device",
                 "speech_mode",
                 "barge_in_enabled",
                 "vad_engine",

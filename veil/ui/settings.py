@@ -256,6 +256,11 @@ class SettingsDialog(QWidget):
         except Exception:
             loopback_devices = []
         try:
+            from ..voice.audio import list_output_devices
+            output_devices = list_output_devices()
+        except Exception:
+            output_devices = []
+        try:
             from ..voice.stt import list_cached_whisper_models
             cached_whisper = list_cached_whisper_models()
         except Exception:
@@ -264,6 +269,7 @@ class SettingsDialog(QWidget):
             "app_version": __version__,
             "config": cfg_dict,
             "loopback_devices": loopback_devices,
+            "output_devices": output_devices,
             "cached_whisper_models": cached_whisper,
             "cli_voice_presets": CLI_VOICE_PRESETS,
             "permission_preview": format_cli_command_preview(
@@ -453,6 +459,7 @@ class SettingsDialog(QWidget):
             pass
         cfg.listen_meeting_audio = bool(d.get("listen_meeting_audio", False))
         cfg.meet_audio_device = str(d.get("meet_audio_device") or "auto").strip() or "auto"
+        cfg.tts_output_device = str(d.get("tts_output_device") or "auto").strip() or "auto"
         cfg.stealth_capture = bool(d.get("stealth_capture", True))
         cfg.open_dashboard_on_start = bool(d.get("open_dashboard_on_start", True))
         cfg.start_hidden = bool(d.get("start_hidden", False))

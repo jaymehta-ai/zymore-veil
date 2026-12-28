@@ -99,6 +99,17 @@ export interface VeilSettings {
   wake_word: string;
   local_voice_enabled: boolean;
   voice_backend: string;
+  tts_enabled?: boolean;
+  tts_engine?: string;
+  tts_preset?: string;
+  tts_voice?: string;
+  kokoro_voice?: string;
+  tts_natural_breathing?: boolean;
+  tts_stream_live?: boolean;
+  speech_mode?: string;
+  barge_in_enabled?: boolean;
+  vad_engine?: string;
+  stt_engine?: string;
   cli_voice: string;
   show_subtitles: boolean;
   sound_enabled: boolean;
@@ -106,6 +117,7 @@ export interface VeilSettings {
   whisper_model: string;
   whisper_device: string;
   meet_audio_device: string;
+  tts_output_device?: string;
   target_monitor: number;
   hotkey: string;
   stealth_capture: boolean;
@@ -184,6 +196,8 @@ export interface AppState {
   cli_voice_presets: VoicePreset[];
   displays: DisplayInfo[];
   meet_audio_devices: string[];
+  output_devices?: string[];
+  cached_whisper_models?: string[];
   update_status: string;
   update_available: boolean;
   version: string;
