@@ -46,6 +46,19 @@ def main() -> int:
     if "--no-proxy-server" not in cur_flags:
         os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{cur_flags} --no-proxy-server".strip()
 
+    # Log any future native crash stack trace to %APPDATA%\Veil\crash.log (zero runtime overhead)
+    try:
+        import faulthandler
+        from pathlib import Path
+
+        appdata = os.environ.get("APPDATA")
+        log_dir = (Path(appdata) if appdata else Path.home() / ".config") / "Veil"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        _crash_fp = open(log_dir / "crash.log", "a", encoding="utf-8")
+        faulthandler.enable(file=_crash_fp, all_threads=True)
+    except Exception:
+        pass
+
     from veil.win32.dpi import ensure_dpi_aware
     from veil.ui.app import VeilApplication
 

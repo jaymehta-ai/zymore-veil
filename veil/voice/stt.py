@@ -483,9 +483,12 @@ class SpeechToText:
 
     def _transcribe_openai(self, wav_bytes: bytes, language: str | None = None) -> str:
         files = {"file": ("speech.wav", wav_bytes, "audio/wav")}
-        data = {"model": "gpt-4o-mini-transcribe"}
+        data = {
+            "model": "gpt-transcribe",
+            "prompt": build_whisper_prompt(self.agent_name, self.custom_vocabulary, self.active_window),
+        }
         if language:
-            data["language"] = language
+            data["languages"] = [language]
         resp = self._client().post(
             "https://api.openai.com/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {self.api_key}"},

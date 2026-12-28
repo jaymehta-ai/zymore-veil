@@ -65,8 +65,9 @@ def test_veil_app_display_access_toggle_and_zero_local_voice_on_start(tmp_path, 
     monkeypatch.setenv("APPDATA", str(tmp_path))
     veil_app = VeilApplication([], warmup=False)
     try:
-        # Local voice must remain completely uninitialized by default
-        assert veil_app.config.local_voice_enabled is False
+        # Local voice defaults ON for all providers, while remaining lazily initialized (None until used)
+        assert veil_app.config.local_voice_enabled is True
+        assert veil_app.config.voice_backend == "veil_local"
         assert veil_app.stt is None
         assert veil_app.tts is None
         assert veil_app.mic is None
@@ -189,9 +190,11 @@ def test_startup_skips_greeting_and_wake_word_standby_hands_off(tmp_path, monkey
     monkeypatch.setenv("APPDATA", str(tmp_path))
     veil_app = VeilApplication([], warmup=False)
     try:
-        # 1. _startup_warmup must pass greet_prompt="" (no scripted greeting read back by agy)
+        # 1. _startup_warmup must pass greet_prompt="" (no scripted greeting read back by agy) in native mode
         veil_app.config.auto_start_voice = True
         veil_app.config.sound_enabled = True
+        veil_app.config.local_voice_enabled = False
+        veil_app.config.voice_backend = "cli_native"
         veil_app.router.warmup = MagicMock()
         veil_app.router.build_voice_cli_argv = MagicMock(return_value=("antigravity", ["agy"]))
         veil_app.pty_voice.start_live_voice = MagicMock(return_value={"ok": True})

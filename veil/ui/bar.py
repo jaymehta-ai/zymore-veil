@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -168,6 +168,7 @@ class FloatingBar(QWidget):
     new_task_requested = Signal()
     quit_requested = Signal()
     position_changed = Signal(int, int)
+    _js_dispatch = Signal(str)
 
     def __init__(
         self,
@@ -206,6 +207,8 @@ class FloatingBar(QWidget):
         self._last_reply = ""
         self._last_meeting = ""
         self._target_monitor = 1
+        self._model_state: tuple[str, str, str] = ("auto", "", "low")
+        self._discovered_models: list[dict] = []
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -229,6 +232,7 @@ class FloatingBar(QWidget):
         self.view.page().setWebChannel(self._channel)
 
         self._connect_bridge()
+        self._js_dispatch.connect(self._exec_js)
         self.view.setHtml(inject_webchannel(ISLAND_HTML))
         layout.addWidget(self.view)
 
@@ -262,16 +266,27 @@ class FloatingBar(QWidget):
         self._bridge.dragged.connect(self._on_dragged)
         self._bridge.drag_ended.connect(self._on_drag_ended)
 
-    def _run_js(self, code: str) -> None:
+    @Slot(str)
+    def _exec_js(self, code: str) -> None:
         if self._page_ready:
             self.view.page().runJavaScript(code)
         else:
             self._pending_js.append(code)
 
+    def _run_js(self, code: str) -> None:
+        if QThread.currentThread() != self.thread():
+            self._js_dispatch.emit(code)
+            return
+        self._exec_js(code)
+
     def _on_page_ready(self) -> None:
         self._page_ready = True
         self.set_bar_style(self._bar_style)
         self._sync_flags()
+        if self._discovered_models:
+            self._run_js(f"setPillModels({json.dumps(self._discovered_models)})")
+        prov, mdl, eff = self._model_state
+        self._run_js(f"setPillModelState({json.dumps(prov)}, {json.dumps(mdl)}, {json.dumps(eff)})")
         if self._mode != "island":
             self._run_js(f"setMode({json.dumps(self._mode)})")
         for stmt in self._pending_js:
@@ -290,10 +305,12 @@ class FloatingBar(QWidget):
         self._run_js(f"setDisplayAccess({json.dumps(bool(enabled))})")
 
     def set_model_state(self, provider: str, model: str, effort: str) -> None:
-        self._run_js(f"setPillModelState({json.dumps(provider)}, {json.dumps(model)}, {json.dumps(effort)})")
+        self._model_state = (str(provider or "auto"), str(model or ""), str(effort or "low"))
+        self._run_js(f"setPillModelState({json.dumps(self._model_state[0])}, {json.dumps(self._model_state[1])}, {json.dumps(self._model_state[2])})")
 
     def set_discovered_models(self, models: list[dict]) -> None:
-        self._run_js(f"setPillModels({json.dumps(models or [])})")
+        self._discovered_models = list(models or [])
+        self._run_js(f"setPillModels({json.dumps(self._discovered_models)})")
 
     def _sync_flags(self) -> None:
         payload = json.dumps(
@@ -338,6 +355,7 @@ class FloatingBar(QWidget):
         # Keep a stable center anchor when expanding/collapsing near screen edges so clamping never drifts X.
         if not hasattr(self, "_saved_anchor_x"):
             self._saved_anchor_x: int | None = None
+        anchor: int | None = None
         if self.isVisible():
             if show_sub and self._saved_anchor_x is None:
                 self._saved_anchor_x = self.x() + self.width() // 2
@@ -346,8 +364,6 @@ class FloatingBar(QWidget):
                 self._saved_anchor_x = None
             else:
                 anchor = self.x() + self.width() // 2
-        else:
-            anchor = None
 
         self.setFixedSize(w, h)
         if recenter and anchor is not None:

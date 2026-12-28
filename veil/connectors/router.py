@@ -138,6 +138,11 @@ class AgentRouter:
         self._active_provider_id = ""
         self._mcp_internal_token = secrets.token_urlsafe(24)
         self._action_lock = threading.RLock()
+        # One provider session and one active conversation are shared by desktop, Meet,
+        # and CallVeil entry points. Serialize complete turns, not only desktop actions.
+        self._turn_lock = threading.RLock()
+        self._pending_config_lock = threading.Lock()
+        self._pending_config: VeilConfig | None = None
         self._task_seq = 0
         self._session_header_sent_for: set[tuple[str, str]] = set()
 
@@ -148,6 +153,18 @@ class AgentRouter:
         self._acp_connectors: dict[str, ACPConnector] = {}
 
     def update_config(self, config: VeilConfig) -> None:
+        if not self._turn_lock.acquire(blocking=False):
+            # Keep settings changes responsive during a long provider turn. Apply the
+            # latest snapshot at the turn boundary, before another turn can acquire it.
+            with self._pending_config_lock:
+                self._pending_config = config
+            return
+        try:
+            self._apply_config_locked(config)
+        finally:
+            self._turn_lock.release()
+
+    def _apply_config_locked(self, config: VeilConfig) -> None:
         self.config = config
         self.cdp.port = int(getattr(config, "cdp_port", 9222) or 9222)
         ws_dir = (getattr(config, "workspace_dir", "") or "").strip()
@@ -163,41 +180,63 @@ class AgentRouter:
                 if hasattr(conn, "confirm_callback"):
                     conn.confirm_callback = self.confirm_callback
 
+    def _apply_pending_config_locked(self) -> None:
+        with self._pending_config_lock:
+            pending = self._pending_config
+            self._pending_config = None
+        if pending is not None:
+            self._apply_config_locked(pending)
+
     def reset_session(self) -> None:
-        self.history.clear()
-        self.active_conversation_id = ""
-        self._session_header_sent_for.clear()
-        self._last_browser = ""
-        self._last_numbered_controls.clear()
-        for conn in (*self._acp_connectors.values(), self._antigravity, self._codex, self._claude, self._opencode):
-            if conn is not None:
-                conn.reset_session()
+        with self._turn_lock:
+            self.history.clear()
+            self.active_conversation_id = ""
+            self._session_header_sent_for.clear()
+            self._last_browser = ""
+            self._last_numbered_controls.clear()
+            for conn in (*self._acp_connectors.values(), self._antigravity, self._codex, self._claude, self._opencode):
+                if conn is not None:
+                    conn.reset_session()
 
     def switch_conversation(self, conv_id: str) -> list[dict[str, Any]]:
-        self.reset_session()
-        self.active_conversation_id = (conv_id or "").strip()
-        if self.active_conversation_id:
-            # Load 100% of transcript.jsonl with zero truncation
-            rows = self.conversations.read_transcript(self.active_conversation_id, limit=0)
-            self.history = [
-                {
-                    "id": str(r.get("id") or ""),
-                    "ts": str(r.get("ts") or ""),
-                    "role": str(r.get("role") or "user"),
-                    "content": str(r.get("text") or ""),
-                    "text": str(r.get("text") or ""),
-                    "provider": str(r.get("provider") or ""),
-                    "model": str(r.get("model") or ""),
-                    "thinking_text": str(r.get("thinking_text") or ""),
-                    "thinking_ms": float(r.get("thinking_ms") or 0.0),
-                    "steps": list(r.get("steps") or []),
-                    "file_changes": list(r.get("file_changes") or []),
-                    "duration_ms": r.get("duration_ms"),
-                    "error": str(r.get("error") or ""),
-                }
-                for r in rows
-            ]
-        return list(self.history)
+        with self._turn_lock:
+            self.reset_session()
+            self.active_conversation_id = (conv_id or "").strip()
+            if self.active_conversation_id:
+                # Load 100% of transcript.jsonl with zero truncation
+                rows = self.conversations.read_transcript(self.active_conversation_id, limit=0)
+                self.history = [
+                    {
+                        "id": str(r.get("id") or ""),
+                        "ts": str(r.get("ts") or ""),
+                        "role": str(r.get("role") or "user"),
+                        "content": str(r.get("text") or ""),
+                        "text": str(r.get("text") or ""),
+                        "provider": str(r.get("provider") or ""),
+                        "model": str(r.get("model") or ""),
+                        "thinking_text": str(r.get("thinking_text") or ""),
+                        "thinking_ms": float(r.get("thinking_ms") or 0.0),
+                        "steps": list(r.get("steps") or []),
+                        "file_changes": list(r.get("file_changes") or []),
+                        "duration_ms": r.get("duration_ms"),
+                        "error": str(r.get("error") or ""),
+                    }
+                    for r in rows
+                ]
+            return list(self.history)
+
+    def delete_conversation(self, conv_id: str) -> bool:
+        """Delete one transcript without racing a turn that is appending to it."""
+        with self._turn_lock:
+            if self.active_conversation_id == (conv_id or "").strip():
+                self.reset_session()
+            return self.conversations.delete_conversation(conv_id)
+
+    def clear_conversations(self) -> None:
+        """Clear retained transcripts and reset the active session atomically with respect to turns."""
+        with self._turn_lock:
+            self.reset_session()
+            self.conversations.clear_all()
 
     def cancel_active(self) -> None:
         self._cancel_requested = True
@@ -501,15 +540,27 @@ class AgentRouter:
     def send_meet_context(self, active: bool) -> None:
         """Send one short [Veil Context] event to the active native CLI when Meet Mode toggles ON/OFF."""
         ev = build_meet_context_event(active, display_mode=normalize_display_mode(self.config.execution_mode))
-        try:
-            prov = self.select_provider()
-            if getattr(prov, "is_native_cli", False) and prov.is_primed():
-                prov.send_message(ev, timeout=25.0)
-        except Exception:
-            pass
+        with self._turn_lock:
+            try:
+                prov = self.select_provider()
+                if getattr(prov, "is_native_cli", False) and prov.is_primed():
+                    prov.send_message(ev, timeout=25.0)
+            except Exception:
+                pass
+            finally:
+                self._apply_pending_config_locked()
 
     def run_command(self, text: str, source: str = "Text") -> ExecutionResult:
         """Execute a user prompt via narrow local UI trigger, direct native CLI pass-through, or REST fallback."""
+        with self._turn_lock:
+            try:
+                self._apply_pending_config_locked()
+                return self._run_command_locked(text, source)
+            finally:
+                self._apply_pending_config_locked()
+
+    def _run_command_locked(self, text: str, source: str = "Text") -> ExecutionResult:
+        """Run one turn while holding the shared provider/conversation session lock."""
         self._cancel_requested = False
         cmd_text = (text or "").strip()
         if not cmd_text:
@@ -788,6 +839,34 @@ class AgentRouter:
             self.active_conversation_id = self.conversations.create_conversation(provider=provider.id, title=cmd_text[:52])
         conv_id = self.active_conversation_id
 
+        # Match native CLI retention: persist the prompt before capture or model work can fail.
+        self.conversations.append_turn(conv_id, "user", cmd_text, provider=provider.id, redact=self.config.redact_pii_in_history)
+        self.history.append({"role": "user", "content": cmd_text})
+
+        def _finish_early(reply: str, *, aborted: bool) -> ExecutionResult:
+            duration_ms = round((time.time() - started) * 1000.0, 1)
+            self.conversations.append_turn(
+                conv_id,
+                "assistant",
+                reply,
+                provider=provider.id,
+                duration_ms=duration_ms,
+                error=reply if not aborted else "",
+                redact=self.config.redact_pii_in_history,
+            )
+            self.history.append({"role": "assistant", "content": reply})
+            self._emit_turn_event(
+                {
+                    "event": "turn_done",
+                    "turn_id": turn_id,
+                    "full_text": reply,
+                    "duration_ms": duration_ms,
+                    "aborted": aborted,
+                    "error": reply if not aborted else "",
+                }
+            )
+            return ExecutionResult(reply=reply)
+
         max_steps = max(1, min(8, int(self.config.max_agent_steps or 6)))
         last_reply = ""
         feedback = ""
@@ -795,7 +874,7 @@ class AgentRouter:
 
         for step_idx in range(max_steps):
             if self._cancel_requested:
-                return ExecutionResult(reply="Stopped.")
+                return _finish_early("Stopped.", aborted=True)
             if self.config.display_access_enabled:
                 win_title, controls = self._inspect_controls(max_ctrl=30)
                 labeled_ctrls = [c for c in controls if (getattr(c, "name", "") or "").strip()]
@@ -826,11 +905,11 @@ class AgentRouter:
             step_summaries: list[str] = []
             for act in turn.actions:
                 if self._cancel_requested:
-                    return ExecutionResult(reply="Stopped.")
+                    return _finish_early("Stopped.", aborted=True)
                 if self._needs_confirmation(act):
                     desc = act.reason or f"{act.action} {act.target or act.text}".strip()
                     if not self.confirm_callback(desc):
-                        return ExecutionResult(reply="Action cancelled.")
+                        return _finish_early("Action cancelled.", aborted=False)
                 t_act = time.monotonic()
                 res = self.execute_verified_action(act, shot=shot, controls=controls, active_window=win_title)
                 tool_call_ms += (time.monotonic() - t_act) * 1000.0
@@ -868,9 +947,7 @@ class AgentRouter:
                 "error": "",
             }
         )
-        self.conversations.append_turn(conv_id, "user", cmd_text, provider=provider.id, redact=self.config.redact_pii_in_history)
         self.conversations.append_turn(conv_id, "assistant", final_reply, provider=provider.id, redact=self.config.redact_pii_in_history)
-        self.history.append({"role": "user", "content": cmd_text})
         self.history.append({"role": "assistant", "content": final_reply})
         if self.activity_store is not None:
             self.activity_store.add(source, provider.name, cmd_text, final_reply, redact=self.config.redact_pii_in_history, save_screenshot=False)

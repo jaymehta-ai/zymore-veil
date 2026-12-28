@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -111,7 +113,7 @@ class CodexConnector:
         if res_model:
             args.extend(["-m", res_model])
         if res_eff:
-            args.extend(["-c", f"model_reasoning_effort={res_eff}"])
+            args.extend(["--effort", res_eff])
         self.last_flags = list(args[len(base) + 1 :])
         args.append(prompt)
         return args
@@ -150,6 +152,7 @@ class CodexConnector:
         t0 = time.monotonic()
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -161,51 +164,94 @@ class CodexConnector:
         )
         self._proc = proc
         spawn_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        stdout_lines: queue.Queue[str | None] = queue.Queue()
+        stderr_parts: list[str] = []
+
+        def _read_stdout() -> None:
+            try:
+                if proc.stdout is not None:
+                    for line in proc.stdout:
+                        stdout_lines.put(line)
+            finally:
+                stdout_lines.put(None)
+
+        def _read_stderr() -> None:
+            if proc.stderr is not None:
+                stderr_parts.append(proc.stderr.read())
+
+        stdout_thread = threading.Thread(target=_read_stdout, daemon=True, name="codex-stdout")
+        stderr_thread = threading.Thread(target=_read_stderr, daemon=True, name="codex-stderr")
+        stdout_thread.start()
+        stderr_thread.start()
+        replies: list[str] = []
+        thinking_parts: list[str] = []
+        plain_output: list[str] = []
+
+        def _consume_line(line: str) -> None:
+            s = line.strip()
+            if not s:
+                return
+            try:
+                ev = json.loads(s)
+            except json.JSONDecodeError:
+                # Preserve plain-text compatibility, but never pass structured
+                # Codex tool or image events through as assistant prose.
+                plain_output.append(s)
+                return
+            if not isinstance(ev, dict):
+                return
+            if ev.get("thread_id"):
+                self.last_session_id = str(ev["thread_id"])
+            item = ev.get("item")
+            if isinstance(item, dict):
+                itype = str(item.get("type") or "").lower()
+                if itype == "reasoning" and item.get("text"):
+                    tchunk = str(item["text"])
+                    thinking_parts.append(tchunk)
+                    _emit_te({"event": "thinking_delta", "turn_id": eff_turn_id, "text": tchunk})
+                elif itype == "agent_message" and item.get("text"):
+                    chunk = str(item["text"])
+                    prefix = "\n" if replies else ""
+                    replies.append(chunk)
+                    _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": prefix + chunk})
+            elif isinstance(ev.get("message"), str) and ev.get("type") == "result":
+                chunk = ev["message"]
+                prefix = "\n" if replies else ""
+                replies.append(chunk)
+                _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": prefix + chunk})
+
         try:
-            out, err = proc.communicate(timeout=float(timeout or self.timeout_sec))
-        except subprocess.TimeoutExpired as exc:
-            proc.kill()
-            proc.communicate()
+            deadline = time.monotonic() + float(timeout or self.timeout_sec)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                try:
+                    line = stdout_lines.get(timeout=remaining)
+                except queue.Empty as exc:
+                    raise TimeoutError from exc
+                if line is None:
+                    break
+                _consume_line(line)
+            proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+            stdout_thread.join(timeout=0.2)
+            stderr_thread.join(timeout=0.2)
+        except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            stdout_thread.join(timeout=1.0)
+            stderr_thread.join(timeout=1.0)
             raise TimeoutError(f"Codex CLI timed out after {int(timeout or self.timeout_sec)}s") from exc
         finally:
             self._proc = None
 
         total_ms = round((time.monotonic() - t0) * 1000.0, 1)
         if proc.returncode != 0:
-            raise RuntimeError(f"Codex CLI exited with {proc.returncode}: {(err or out).strip()[:300]}")
-
-        replies: list[str] = []
-        thinking_parts: list[str] = []
-        for line in (out or "").splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                ev = json.loads(s)
-            except json.JSONDecodeError:
-                replies.append(s)
-                _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": s + "\n"})
-                continue
-            if isinstance(ev, dict):
-                if ev.get("thread_id"):
-                    self.last_session_id = str(ev["thread_id"])
-                item = ev.get("item")
-                if isinstance(item, dict):
-                    itype = str(item.get("type") or "").lower()
-                    if itype == "reasoning" and item.get("text"):
-                        tchunk = str(item["text"])
-                        thinking_parts.append(tchunk)
-                        _emit_te({"event": "thinking_delta", "turn_id": eff_turn_id, "text": tchunk})
-                    elif itype == "agent_message" and item.get("text"):
-                        chunk = str(item["text"])
-                        prefix = "\n" if replies else ""
-                        replies.append(chunk)
-                        _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": prefix + chunk})
-                elif isinstance(ev.get("message"), str) and ev.get("type") == "result":
-                    chunk = ev["message"]
-                    prefix = "\n" if replies else ""
-                    replies.append(chunk)
-                    _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": prefix + chunk})
+            err_detail = "".join(stderr_parts) or "\n".join(plain_output)
+            raise RuntimeError(
+                f"Codex CLI exited with {proc.returncode}: {err_detail.strip()[:300]}"
+            )
 
         thinking_text = "\n".join(thinking_parts).strip()
         if thinking_text:
@@ -218,7 +264,7 @@ class CodexConnector:
                 }
             )
 
-        final_reply = "\n".join(replies).strip() or (out or "").strip()
+        final_reply = "\n".join(replies).strip() or "\n".join(plain_output).strip()
         if final_reply and not replies:
             _emit_te({"event": "text_delta", "turn_id": eff_turn_id, "text": final_reply})
 

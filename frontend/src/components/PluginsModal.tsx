@@ -65,6 +65,8 @@ export const PluginsModal: React.FC<PluginsModalProps> = ({ open, plugins, onClo
                 <button
                   type="button"
                   onClick={() => onDelete(p.id)}
+                  title="Forget this Veil record. Provider-side installs are unchanged."
+                  aria-label={`Forget ${p.name} from Veil`}
                   className="ml-3 rounded-lg p-1.5 text-muted hover:bg-red-500/15 hover:text-red-400"
                 >
                   <Trash2 className="h-3.5 w-3.5" />

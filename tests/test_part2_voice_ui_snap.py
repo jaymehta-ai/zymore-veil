@@ -106,7 +106,8 @@ def test_companion_click_and_dictate_share_unified_voice_pipeline():
         # and transition voice_state accurately (connecting -> idle on failure, never lying as "listening").
         started_calls: list[str] = []
         vapp.config.sound_enabled = True
-        vapp.config.voice_backend = "auto"
+        vapp.config.local_voice_enabled = False
+        vapp.config.voice_backend = "cli_native"
 
         with patch.object(vapp.router, "select_provider", return_value=MagicMock(id="antigravity")), patch.object(
             vapp.router, "build_voice_cli_argv", return_value=("antigravity", ["fake-agy"])
@@ -241,7 +242,8 @@ def test_failed_pty_startup_never_claims_listening_and_stale_click_starts_fresh(
     vapp = VeilApplication(warmup=False)
     try:
         vapp.config.sound_enabled = True
-        vapp.config.voice_backend = "auto"
+        vapp.config.local_voice_enabled = False
+        vapp.config.voice_backend = "cli_native"
         vapp._voice_state = "listening"  # stale UI state while PTY is actually dead
         assert vapp.pty_voice.is_live is False
         started: list[str] = []

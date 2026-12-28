@@ -21,6 +21,15 @@ from .model_catalog import fetch_agy_catalog, resolve_agy_model_and_effort
 
 _AGY_MODELS_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
 _EFFORT_SUFFIX_RE = re.compile(r"-(?:none|low|medium|high|xhigh|max)$", flags=re.IGNORECASE)
+_FOREIGN_EVENT_STREAM_RE = re.compile(
+    r'"type"\s*:\s*"(?:thread\.(?:started|resumed)|item\.(?:started|updated|completed)|turn\.(?:started|completed|failed))"',
+    flags=re.IGNORECASE,
+)
+
+
+def _is_foreign_event_stream(text: str) -> bool:
+    """Detect serialized Codex protocol events accidentally surfaced as prose."""
+    return bool(text and _FOREIGN_EVENT_STREAM_RE.search(text))
 
 _THOUGHT_STEP_TOKENS = ("thought", "thinking", "reason")
 _TOOL_STEP_TOKENS = (
@@ -524,7 +533,7 @@ class _PersistentAgySession:
                         continue
 
                     # 3. Assistant prose -> strictly text_delta
-                    if delta:
+                    if delta and not _is_foreign_event_stream(delta):
                         _close_thinking()
                         if first_token_ms is None:
                             first_token_ms = round((time.monotonic() - t0) * 1000.0, 1)
@@ -569,6 +578,8 @@ class _PersistentAgySession:
                         err_tail = self.stderr_summary()
                         raise RuntimeError(err_msg + (f" | stderr: {err_tail}" if err_tail else ""))
                     final_resp = str(res.get("response") or "").strip()
+                    if _is_foreign_event_stream(final_resp):
+                        final_resp = ""
                     accumulated = "".join(text_chunks).strip()
                     if not final_resp:
                         reply = accumulated

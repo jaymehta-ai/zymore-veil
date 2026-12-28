@@ -34,6 +34,7 @@ interface ComposerProps {
   onToggleDisplay: () => void;
   onToggleDictate: () => void;
   onToggleMic: () => void;
+  onToggleMeeting: () => void;
   onToggleSound: () => void;
   onPickWorkspace: () => void;
 }
@@ -63,6 +64,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onToggleDisplay,
   onToggleDictate,
   onToggleMic,
+  onToggleMeeting,
   onToggleSound,
   onPickWorkspace,
 }) => {
@@ -400,6 +402,20 @@ export const Composer: React.FC<ComposerProps> = ({
 
           {/* Right side: Dictate + Live Mic + Sound + Send/Stop */}
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onToggleMeeting}
+              title={state.voice_state?.meet_active ? "Turn Meet Mode off" : "Turn Meet Mode on"}
+              aria-pressed={Boolean(state.voice_state?.meet_active)}
+              className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] transition ${
+                state.voice_state?.meet_active
+                  ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/40"
+                  : "bg-[var(--pill)] text-ink2 hover:bg-[var(--pill-hover)] hover:text-ink"
+              }`}
+            >
+              <AudioLines className={`h-3.5 w-3.5 ${state.voice_state?.meet_active ? "animate-pulse" : ""}`} />
+              <span className="hidden sm:inline">Meet</span>
+            </button>
             <button
               type="button"
               onClick={onToggleDictate}

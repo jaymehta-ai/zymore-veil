@@ -18,8 +18,10 @@ from veil.config import (
 
 def test_defaults_local_voice_off_and_hybrid_auto():
     cfg = VeilConfig()
-    assert cfg.local_voice_enabled is False
-    assert cfg.voice_backend == "auto"
+    assert cfg.local_voice_enabled is True
+    assert cfg.voice_backend == "veil_local"
+    assert cfg.tts_enabled is True
+    assert cfg.tts_natural_breathing is True
     assert cfg.execution_mode == "hybrid"
     assert cfg.display_access_enabled is True
     assert cfg.permission_mode == "auto"
@@ -42,7 +44,9 @@ def test_legacy_config_migration_ignores_removed_keys(tmp_path):
     assert loaded.execution_mode == "off"
     assert loaded.display_access_enabled is False
     assert loaded.permission_mode == "bypass"
-    assert loaded.local_voice_enabled is False
+    assert loaded.local_voice_enabled is True
+    assert loaded.voice_backend == "veil_local"
+    assert loaded.tts_enabled is True
 
 
 def test_profile_md_roundtrip(tmp_path):

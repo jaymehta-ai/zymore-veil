@@ -14,6 +14,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import type { ChatMessage, ToolStep } from "../types";
+import { writeClipboardText } from "../lib/clipboard";
 
 const LazyMarkdownBody = lazy(() =>
   import("./MarkdownBody").then((m) => ({ default: m.MarkdownBody }))
@@ -102,7 +103,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({ id, message, verboseSteps })
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(body);
+      await writeClipboardText(body);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {

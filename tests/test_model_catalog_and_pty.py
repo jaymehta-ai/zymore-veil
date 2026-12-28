@@ -18,7 +18,7 @@ from veil.connectors.pty_voice import strip_ansi
 def test_default_effort_is_low_everywhere():
     cfg = VeilConfig()
     assert cfg.thinking_effort == "low"
-    assert cfg.local_voice_enabled is False
+    assert cfg.local_voice_enabled is True
     assert clamp_effort("none", ["low", "medium", "high"]) == "low"
     assert clamp_effort("low", ["medium", "high"]) == "medium"
     assert "--effort low" in format_cli_command_preview("antigravity", "", "low", "auto")
@@ -86,13 +86,13 @@ def test_mock_codex_dynamic_catalog_and_unsupported_effort_clamping():
     assert slug2 == "gpt-6.2-astra"
     assert eff2 == "medium"
 
-    # CodexConnector emits exact `-m <slug> -c model_reasoning_effort=<level>`
+    # CodexConnector emits exact `-m <slug> --effort <level>`
     codex = CodexConnector(model="gpt-6.1-sol", effort="none", permission_mode="auto")
     with patch("veil.connectors.codex.find_codex_command", return_value=["codex.exe"]):
         cmd = codex._build_cmd("hello", catalog=catalog)
         assert "-m" in cmd and "gpt-6.1-sol" in cmd
-        assert "-c" in cmd and "model_reasoning_effort=low" in cmd
-        assert "model_reasoning_effort=none" not in cmd
+        assert "--effort" in cmd and "low" in cmd
+        assert "none" not in cmd
 
 
 def test_strip_ansi_cleans_conpty_escape_sequences():

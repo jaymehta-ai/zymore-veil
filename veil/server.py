@@ -166,6 +166,24 @@ class LocalUnifiedServer:
         req_path = parsed.path or "/"
 
         if upgrade == "websocket":
+            origin = str(headers_in.get("Origin") or "").strip()
+            if origin:
+                origin_parts = urllib.parse.urlparse(origin)
+                try:
+                    origin_port = origin_parts.port
+                except ValueError:
+                    origin_port = None
+                if (
+                    origin_parts.scheme != "http"
+                    or origin_parts.hostname != "127.0.0.1"
+                    or origin_port != self.port
+                ):
+                    return Response(
+                        403,
+                        "Forbidden",
+                        Headers([("Content-Type", "text/plain")]),
+                        b"WebSocket origin is not allowed",
+                    )
             if req_path in {"/ws", "/"}:
                 return None
             return Response(404, "Not Found", Headers([("Content-Type", "text/plain")]), b"Unknown WebSocket endpoint")
@@ -177,7 +195,6 @@ class LocalUnifiedServer:
                     ("Content-Type", "application/json; charset=utf-8"),
                     ("Content-Length", str(len(body))),
                     ("Cache-Control", "no-store"),
-                    ("Access-Control-Allow-Origin", "*"),
                 ]
             )
             return Response(status, http.HTTPStatus(status).phrase, hdrs, body)
@@ -203,7 +220,9 @@ class LocalUnifiedServer:
             dist_root = self.frontend_dist.resolve()
             rel = req_path.lstrip("/") or "index.html"
             candidate = (dist_root / rel).resolve()
-            if not str(candidate).startswith(str(dist_root)):
+            try:
+                candidate.relative_to(dist_root)
+            except ValueError:
                 return _json_resp(403, {"ok": False, "error": "Forbidden"})
             if not candidate.is_file():
                 candidate = dist_root / "index.html"

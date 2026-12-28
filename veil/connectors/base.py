@@ -46,7 +46,17 @@ def build_session_context_header(
 ) -> str:
     """Minimal context header sent ONCE per CLI session (user name + personal context + zero meta-narration)."""
     who = (agent_name or "Veil").strip()
-    mode_label = "OFF (display tools blocked)" if display_mode == "off" else "HYBRID (call Veil MCP tools only if needed)"
+    mode_label = (
+        "OFF (display tools blocked)"
+        if display_mode == "off"
+        else (
+            "HYBRID — screen & browser control is ENABLED via Veil MCP tools: "
+            "veil_screenshot, veil_ui_controls, veil_desktop_act, veil_cdp_eval, veil_annotate "
+            "(in Codex, call them via functions.exec as tools.mcp__veil__veil_screenshot, "
+            "tools.mcp__veil__veil_ui_controls, tools.mcp__veil__veil_desktop_act, etc.; "
+            "do NOT use cua_repl for screen/browser access)."
+        )
+    )
     lines = [
         f"[Veil Context] Assistant: {who}. Display Access: {mode_label}.",
         "Speak and respond directly with zero meta-narration: never say 'Okay, I am greeting you now', 'To do X, I will...', or announce internal tool checks/steps before acting. Perform the task and reply naturally when done.",

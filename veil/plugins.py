@@ -314,26 +314,29 @@ class PluginStore:
             os.replace(tmp, self.path)
 
     def list_plugins(self) -> list[VeilPlugin]:
-        return list(self._plugins)
+        with self._lock:
+            return list(self._plugins)
 
     def upsert_plugin(self, plugin: VeilPlugin) -> VeilPlugin:
-        for idx, existing in enumerate(self._plugins):
-            if existing.id == plugin.id:
-                self._plugins[idx] = plugin
-                self._save()
-                return plugin
-        self._plugins.append(plugin)
-        self._save()
-        return plugin
+        with self._lock:
+            for idx, existing in enumerate(self._plugins):
+                if existing.id == plugin.id:
+                    self._plugins[idx] = plugin
+                    self._save()
+                    return plugin
+            self._plugins.append(plugin)
+            self._save()
+            return plugin
 
     def delete_plugin(self, plugin_id: str) -> bool:
-        before = len(self._plugins)
-        slug = VeilPlugin.sanitize_id(plugin_id)
-        self._plugins = [p for p in self._plugins if p.id != slug and p.id != plugin_id]
-        if len(self._plugins) < before:
-            self._save()
-            return True
-        return False
+        with self._lock:
+            before = len(self._plugins)
+            slug = VeilPlugin.sanitize_id(plugin_id)
+            self._plugins = [p for p in self._plugins if p.id != slug and p.id != plugin_id]
+            if len(self._plugins) < before:
+                self._save()
+                return True
+            return False
 
     def execute_install_plan(
         self,
