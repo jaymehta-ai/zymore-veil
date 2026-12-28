@@ -572,6 +572,7 @@ export default function App() {
             onToggleDictate={() => send("toggle_dictate")}
             onToggleMic={() => send("toggle_mic")}
             onToggleMeeting={() => send("toggle_meeting")}
+            onSnapSolve={() => send("snap_solve")}
             onToggleSound={() => send("toggle_sound")}
             onPickWorkspace={() => send("pick_workspace")}
           />

@@ -406,6 +406,7 @@ MEET_HTML = r"""<!DOCTYPE html>
     <button class="ctrl-pill on" id="btnMeetSpeaker" type="button" title="Toggle Meeting Speaker Audio Capture">Meet Audio: ON</button>
     <button class="ctrl-pill" id="btnMeetTts" type="button" title="Speak Meet answers to your selected Voice Output Device">Speak: OFF</button>
     <button class="ctrl-pill" id="btnIntervalRec" type="button" title="Record an interval of Mic + Meet Audio and send to Gemini">● Record Interval</button>
+    <button class="ctrl-pill" id="btnSnapSolve" type="button" title="Silent 1-click screenshot -> LLM analyze & solve (works even when everything is OFF)">Snap &amp; Solve</button>
     <button class="ctrl-pill" id="btnInterviewPrompt" type="button" title="Load Mock Interview context prompt">Interview Prompt</button>
   </div>
 
@@ -642,6 +643,7 @@ document.getElementById("btnMeetMic")?.addEventListener("click", () => bridge &&
 document.getElementById("btnMeetSpeaker")?.addEventListener("click", () => bridge && bridge.on_toggle_speaker && bridge.on_toggle_speaker());
 document.getElementById("btnMeetTts")?.addEventListener("click", () => bridge && bridge.on_toggle_tts && bridge.on_toggle_tts());
 document.getElementById("btnIntervalRec")?.addEventListener("click", () => bridge && bridge.on_toggle_interval && bridge.on_toggle_interval());
+document.getElementById("btnSnapSolve")?.addEventListener("click", () => bridge && bridge.on_snap_solve && bridge.on_snap_solve());
 document.getElementById("btnInterviewPrompt")?.addEventListener("click", () => {
   const inp = document.getElementById("askInput");
   if (!inp) return;

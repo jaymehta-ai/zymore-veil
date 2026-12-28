@@ -25,6 +25,7 @@ class _MeetBridge(QObject):
     toggle_speaker_req = Signal()
     toggle_tts_req = Signal()
     toggle_interval_req = Signal()
+    snap_solve_req = Signal()
     select_device_req = Signal(str)
     hide_req = Signal()
     quit_req = Signal()
@@ -59,6 +60,10 @@ class _MeetBridge(QObject):
     def on_toggle_interval(self) -> None:
         self.toggle_interval_req.emit()
 
+    @Slot()
+    def on_snap_solve(self) -> None:
+        self.snap_solve_req.emit()
+
     @Slot(str)
     def on_select_device(self, device_name: str) -> None:
         self.select_device_req.emit(device_name)
@@ -89,6 +94,7 @@ class MeetWindow(QWidget):
     toggle_meet_speaker = Signal()
     toggle_meet_tts = Signal()
     toggle_interval_record = Signal()
+    snap_solve = Signal()
     audio_device_changed = Signal(str)
     quit_requested = Signal()
 
@@ -138,6 +144,7 @@ class MeetWindow(QWidget):
         self._bridge.toggle_speaker_req.connect(self.toggle_meet_speaker.emit)
         self._bridge.toggle_tts_req.connect(self.toggle_meet_tts.emit)
         self._bridge.toggle_interval_req.connect(self.toggle_interval_record.emit)
+        self._bridge.snap_solve_req.connect(self.snap_solve.emit)
         self._bridge.select_device_req.connect(self.audio_device_changed.emit)
         self._bridge.hide_req.connect(self.hide)
         self._bridge.quit_req.connect(self.quit_requested.emit)

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  Camera,
   Check,
   ChevronDown,
   Folder,
@@ -35,6 +36,7 @@ interface ComposerProps {
   onToggleDictate: () => void;
   onToggleMic: () => void;
   onToggleMeeting: () => void;
+  onSnapSolve: () => void;
   onToggleSound: () => void;
   onPickWorkspace: () => void;
 }
@@ -65,6 +67,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onToggleDictate,
   onToggleMic,
   onToggleMeeting,
+  onSnapSolve,
   onToggleSound,
   onPickWorkspace,
 }) => {
@@ -402,6 +405,17 @@ export const Composer: React.FC<ComposerProps> = ({
 
           {/* Right side: Dictate + Live Mic + Sound + Send/Stop */}
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onSnapSolve}
+              disabled={state.busy}
+              title="Silent 1-click Screenshot & Solve (works even when everything is OFF)"
+              className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--pill)] px-2.5 text-[12px] text-ink2 transition hover:bg-[var(--pill-hover)] hover:text-ink disabled:opacity-45"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Snap</span>
+            </button>
+
             <button
               type="button"
               onClick={onToggleMeeting}

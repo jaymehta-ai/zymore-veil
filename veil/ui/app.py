@@ -835,6 +835,7 @@ class VeilApplication:
         self.meet_win.toggle_meet_speaker.connect(self._toggle_meet_speaker)
         self.meet_win.toggle_meet_tts.connect(self._toggle_meet_tts)
         self.meet_win.toggle_interval_record.connect(self._toggle_interval_record)
+        self.meet_win.snap_solve.connect(self._snap_and_solve)
         self.meet_win.audio_device_changed.connect(self._on_meet_audio_device_changed)
         self.meet_win.quit_requested.connect(self.quit_completely)
 
@@ -1742,6 +1743,96 @@ class VeilApplication:
                 self._safe_emit(self.bridge.meet_status, "Listening Audio", False)
 
         threading.Thread(target=_bg, daemon=True, name="veil-interval-send").start()
+
+    def _snap_and_solve(self) -> None:
+        """Silent 1-click stealth screenshot -> LLM analyze/solve (works even when all other modes are OFF)."""
+        if self._busy or self._meet_answering:
+            return
+        use_meet = bool(self.config.listen_meeting_audio or self.meet_win.isVisible())
+        if use_meet:
+            self.bridge.meet_status.emit("Analyzing screen…", True)
+
+        def _bg():
+            import tempfile
+            from pathlib import Path
+
+            snap_path = Path(tempfile.gettempdir()) / f"veil_snap_{int(time.time() * 1000)}.jpg"
+            try:
+                shot = self.router.screen.capture(
+                    monitor_index=int(self.config.target_monitor or 1),
+                    jpeg_quality=88,
+                )
+                snap_path.write_bytes(shot.jpeg_bytes)
+
+                # If Gemini REST API key is configured, send image inline directly with zero tool round-trip
+                gem_key = self.config.resolve_api_key("gemini")
+                prov_low = (self.config.provider or "antigravity").strip().lower()
+                if gem_key and prov_low == "gemini":
+                    import base64
+                    import httpx
+
+                    b64 = base64.b64encode(shot.jpeg_bytes).decode("ascii")
+                    payload = {
+                        "contents": [
+                            {
+                                "parts": [
+                                    {
+                                        "text": (
+                                            "Analyze this screenshot silently. If there is a question, coding problem, "
+                                            "MCQ, or error, solve it directly and concisely with the final answer and "
+                                            "clean formatted code if applicable."
+                                        )
+                                    },
+                                    {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+                                ]
+                            }
+                        ]
+                    }
+                    with httpx.Client(timeout=30.0) as client:
+                        resp = client.post(
+                            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                            headers={"x-goog-api-key": gem_key},
+                            json=payload,
+                        )
+                        resp.raise_for_status()
+                        data = resp.json()
+                        cands = data.get("candidates") or []
+                        reply = (
+                            "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])).strip()
+                            if cands
+                            else ""
+                        )
+                        if use_meet and reply:
+                            self._safe_emit(self.bridge.meet_answer_ready, "[Screen Snap]", reply)
+                            self._speak_meet_reply(reply)
+                        return
+
+                prompt = (
+                    f"[Screen Snap] Silently inspect the screenshot at {snap_path} using read_file. "
+                    "Analyze what is on screen. If there is a question, coding problem, MCQ, or error, "
+                    "solve it clearly and concisely with the final answer and properly formatted code."
+                )
+                if use_meet:
+                    self._meet_answering = True
+                    try:
+                        res = self.router.run_command(prompt, source="Meet")
+                        self._safe_emit(self.bridge.meet_answer_ready, "[Screen Snap]", res.reply)
+                        self._speak_meet_reply(res.reply)
+                    finally:
+                        self._meet_answering = False
+                else:
+                    self.router.run_command(prompt, source="Workspace")
+            except Exception as exc:
+                if use_meet:
+                    self._safe_emit(self.bridge.meet_stt_notice, f"Snap error: {exc}")
+                    self._safe_emit(self.bridge.meet_status, "Listening Audio", False)
+            finally:
+                try:
+                    snap_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        threading.Thread(target=_bg, daemon=True, name="veil-snap-solve").start()
 
     def _audio_to_prompt_part(self, wav_bytes: bytes, speaker_tag: str) -> str:
         """Route audio directly to Gemini (inline API or agy read_file on WAV), with zero middle Whisper for Gemini."""
@@ -2733,6 +2824,10 @@ class VeilApplication:
         if act == "toggle_meeting":
             self._safe_emit(self.bridge.local_ws_ui_action, "toggle_meeting", {})
             return {"toggled": True}
+
+        if act == "snap_solve":
+            self._snap_and_solve()
+            return {"started": True}
 
         if act == "toggle_sound":
             self._safe_emit(self.bridge.local_ws_ui_action, "toggle_sound", {})
